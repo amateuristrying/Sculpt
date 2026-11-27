@@ -18,6 +18,28 @@ This document describes the platform-specific hardware discovery subsystem in Sc
 Hardware discovery outputs a canonical `HardwareProfile` serialized across Tauri IPC to the frontend:
 
 ```typescript
+export interface GpuAdapterInfo {
+  name: string
+  vendor: 'nvidia' | 'amd' | 'intel' | 'qualcomm' | 'microsoft' | 'apple' | 'unknown'
+  provider?: string | null
+  driverVersion?: string | null
+  dedicatedVramGb?: number | null
+  sharedRamGb?: number | null
+  vulkanIcd?: string | null
+  isSoftware?: boolean
+}
+
+export interface BackendProbe {
+  backend: string
+  status: 'available' | 'driver_missing' | 'runtime_missing' | 'unavailable'
+  available: boolean
+  driverAvailable: boolean
+  runtimeAvailable: boolean
+  version?: string | null
+  adapterName?: string | null
+  detail: string
+}
+
 export interface HardwareProfile {
   os: string
   osVersion: string
@@ -31,6 +53,8 @@ export interface HardwareProfile {
   detectionSource: 'native' | 'preview'
   storageGb?: number
   npu?: string
+  gpuAdapters?: GpuAdapterInfo[]
+  backendProbes?: BackendProbe[]
 }
 ```
 
@@ -44,10 +68,12 @@ export interface HardwareProfile {
 - **`memoryGb`**: Total physical RAM in gigabytes, rounded to one decimal place.
 - **`unifiedMemory`**: Boolean indicating whether system RAM is unified across CPU, GPU, and NPU (true for Apple Silicon and ARM64 SoCs such as Qualcomm Snapdragon X; false for systems with discrete GPU VRAM).
 - **`isAppleSilicon`**: Boolean indicating Apple M-series hardware.
-- **`computeBackends`**: Discovered compute API candidates (`"Metal"`, `"CUDA"`, `"DirectML"`, `"Vulkan"`, `"CPU"`). Ordered by preference; `"CPU"` is always present.
+- **`computeBackends`**: Discovered compute API candidates (`"Metal"`, `"CUDA"`, `"DirectML"`, `"WinML"`, `"Vulkan"`, `"CPU"`). Ordered by preference; `"CPU"` is always present.
 - **`detectionSource`**: `"native"` when probed on physical hardware, or `"preview"` for design mock fixtures.
 - **`storageGb`**: Total capacity of the root/application drive in gigabytes.
 - **`npu`**: Name of detected Neural Processing Unit (e.g., `"Apple Neural Engine"`, `"Snapdragon(R) X Plus - X1P42100 - Qualcomm(R) Hexagon(TM) NPU"`, `"Intel(R) AI Boost"`), or `None` if absent or not detectable.
+- **`gpuAdapters`**: Structured list of enumerated display adapters (`name`, normalized vendor `nvidia`/`amd`/`intel`/`qualcomm`/`microsoft`/`apple`/`unknown`, driver version, dedicated VRAM in GB when non-zero, Vulkan ICD path, and `isSoftware` flag).
+- **`backendProbes`**: Per-backend probe records separating `driverAvailable` from `runtimeAvailable` and status (`available`, `driver_missing`, `runtime_missing`, `unavailable`) with human-readable details.
 
 ---
 
@@ -57,16 +83,17 @@ export interface HardwareProfile {
 
 - **Architecture:** Checks `PROCESSOR_ARCHITEW6432` and `PROCESSOR_ARCHITECTURE` to detect the native host architecture even when running under emulation, normalizing to `arm64` or `x86_64`.
 - **OS Version:** Reads `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` (`ProductName`, `DisplayVersion`, `CurrentBuildNumber`, `UBR`).
-- **CPU:** Reads `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\ProcessorNameString`.
+- **CPU:** Reads `HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\ProcessorNameString` and logical core count.
 - **Memory:** Queries `GlobalMemoryStatusEx` for `ullTotalPhys`.
-- **Storage:** Calls `GetDiskFreeSpaceExW` on the root drive (`C:\`).
-- **Display Adapters:** Enumerates display adapters under `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}`. Dedicated video memory is extracted from `HardwareInformation.qwMemorySize` or `HardwareInformation.MemorySize`.
+- **Storage:** Calls `GetDiskFreeSpaceExW` on `SystemDrive` (default `C:\`).
+- **Display Adapters:** Enumerates display adapters under `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}`, classifying NVIDIA (`VEN_10DE`), AMD (`VEN_1002` / `VEN_1022`), Intel (`VEN_8086`), Qualcomm (`ACPI\VEN_QCOM` / `QCOM`), and Microsoft software adapters (`VEN_1414` / Basic Display Adapter). Dedicated video memory is extracted from `HardwareInformation.qwMemorySize` or `HardwareInformation.MemorySize` (treating `0` as unified/unspecified), alongside `DriverVersion` and `VulkanDriverName` / `VulkanDriverNameWow`.
 - **NPU:** Enumerates the Microsoft Compute Accelerator class (`{f01a9d53-3ff6-48d2-9f97-c8a7004be10c}`) and ACPI device enumeration (`QCOM0D0A`).
-- **Compute Backends:**
-  - `DirectML`: Detected if `d3d12.dll` and `directml.dll` are present.
-  - `Vulkan`: Detected via `vulkan-1.dll` or registered display adapter Vulkan ICD.
-  - `CUDA`: Detected when an NVIDIA display adapter is present with driver runtime (`nvcuda.dll`).
-  - `CPU`: Always included.
+- **Separate Backend Probes (`SystemRoot\System32` + Registry):**
+  - `CUDA`: Checks for a non-software NVIDIA adapter plus `nvcuda.dll` (driver API) and separately checks `CUDA_PATH` / `cudart64_*.dll` (system CUDA toolkit runtime; isolated engine Python runtimes are checked separately). Reports `driver_missing` when an NVIDIA adapter exists without `nvcuda.dll`, and never advertises CUDA from `nvcuda.dll` alone without an NVIDIA adapter.
+  - `DirectML`: Checks `d3d12.dll` and `directml.dll` plus an active non-software GPU adapter.
+  - `WinML`: Checks `windows.ai.machinelearning.dll` and separately records whether a D3D12 hardware adapter is active.
+  - `Vulkan`: Checks `vulkan-1.dll` loader alongside per-adapter `VulkanDriverName` / `HKLM\SOFTWARE\Khronos\Vulkan\Drivers` ICD entries (`driver_missing` when loader lacks ICD; `runtime_missing` when ICD lacks loader).
+  - `CPU`: Always available; records architecture, logical cores, and host execution mode (`native-x64`, `native-arm64`, or `x64-emulation-on-arm64`).
 
 ### 3.2 Linux Provider (Ubuntu / Debian)
 

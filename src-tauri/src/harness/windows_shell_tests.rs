@@ -23,11 +23,13 @@ fn windows_x64_profile() -> hardware::HardwareProfile {
             dedicated_vram_bytes: Some(16 * 1024 * 1024 * 1024),
             shared_ram_bytes: None,
             driver_version: Some("566.03".into()),
+            ..Default::default()
         }],
         npu_name: None,
         has_directml: true,
         has_vulkan: true,
         has_cuda: true,
+        ..Default::default()
     })
 }
 
@@ -59,6 +61,13 @@ fn windows_x64_shell_recommends_demo_without_inference_claims() {
         triposr.compatibility_status,
         engines::CompatibilityStatus::Experimental
     );
+    assert_eq!(triposr.runtime, "PyTorch / CUDA");
+    assert_eq!(triposr.matched_backend.as_deref(), Some("CUDA"));
+    assert_eq!(
+        triposr.matched_adapter.as_deref(),
+        Some("NVIDIA GeForce RTX 4080")
+    );
+    assert_eq!(triposr.driver_version.as_deref(), Some("566.03"));
     assert_ne!(triposr.compatibility, "recommended");
 }
 
@@ -79,11 +88,13 @@ fn windows_arm64_snapdragon_profile() -> hardware::HardwareProfile {
             dedicated_vram_bytes: None,
             shared_ram_bytes: None,
             driver_version: Some("31.0.82.0".into()),
+            ..Default::default()
         }],
         npu_name: Some("Qualcomm(R) Hexagon(TM) NPU".into()),
         has_directml: true,
         has_vulkan: true,
         has_cuda: false,
+        ..Default::default()
     })
 }
 
@@ -264,4 +275,57 @@ fn windows_shell_import_demo_library_and_logging_smoke() {
 
     drop(reopened);
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_physical_adapter_and_backend_probes_do_not_overclaim_support() {
+    let probes = hardware::windows::native_windows_probes();
+    let profile = hardware::profile_from_windows_probes(&probes);
+
+    assert_eq!(profile.os, "Windows");
+    assert!(!profile.gpu_adapters.is_empty());
+    let probe_names: Vec<&str> = profile
+        .backend_probes
+        .iter()
+        .map(|p| p.backend.as_str())
+        .collect();
+    assert_eq!(
+        probe_names,
+        vec!["CUDA", "DirectML", "WinML", "Vulkan", "CPU"]
+    );
+    assert!(profile.compute_backends.contains(&"CPU".into()));
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        assert_eq!(profile.architecture, "arm64");
+        assert!(profile
+            .gpu_adapters
+            .iter()
+            .any(|a| !a.is_software && a.vendor == hardware::AdapterVendor::Qualcomm));
+        for expected in ["DirectML", "WinML", "Vulkan", "CPU"] {
+            assert!(
+                profile.compute_backends.contains(&expected.into()),
+                "Expected {expected} to be detected on physical Windows 11 ARM64 host"
+            );
+        }
+        let cuda_probe = profile
+            .backend_probes
+            .iter()
+            .find(|p| p.backend == "CUDA")
+            .unwrap();
+        assert!(!cuda_probe.available);
+
+        let catalog = catalog::engines(&profile);
+        let triposr = catalog.iter().find(|e| e.id == "triposr").unwrap();
+        assert_eq!(
+            triposr.compatibility_status,
+            engines::CompatibilityStatus::Unsupported
+        );
+        assert_eq!(triposr.compatibility, "unsupported");
+        assert!(engines::resolve("triposr", &profile).is_err());
+
+        let demo = catalog.iter().find(|e| e.id == "demo").unwrap();
+        assert_eq!(demo.compatibility, "recommended");
+    }
 }

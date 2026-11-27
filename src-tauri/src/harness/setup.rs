@@ -679,6 +679,7 @@ mod tests {
             detection_source: "native".into(),
             storage_gb: Some(100.0),
             npu: None,
+            ..Default::default()
         };
 
         // Sufficient Windows hardware passes

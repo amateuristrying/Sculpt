@@ -671,3 +671,88 @@ test('ubuntu 22.04 x64 shell renders honest experimental inference and recommend
   await expect(page.getByText('Ctrl + O')).toBeVisible()
   await expect(page.getByText('⌘ O')).toHaveCount(0)
 })
+
+test('windows adapter and backend probes distinguish detection from engine compatibility', async ({ page }) => {
+  await page.addInitScript(() => {
+    const host = window as any
+    host.isTauri = true
+    const callbacks = new Map<number, (event: any) => void>(), events = new Map<string, number>()
+    let next = 1
+    host.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_: string, id: number) => callbacks.delete(id) }
+    host.__TAURI_INTERNALS__ = {
+      transformCallback(callback: any) { const id = next++; callbacks.set(id, callback); return id },
+      async invoke(command: string, args: any) {
+        switch (command) {
+          case 'plugin:event|listen': events.set(args.event, args.handler); return args.handler
+          case 'plugin:event|unlisten': return
+          case 'detect_hardware':
+            return {
+              os: 'Windows', osVersion: '11 24H2 (Build 26100.1742)', chip: 'AMD Ryzen 9 7950X',
+              gpu: 'AMD Radeon RX 7900 XTX', memoryGb: 64, architecture: 'x86_64',
+              isAppleSilicon: false, unifiedMemory: false, detectionSource: 'native',
+              storageGb: 1000, computeBackends: ['DirectML', 'WinML', 'Vulkan', 'CPU'],
+              gpuAdapters: [
+                {
+                  name: 'AMD Radeon RX 7900 XTX', vendor: 'amd', provider: 'Advanced Micro Devices, Inc.',
+                  driverVersion: '32.0.12033.1030', dedicatedVramGb: 24, isSoftware: false,
+                },
+              ],
+              backendProbes: [
+                { backend: 'CUDA', status: 'unavailable', available: false, driverAvailable: false, runtimeAvailable: false, detail: 'No NVIDIA display adapter or CUDA driver detected.' },
+                { backend: 'DirectML', status: 'available', available: true, driverAvailable: true, runtimeAvailable: true, adapterName: 'AMD Radeon RX 7900 XTX', detail: 'Direct3D 12 and DirectML runtime detected.' },
+                { backend: 'WinML', status: 'available', available: true, driverAvailable: true, runtimeAvailable: true, adapterName: 'AMD Radeon RX 7900 XTX', detail: 'Windows ML runtime detected.' },
+                { backend: 'Vulkan', status: 'available', available: true, driverAvailable: true, runtimeAvailable: true, adapterName: 'AMD Radeon RX 7900 XTX', detail: 'Vulkan loader and driver ICD detected.' },
+                { backend: 'CPU', status: 'available', available: true, driverAvailable: true, runtimeAvailable: true, detail: 'Host CPU (x86_64, 32 logical cores, mode=native-x64).' },
+              ],
+            }
+          case 'get_engines':
+            return [
+              {
+                id: 'triposr', name: 'TripoSR', subtitle: 'Local reconstruction · Unavailable',
+                description: 'Reconstruct a single object', modelSizeGb: 1.8, runtime: 'PyTorch / CUDA (unvalidated)',
+                compatibility: 'unsupported', compatibilityStatus: 'unsupported',
+                reason: 'Detected AMD Radeon RX 7900 XTX (DirectML, WinML, Vulkan, CPU), but TripoSR on Windows x86_64 currently targets CUDA only.',
+                implemented: true, requiresConfirmation: false, requiresCpuConfirmation: false,
+                backendProbeStatus: 'unavailable',
+                resourcePreflight: { passed: true, ramPassed: true, storagePassed: true, ramDetectedGb: 64, details: [] },
+              },
+              {
+                id: 'demo', name: 'Workspace Demo', subtitle: 'Procedural sample · No AI',
+                description: 'Explore the viewport', modelSizeGb: null, runtime: 'Local simulator',
+                compatibility: 'recommended', compatibilityStatus: 'supported',
+                reason: 'Recommended zero-dependency fallback workspace demo.', implemented: true,
+                requiresConfirmation: false, requiresCpuConfirmation: false,
+                matchedBackend: 'CPU', matchedAdapter: 'AMD Ryzen 9 7950X',
+                resourcePreflight: { passed: true, ramPassed: true, storagePassed: true, ramDetectedGb: 64, details: [] },
+              },
+            ]
+          case 'backend_status':
+            return {
+              installed: false, state: 'missing', engine: 'TripoSR',
+              runtimePath: 'C:\\Users\\Test\\AppData\\Local\\com.sculpt.desktop\\runtime',
+              message: 'Set up your local engine once.', mpsAvailable: false, downloadCacheBytes: 0,
+              recommendedQuality: 'high', qualities: [],
+            }
+          case 'list_generation_jobs': return []
+          default: throw new Error(`Unexpected IPC command: ${command}`)
+        }
+      },
+    }
+  })
+
+  await page.goto('/')
+  await expect(page.getByText('DirectML, WinML, Vulkan, CPU', { exact: true })).toBeVisible()
+  await page.locator('.probe-details summary').click()
+  await expect(page.locator('.probe-details')).toContainText('Hardware detection is separate from validated engine compatibility.')
+  await expect(page.locator('.probe-details')).toContainText('AMD Radeon RX 7900 XTX')
+  await expect(page.locator('.probe-details')).toContainText('No NVIDIA display adapter or CUDA driver detected.')
+  await expect(page.locator('.engine-tag', { hasText: 'UNSUPPORTED' })).toBeVisible()
+  await expect(page.locator('.engine-reason')).toContainText('currently targets CUDA only')
+  await expect(page.locator('.engine-tag', { hasText: 'RECOMMENDED' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /TripoSR/ })).toBeDisabled()
+
+  await page.getByRole('button', { name: 'Open Sculpt', exact: true }).click()
+  await page.locator('.hardware-button').click()
+  await expect(page.locator('.hardware-modal-details')).toContainText('CUDA: unavailable')
+  await expect(page.locator('.hardware-modal-details')).toContainText('WinML: ok')
+})

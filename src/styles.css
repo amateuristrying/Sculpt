@@ -73,3 +73,14 @@
 /* Export dimensions remain readable on compact laptop displays. */
 .export-scale-note { font-size: 12px; line-height: 1.6; color: var(--text-muted, #9ca39f); margin: 8px 0 18px; }
 .export-name input[aria-invalid="true"] { outline: 1px solid #d2947d; }
+.probe-details { margin-top: 13px; border-top: 1px solid #333c2f; padding-top: 10px; font-size: 11px; color: #8c9883; }
+.probe-details summary { cursor: pointer; color: #b3bdad; font-size: 11px; user-select: none; }
+.probe-disclaimer { font-size: 11px; color: #78856f; margin-top: 8px; line-height: 1.5; }
+.probe-list { display: flex; flex-direction: column; gap: 7px; margin-top: 9px; }
+.probe-item { display: flex; flex-direction: column; gap: 3px; padding: 7px 9px; border: 1px solid #2e362b; border-radius: 5px; background: #161a17; }
+.probe-item strong { font-size: 11px; font-weight: 500; color: #c7d2be; }
+.probe-item > span { font-size: 11px; color: #818f78; line-height: 1.45; }
+.probe-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.probe-badge { font: 10px var(--mono); padding: 2px 5px; border-radius: 3px; background: #262c25; color: #8c9684; }
+.probe-badge.ready { background: #31432a; color: #b9d3a5; }
+.engine-reason { font-size: 11px; line-height: 1.45; color: #818e78; }

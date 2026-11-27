@@ -1,5 +1,9 @@
-use super::HardwareProfile;
+use super::{
+    classify_vendor, is_software_adapter, AdapterVendor, BackendProbe, BackendProbeStatus,
+    GpuAdapterInfo, HardwareProfile,
+};
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -7,12 +11,16 @@ pub struct WindowsGpuAdapter {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dedicated_vram_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shared_ram_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub driver_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vulkan_icd: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -24,6 +32,8 @@ pub struct WindowsProbes {
     pub ubr: Option<u32>,
     pub architecture: Option<String>,
     pub cpu_name: Option<String>,
+    #[serde(default)]
+    pub logical_cores: Option<u32>,
     pub total_ram_bytes: Option<u64>,
     pub storage_total_bytes: Option<u64>,
     pub storage_free_bytes: Option<u64>,
@@ -32,6 +42,22 @@ pub struct WindowsProbes {
     pub has_directml: bool,
     pub has_vulkan: bool,
     pub has_cuda: bool,
+    #[serde(default)]
+    pub has_d3d12_dll: bool,
+    #[serde(default)]
+    pub has_directml_dll: bool,
+    #[serde(default)]
+    pub has_vulkan_loader: bool,
+    #[serde(default)]
+    pub vulkan_registry_icds: Vec<String>,
+    #[serde(default)]
+    pub has_nvcuda_dll: bool,
+    #[serde(default)]
+    pub has_cuda_runtime: bool,
+    #[serde(default)]
+    pub cuda_runtime_version: Option<String>,
+    #[serde(default)]
+    pub has_winml_dll: bool,
 }
 
 /// Normalizes a Windows or Rust architecture identifier into `"arm64"`, `"x86_64"`, or `"Unknown"`.
@@ -67,6 +93,10 @@ pub fn is_emulated_execution(process_arch: &str, host_arch: &str) -> bool {
     process != "Unknown" && host != "Unknown" && process != host
 }
 
+fn bytes_to_gb_tenths(bytes: u64) -> f64 {
+    ((bytes as f64 / 1_073_741_824.0) * 10.0).round() / 10.0
+}
+
 pub fn profile_from_windows_probes(probes: &WindowsProbes) -> HardwareProfile {
     // 1. Architecture: normalize to "arm64" or "x86_64"
     let architecture = normalize_arch(probes.architecture.as_deref());
@@ -98,24 +128,45 @@ pub fn profile_from_windows_probes(probes: &WindowsProbes) -> HardwareProfile {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "Unknown processor".into());
 
-    // 4. GPUs & unified memory
-    let non_software_gpus: Vec<&WindowsGpuAdapter> = probes
+    // 4. GPUs, vendor classification, & unified memory
+    let gpu_adapters: Vec<GpuAdapterInfo> = probes
         .gpus
         .iter()
-        .filter(|g| {
-            let n = g.name.to_lowercase();
-            !n.contains("basic display adapter") && !n.contains("remote display adapter")
+        .map(|g| {
+            let provider = g.provider.as_deref();
+            let device_id = g.device_id.as_deref();
+            let vendor = classify_vendor(&g.name, provider, device_id);
+            let is_software = is_software_adapter(&g.name, provider, device_id);
+            GpuAdapterInfo {
+                name: g.name.clone(),
+                vendor,
+                provider: g.provider.clone(),
+                driver_version: g.driver_version.clone(),
+                dedicated_vram_gb: g
+                    .dedicated_vram_bytes
+                    .filter(|&b| b > 0)
+                    .map(bytes_to_gb_tenths),
+                shared_ram_gb: g
+                    .shared_ram_bytes
+                    .filter(|&b| b > 0)
+                    .map(bytes_to_gb_tenths),
+                vulkan_icd: g.vulkan_icd.clone(),
+                is_software,
+            }
         })
         .collect();
 
-    let effective_gpus = if !non_software_gpus.is_empty() {
-        non_software_gpus
+    let non_software_adapters: Vec<&GpuAdapterInfo> =
+        gpu_adapters.iter().filter(|g| !g.is_software).collect();
+
+    let effective_adapters: Vec<&GpuAdapterInfo> = if !non_software_adapters.is_empty() {
+        non_software_adapters.clone()
     } else {
-        probes.gpus.iter().collect()
+        gpu_adapters.iter().collect()
     };
 
-    let gpu = if !effective_gpus.is_empty() {
-        effective_gpus
+    let gpu = if !effective_adapters.is_empty() {
+        effective_adapters
             .iter()
             .map(|g| g.name.clone())
             .collect::<Vec<_>>()
@@ -126,35 +177,248 @@ pub fn profile_from_windows_probes(probes: &WindowsProbes) -> HardwareProfile {
 
     // Unified memory determination:
     // ARM64 SoCs (e.g. Qualcomm Snapdragon X) integrate CPU, Adreno GPU, and NPU sharing unified system memory.
-    // Discrete GPUs with dedicated VRAM (> 512 MB) have non-unified memory.
-    let has_discrete_vram = effective_gpus.iter().any(|g| {
-        g.dedicated_vram_bytes
-            .is_some_and(|b| b > 512 * 1024 * 1024)
-    });
+    // Discrete GPUs with dedicated VRAM (> 0.5 GB) have non-unified memory.
+    let has_discrete_vram = effective_adapters
+        .iter()
+        .any(|g| g.dedicated_vram_gb.is_some_and(|gb| gb > 0.5));
     let unified_memory = if architecture == "arm64" {
         true
     } else {
-        !has_discrete_vram && !effective_gpus.is_empty()
+        !has_discrete_vram && !non_software_adapters.is_empty()
     };
 
     // 5. RAM in GB rounded to 1 decimal place
     let memory_gb = probes
         .total_ram_bytes
-        .map(|bytes| ((bytes as f64 / 1_073_741_824.0) * 10.0).round() / 10.0)
+        .map(bytes_to_gb_tenths)
         .unwrap_or(0.0);
 
-    // 6. Compute Backends: CUDA, DirectML, Vulkan, CPU
-    let mut compute_backends = Vec::new();
-    if probes.has_cuda {
-        compute_backends.push("CUDA".into());
-    }
-    if probes.has_directml {
-        compute_backends.push("DirectML".into());
-    }
-    if probes.has_vulkan {
-        compute_backends.push("Vulkan".into());
-    }
-    compute_backends.push("CPU".into());
+    // 6. Separate Backend Probes: CUDA, DirectML, WinML, Vulkan, CPU
+    let nvidia_adapter = non_software_adapters
+        .iter()
+        .copied()
+        .find(|g| g.vendor == AdapterVendor::Nvidia);
+    let primary_hw_adapter = non_software_adapters.first().copied();
+
+    let nvcuda_ready = probes.has_nvcuda_dll || probes.has_cuda;
+    let cuda_probe = if let Some(nv) = nvidia_adapter {
+        if nvcuda_ready {
+            BackendProbe {
+                backend: "CUDA".into(),
+                status: BackendProbeStatus::Available,
+                available: true,
+                driver_available: true,
+                runtime_available: probes.has_cuda_runtime,
+                version: probes
+                    .cuda_runtime_version
+                    .clone()
+                    .or_else(|| nv.driver_version.clone()),
+                adapter_name: Some(nv.name.clone()),
+                detail: if probes.has_cuda_runtime {
+                    "NVIDIA driver CUDA API (nvcuda.dll) and system CUDA runtime detected; engine compatibility is checked separately.".into()
+                } else {
+                    "NVIDIA driver CUDA API (nvcuda.dll) detected; system CUDA toolkit not detected (isolated engine runtime checked separately).".into()
+                },
+            }
+        } else {
+            BackendProbe {
+                backend: "CUDA".into(),
+                status: BackendProbeStatus::DriverMissing,
+                available: false,
+                driver_available: false,
+                runtime_available: probes.has_cuda_runtime,
+                version: nv.driver_version.clone(),
+                adapter_name: Some(nv.name.clone()),
+                detail: "NVIDIA adapter detected, but CUDA driver (nvcuda.dll) was not found."
+                    .into(),
+            }
+        }
+    } else if nvcuda_ready {
+        BackendProbe {
+            backend: "CUDA".into(),
+            status: BackendProbeStatus::Unavailable,
+            available: false,
+            driver_available: false,
+            runtime_available: probes.has_cuda_runtime,
+            version: probes.cuda_runtime_version.clone(),
+            adapter_name: None,
+            detail: "nvcuda.dll detected without an active NVIDIA display adapter.".into(),
+        }
+    } else {
+        BackendProbe {
+            backend: "CUDA".into(),
+            status: BackendProbeStatus::Unavailable,
+            available: false,
+            driver_available: false,
+            runtime_available: false,
+            version: None,
+            adapter_name: None,
+            detail: "No NVIDIA display adapter or CUDA driver detected.".into(),
+        }
+    };
+
+    let d3d12_ready = probes.has_d3d12_dll || probes.has_directml;
+    let directml_ready = probes.has_directml_dll || probes.has_directml;
+    let directml_probe = if d3d12_ready && directml_ready {
+        if let Some(hw) = primary_hw_adapter {
+            BackendProbe {
+                backend: "DirectML".into(),
+                status: BackendProbeStatus::Available,
+                available: true,
+                driver_available: true,
+                runtime_available: true,
+                version: hw.driver_version.clone(),
+                adapter_name: Some(hw.name.clone()),
+                detail: "Direct3D 12 (d3d12.dll) and DirectML (directml.dll) runtime detected; engine operator support is checked separately.".into(),
+            }
+        } else {
+            BackendProbe {
+                backend: "DirectML".into(),
+                status: BackendProbeStatus::DriverMissing,
+                available: false,
+                driver_available: false,
+                runtime_available: true,
+                version: None,
+                adapter_name: None,
+                detail: "DirectML runtime DLLs found, but no hardware GPU adapter is active."
+                    .into(),
+            }
+        }
+    } else if primary_hw_adapter.is_some() && (d3d12_ready || directml_ready) {
+        BackendProbe {
+            backend: "DirectML".into(),
+            status: BackendProbeStatus::RuntimeMissing,
+            available: false,
+            driver_available: true,
+            runtime_available: false,
+            version: primary_hw_adapter.and_then(|hw| hw.driver_version.clone()),
+            adapter_name: primary_hw_adapter.map(|hw| hw.name.clone()),
+            detail: "Direct3D 12 or DirectML system library is missing.".into(),
+        }
+    } else {
+        BackendProbe {
+            backend: "DirectML".into(),
+            status: BackendProbeStatus::Unavailable,
+            available: false,
+            driver_available: false,
+            runtime_available: false,
+            version: None,
+            adapter_name: None,
+            detail: "DirectML runtime not detected.".into(),
+        }
+    };
+
+    let winml_probe = if probes.has_winml_dll {
+        let has_hw_d3d12 = primary_hw_adapter.is_some() && d3d12_ready;
+        BackendProbe {
+            backend: "WinML".into(),
+            status: BackendProbeStatus::Available,
+            available: true,
+            driver_available: has_hw_d3d12,
+            runtime_available: true,
+            version: primary_hw_adapter.and_then(|hw| hw.driver_version.clone()),
+            adapter_name: primary_hw_adapter.map(|hw| hw.name.clone()),
+            detail: if has_hw_d3d12 {
+                "Windows ML runtime (windows.ai.machinelearning.dll) and D3D12 hardware adapter detected; engine model conversion is checked separately.".into()
+            } else {
+                "Windows ML runtime (windows.ai.machinelearning.dll) detected without an active D3D12 hardware adapter.".into()
+            },
+        }
+    } else {
+        BackendProbe {
+            backend: "WinML".into(),
+            status: BackendProbeStatus::Unavailable,
+            available: false,
+            driver_available: false,
+            runtime_available: false,
+            version: None,
+            adapter_name: None,
+            detail: "Windows ML runtime (windows.ai.machinelearning.dll) not detected.".into(),
+        }
+    };
+
+    let vulkan_loader_ready = probes.has_vulkan_loader || probes.has_vulkan;
+    let vulkan_icd_adapter = non_software_adapters
+        .iter()
+        .copied()
+        .find(|g| g.vulkan_icd.is_some())
+        .or(primary_hw_adapter);
+    let vulkan_icd_ready = non_software_adapters.iter().any(|g| g.vulkan_icd.is_some())
+        || !probes.vulkan_registry_icds.is_empty()
+        || probes.has_vulkan;
+    let vulkan_probe = match (vulkan_loader_ready, vulkan_icd_ready) {
+        (true, true) => BackendProbe {
+            backend: "Vulkan".into(),
+            status: BackendProbeStatus::Available,
+            available: true,
+            driver_available: true,
+            runtime_available: true,
+            version: vulkan_icd_adapter.and_then(|g| g.driver_version.clone()),
+            adapter_name: vulkan_icd_adapter.map(|g| g.name.clone()),
+            detail: "Vulkan loader (vulkan-1.dll) and driver ICD detected; device visibility does not imply model compatibility.".into(),
+        },
+        (true, false) => BackendProbe {
+            backend: "Vulkan".into(),
+            status: BackendProbeStatus::DriverMissing,
+            available: false,
+            driver_available: false,
+            runtime_available: true,
+            version: None,
+            adapter_name: primary_hw_adapter.map(|g| g.name.clone()),
+            detail: "Vulkan loader (vulkan-1.dll) detected, but no hardware Vulkan ICD was registered.".into(),
+        },
+        (false, true) => BackendProbe {
+            backend: "Vulkan".into(),
+            status: BackendProbeStatus::RuntimeMissing,
+            available: false,
+            driver_available: true,
+            runtime_available: false,
+            version: vulkan_icd_adapter.and_then(|g| g.driver_version.clone()),
+            adapter_name: vulkan_icd_adapter.map(|g| g.name.clone()),
+            detail: "Hardware Vulkan ICD registered, but vulkan-1.dll loader was not found.".into(),
+        },
+        (false, false) => BackendProbe {
+            backend: "Vulkan".into(),
+            status: BackendProbeStatus::Unavailable,
+            available: false,
+            driver_available: false,
+            runtime_available: false,
+            version: None,
+            adapter_name: None,
+            detail: "No Vulkan loader or driver ICD detected.".into(),
+        },
+    };
+
+    let cores_note = probes
+        .logical_cores
+        .map(|c| format!("{c} logical cores"))
+        .unwrap_or_else(|| "cores unknown".into());
+    let exec_mode = execution_mode_for(std::env::consts::ARCH, &architecture);
+    let cpu_probe = BackendProbe {
+        backend: "CPU".into(),
+        status: BackendProbeStatus::Available,
+        available: true,
+        driver_available: true,
+        runtime_available: true,
+        version: Some(architecture.clone()),
+        adapter_name: Some(chip.clone()),
+        detail: format!(
+            "Host CPU ({architecture}, {cores_note}, mode={exec_mode}); CPU inference requires explicit engine support and confirmation."
+        ),
+    };
+
+    let backend_probes = vec![
+        cuda_probe,
+        directml_probe,
+        winml_probe,
+        vulkan_probe,
+        cpu_probe,
+    ];
+    let compute_backends = backend_probes
+        .iter()
+        .filter(|probe| probe.available)
+        .map(|probe| probe.backend.clone())
+        .collect();
 
     // 7. Storage in GB
     let storage_gb = probes
@@ -174,6 +438,8 @@ pub fn profile_from_windows_probes(probes: &WindowsProbes) -> HardwareProfile {
         detection_source: "native".into(),
         storage_gb,
         npu: probes.npu_name.clone(),
+        gpu_adapters,
+        backend_probes,
     }
 }
 
@@ -234,6 +500,16 @@ mod win32 {
             lp_class: *mut u16,
             lpcch_class: *mut u32,
             lpft_last_write_time: *mut u64,
+        ) -> i32;
+        pub fn RegEnumValueW(
+            h_key: isize,
+            dw_index: u32,
+            lp_value_name: *mut u16,
+            lpcch_value_name: *mut u32,
+            lp_reserved: *mut u32,
+            lp_type: *mut u32,
+            lp_data: *mut u8,
+            lpcb_data: *mut u32,
         ) -> i32;
         pub fn RegCloseKey(h_key: isize) -> i32;
     }
@@ -384,6 +660,41 @@ impl RegKey {
         }
         subkeys
     }
+
+    fn enum_enabled_vulkan_icds(&self) -> Vec<String> {
+        let mut icds = Vec::new();
+        let mut index = 0u32;
+        let mut name_buf = [0u16; 512];
+        loop {
+            let mut name_len = name_buf.len() as u32;
+            let mut val_type = 0u32;
+            let mut val_data = 0u32;
+            let mut data_len = std::mem::size_of::<u32>() as u32;
+            let res = unsafe {
+                win32::RegEnumValueW(
+                    self.0,
+                    index,
+                    name_buf.as_mut_ptr(),
+                    &mut name_len,
+                    std::ptr::null_mut(),
+                    &mut val_type,
+                    &mut val_data as *mut u32 as *mut u8,
+                    &mut data_len,
+                )
+            };
+            if res != 0 {
+                break;
+            }
+            if val_type == 4 && val_data == 0 {
+                let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+                if !name.trim().is_empty() {
+                    icds.push(name);
+                }
+            }
+            index += 1;
+        }
+        icds
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -396,6 +707,51 @@ impl Drop for RegKey {
 }
 
 #[cfg(target_os = "windows")]
+fn find_cudart_in_dir(dir: &Path) -> Option<String> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let lower = name_str.to_ascii_lowercase();
+        if lower.starts_with("cudart64_") && lower.ends_with(".dll") {
+            let tag = lower
+                .trim_start_matches("cudart64_")
+                .trim_end_matches(".dll")
+                .trim_matches('_');
+            if !tag.is_empty() {
+                return Some(tag.to_string());
+            }
+            return Some("detected".to_string());
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn probe_cuda_toolkit_runtime(sys32: &Path) -> (bool, Option<String>) {
+    if let Ok(cuda_path) = std::env::var("CUDA_PATH") {
+        let trimmed = cuda_path.trim();
+        if !trimmed.is_empty() {
+            let bin_dir = PathBuf::from(trimmed).join("bin");
+            if let Some(tag) = find_cudart_in_dir(&bin_dir) {
+                return (true, Some(tag));
+            }
+            if bin_dir.join("nvcc.exe").is_file() {
+                let folder_ver = Path::new(trimmed)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.trim_start_matches('v').to_string());
+                return (true, folder_ver);
+            }
+        }
+    }
+    if let Some(tag) = find_cudart_in_dir(sys32) {
+        return (true, Some(tag));
+    }
+    (false, None)
+}
+
+#[cfg(target_os = "windows")]
 pub fn native_windows_probes() -> WindowsProbes {
     let mut probes = WindowsProbes::default();
 
@@ -404,6 +760,9 @@ pub fn native_windows_probes() -> WindowsProbes {
         .or_else(|_| std::env::var("PROCESSOR_ARCHITECTURE"))
         .unwrap_or_else(|_| std::env::consts::ARCH.to_string());
     probes.architecture = Some(arch_env);
+    probes.logical_cores = std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .ok();
 
     // 2. Registry: OS version
     if let Some(key) = RegKey::open(
@@ -447,8 +806,12 @@ pub fn native_windows_probes() -> WindowsProbes {
     }
 
     // 5. Storage: GetDiskFreeSpaceExW
+    let system_drive = std::env::var("SystemDrive")
+        .ok()
+        .map(|d| format!("{}\\", d.trim_end_matches('\\')))
+        .unwrap_or_else(|| "C:\\".to_string());
     unsafe {
-        let root_wide = win32::to_wide("C:\\");
+        let root_wide = win32::to_wide(&system_drive);
         let mut free_bytes_caller = 0u64;
         let mut total_bytes = 0u64;
         let mut total_free = 0u64;
@@ -476,6 +839,7 @@ pub fn native_windows_probes() -> WindowsProbes {
             if let Some(adapter_key) = RegKey::open(win32::HKEY_LOCAL_MACHINE, &sub_path) {
                 if let Some(name) = adapter_key.read_string("DriverDesc") {
                     let provider = adapter_key.read_string("ProviderName");
+                    let device_id = adapter_key.read_string("MatchingDeviceId");
                     let driver_version = adapter_key.read_string("DriverVersion");
                     let dedicated_vram_bytes = adapter_key
                         .read_u64("HardwareInformation.qwMemorySize")
@@ -483,21 +847,31 @@ pub fn native_windows_probes() -> WindowsProbes {
                             adapter_key
                                 .read_u32("HardwareInformation.MemorySize")
                                 .map(|v| v as u64)
-                        });
-                    let has_vulkan_driver = adapter_key.read_string("VulkanDriverName").is_some();
-                    if has_vulkan_driver {
-                        probes.has_vulkan = true;
-                    }
+                        })
+                        .filter(|&b| b > 0);
+                    let vulkan_icd = adapter_key
+                        .read_string("VulkanDriverName")
+                        .or_else(|| adapter_key.read_string("VulkanDriverNameWow"));
                     probes.gpus.push(WindowsGpuAdapter {
                         name,
                         provider,
+                        device_id,
                         dedicated_vram_bytes,
                         shared_ram_bytes: None,
                         driver_version,
+                        vulkan_icd,
                     });
                 }
             }
         }
+    }
+
+    // Also inspect Khronos Vulkan ICD registry entries
+    if let Some(vk_key) = RegKey::open(
+        win32::HKEY_LOCAL_MACHINE,
+        "SOFTWARE\\Khronos\\Vulkan\\Drivers",
+    ) {
+        probes.vulkan_registry_icds = vk_key.enum_enabled_vulkan_icds();
     }
 
     // 7. NPU detection
@@ -537,25 +911,39 @@ pub fn native_windows_probes() -> WindowsProbes {
         }
     }
 
-    // 8. Compute Backends detection
-    let sys32 = std::path::Path::new("C:\\Windows\\System32");
+    // 8. Separate Compute Backends & Runtime/Driver Probes
+    let sys_root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("C:\\Windows"));
+    let sys32 = sys_root.join("System32");
 
     // DirectML: d3d12.dll and directml.dll
-    probes.has_directml = sys32.join("d3d12.dll").exists() && sys32.join("directml.dll").exists();
+    probes.has_d3d12_dll = sys32.join("d3d12.dll").is_file();
+    probes.has_directml_dll = sys32.join("directml.dll").is_file();
+    probes.has_directml = probes.has_d3d12_dll && probes.has_directml_dll;
 
-    // Vulkan: vulkan-1.dll or previously detected driver
-    if !probes.has_vulkan {
-        probes.has_vulkan = sys32.join("vulkan-1.dll").exists();
-    }
+    // WinML: windows.ai.machinelearning.dll
+    probes.has_winml_dll = sys32.join("windows.ai.machinelearning.dll").is_file();
 
-    // CUDA: NVIDIA GPU present + nvcuda.dll exists
+    // Vulkan: vulkan-1.dll loader + hardware ICD
+    probes.has_vulkan_loader = sys32.join("vulkan-1.dll").is_file();
+    let has_vulkan_icd = probes.gpus.iter().any(|g| {
+        !is_software_adapter(&g.name, g.provider.as_deref(), g.device_id.as_deref())
+            && g.vulkan_icd.is_some()
+    }) || !probes.vulkan_registry_icds.is_empty();
+    probes.has_vulkan = probes.has_vulkan_loader && has_vulkan_icd;
+
+    // CUDA: NVIDIA GPU present + nvcuda.dll driver + optional CUDA toolkit runtime
     let has_nvidia_gpu = probes.gpus.iter().any(|g| {
-        let name = g.name.to_lowercase();
-        let prov = g.provider.as_deref().unwrap_or("").to_lowercase();
-        name.contains("nvidia") || prov.contains("nvidia")
+        !is_software_adapter(&g.name, g.provider.as_deref(), g.device_id.as_deref())
+            && classify_vendor(&g.name, g.provider.as_deref(), g.device_id.as_deref())
+                == AdapterVendor::Nvidia
     });
-    let has_cuda_dll = sys32.join("nvcuda.dll").exists();
-    probes.has_cuda = has_nvidia_gpu && has_cuda_dll;
+    probes.has_nvcuda_dll = sys32.join("nvcuda.dll").is_file();
+    let (has_cuda_rt, cuda_rt_ver) = probe_cuda_toolkit_runtime(&sys32);
+    probes.has_cuda_runtime = has_cuda_rt;
+    probes.cuda_runtime_version = cuda_rt_ver;
+    probes.has_cuda = has_nvidia_gpu && probes.has_nvcuda_dll;
 
     probes
 }

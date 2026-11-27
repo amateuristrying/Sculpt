@@ -1,5 +1,5 @@
 use super::engines::{evaluate_manifest, manifests, CompatibilityStatus, ResourcePreflight};
-use super::hardware::HardwareProfile;
+use super::hardware::{BackendProbeStatus, HardwareProfile};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -21,6 +21,14 @@ pub struct EngineProfile {
     pub requires_cpu_confirmation: bool,
     pub resource_preflight: ResourcePreflight,
     pub implemented: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_adapter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend_probe_status: Option<BackendProbeStatus>,
 }
 
 fn engine_metadata(id: &str) -> (&'static str, &'static str, &'static str) {
@@ -48,6 +56,29 @@ fn engine_metadata(id: &str) -> (&'static str, &'static str, &'static str) {
     }
 }
 
+fn triposr_runtime_label(
+    matched_backend: Option<&str>,
+    profile: &HardwareProfile,
+    default_runtime: &'static str,
+) -> String {
+    match matched_backend {
+        Some("CUDA") => "PyTorch / CUDA".into(),
+        Some("Metal") => "PyTorch / Metal".into(),
+        Some("DirectML") => "ONNX / DirectML".into(),
+        Some("WinML") => "WinML".into(),
+        Some("Vulkan") => "Vulkan".into(),
+        Some("CPU") => "PyTorch / CPU".into(),
+        _ => {
+            let os = profile.os.to_ascii_lowercase();
+            if os.contains("windows") || os.contains("linux") || os.contains("ubuntu") {
+                "PyTorch / CUDA (unvalidated)".into()
+            } else {
+                default_runtime.into()
+            }
+        }
+    }
+}
+
 pub fn engines(profile: &HardwareProfile) -> Vec<EngineProfile> {
     let all_manifests = manifests();
     let evaluations: Vec<super::engines::EngineEvaluation> = all_manifests
@@ -65,7 +96,7 @@ pub fn engines(profile: &HardwareProfile) -> Vec<EngineProfile> {
         .into_iter()
         .zip(all_manifests.iter())
         .map(|(eval, manifest)| {
-            let (subtitle, default_desc, default_runtime) = engine_metadata(&manifest.id);
+            let (default_subtitle, default_desc, default_runtime) = engine_metadata(&manifest.id);
             let mut compatibility = eval.compatibility;
             let mut recommendation_reason = eval.recommendation_reason;
 
@@ -90,6 +121,25 @@ pub fn engines(profile: &HardwareProfile) -> Vec<EngineProfile> {
                 }
             }
 
+            let subtitle = if manifest.id == "triposr" {
+                match eval.compatibility_status {
+                    CompatibilityStatus::Supported => "Local reconstruction · Validated",
+                    CompatibilityStatus::Experimental
+                    | CompatibilityStatus::CompatibleUnverified => "Local reconstruction · Experimental",
+                    CompatibilityStatus::InsufficientResources
+                    | CompatibilityStatus::RuntimeMissing
+                    | CompatibilityStatus::Unsupported => "Local reconstruction · Unavailable",
+                }
+            } else {
+                default_subtitle
+            };
+
+            let runtime = if manifest.id == "triposr" {
+                triposr_runtime_label(eval.matched_backend.as_deref(), profile, default_runtime)
+            } else {
+                default_runtime.into()
+            };
+
             let reason = if manifest.id == "demo" {
                 "An explicit demonstration of the workspace. Output is a procedural sculpture, not an AI reconstruction.".into()
             } else if manifest.id == "triposr" && eval.compatibility_status == CompatibilityStatus::Supported {
@@ -112,7 +162,7 @@ pub fn engines(profile: &HardwareProfile) -> Vec<EngineProfile> {
                 subtitle: subtitle.into(),
                 description,
                 model_size_gb,
-                runtime: default_runtime.into(),
+                runtime,
                 compatibility,
                 compatibility_status: eval.compatibility_status,
                 reason,
@@ -122,6 +172,10 @@ pub fn engines(profile: &HardwareProfile) -> Vec<EngineProfile> {
                 requires_cpu_confirmation: eval.requires_cpu_confirmation,
                 resource_preflight: eval.resource_preflight,
                 implemented: manifest.implemented,
+                matched_backend: eval.matched_backend,
+                matched_adapter: eval.matched_adapter,
+                driver_version: eval.driver_version,
+                backend_probe_status: eval.backend_probe_status,
             }
         })
         .collect()
@@ -149,6 +203,7 @@ mod tests {
             detection_source: "native".into(),
             storage_gb: Some(256.0),
             npu: Some("Apple Neural Engine".into()),
+            ..Default::default()
         }
     }
 
@@ -250,6 +305,7 @@ mod tests {
             detection_source: "native".into(),
             storage_gb: Some(1024.0),
             npu: None,
+            ..Default::default()
         };
         let profiles = engines(&win_cuda);
         assert_eq!(profiles[0].id, "triposr");
@@ -277,6 +333,7 @@ mod tests {
             detection_source: "native".into(),
             storage_gb: Some(512.0),
             npu: Some("Qualcomm Hexagon NPU".into()),
+            ..Default::default()
         };
         let arm_profiles = engines(&win_arm);
         assert_eq!(arm_profiles[0].id, "triposr");
@@ -304,6 +361,7 @@ mod tests {
             detection_source: "native".into(),
             storage_gb: Some(1000.0),
             npu: Some("Apple Neural Engine".into()),
+            ..Default::default()
         };
         let profiles = engines(&cpu_workstation);
         assert_eq!(profiles[0].id, "triposr");
@@ -459,6 +517,7 @@ mod tests {
             detection_source: "native".into(),
             storage_gb: Some(256.0),
             npu: None,
+            ..Default::default()
         };
 
         let eval = evaluate_manifest(&win_directml, &unverified_manifest);

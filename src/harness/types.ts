@@ -1,3 +1,29 @@
+export type AdapterVendor = 'nvidia' | 'amd' | 'intel' | 'qualcomm' | 'microsoft' | 'apple' | 'unknown'
+
+export interface GpuAdapterInfo {
+  name: string
+  vendor: AdapterVendor
+  provider?: string | null
+  driverVersion?: string | null
+  dedicatedVramGb?: number | null
+  sharedRamGb?: number | null
+  vulkanIcd?: string | null
+  isSoftware?: boolean
+}
+
+export type BackendProbeStatus = 'available' | 'driver_missing' | 'runtime_missing' | 'unavailable'
+
+export interface BackendProbe {
+  backend: string
+  status: BackendProbeStatus
+  available: boolean
+  driverAvailable: boolean
+  runtimeAvailable: boolean
+  version?: string | null
+  adapterName?: string | null
+  detail: string
+}
+
 /** Public Sculpt Inference Harness contract. UI code depends on this, never a model SDK. */
 export interface HardwareProfile {
   os: string
@@ -13,6 +39,8 @@ export interface HardwareProfile {
   detectionSource: 'native' | 'preview'
   storageGb?: number
   npu?: string
+  gpuAdapters?: GpuAdapterInfo[]
+  backendProbes?: BackendProbe[]
 }
 
 export type CompatibilityStatus =
@@ -26,10 +54,13 @@ export type CompatibilityStatus =
 export interface ResourcePreflight {
   passed: boolean
   ramPassed: boolean
+  vramPassed?: boolean
   storagePassed: boolean
   ramDetectedGb: number
   ramMinimumGb?: number | null
   ramRecommendedGb?: number | null
+  vramDetectedGb?: number | null
+  vramMinimumGb?: number | null
   storageDetectedGb?: number | null
   storageRequiredGb?: number | null
   details: string[]
@@ -53,6 +84,10 @@ export interface EngineProfile {
   requiresCpuConfirmation?: boolean
   resourcePreflight: ResourcePreflight
   implemented: boolean
+  matchedBackend?: string | null
+  matchedAdapter?: string | null
+  driverVersion?: string | null
+  backendProbeStatus?: BackendProbeStatus | null
 }
 
 export type RuntimeKind = 'mock' | 'pytorch' | 'mlx' | 'cuda-pytorch' | 'onnx' | 'webgpu' | 'native'
@@ -60,7 +95,7 @@ export type ModelState = 'not-installed' | 'downloading' | 'ready' | 'loading' |
 
 export type RuntimeAdapter = 'triposr' | 'demo'
 
-export type ComputeDevice = 'mps' | 'cuda' | 'vulkan' | 'directml' | 'cpu'
+export type ComputeDevice = 'mps' | 'cuda' | 'vulkan' | 'directml' | 'winml' | 'cpu'
 
 export type InputModality = 'single_image' | 'multi_image' | 'text_prompt'
 
@@ -106,7 +141,7 @@ export type TargetValidationStatus =
 export interface EngineTarget {
   platform: 'macos' | 'windows' | 'linux' | 'any' | string
   architecture: 'arm64' | 'x86_64' | 'any' | string
-  computeBackend: 'Metal' | 'CUDA' | 'Vulkan' | 'DirectML' | 'CPU' | string
+  computeBackend: 'Metal' | 'CUDA' | 'Vulkan' | 'DirectML' | 'WinML' | 'CPU' | string
   device: ComputeDevice
   minimumRamGb?: number | null
   recommendedRamGb?: number | null

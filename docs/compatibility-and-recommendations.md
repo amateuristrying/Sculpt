@@ -9,7 +9,7 @@ This document specifies the algorithm, state machine, resource preflight checks,
 Sculpt evaluates local inference compatibility using strict separation of concerns across four distinct evaluation layers:
 
 1. **Hardware Discovery (`HardwareProfile`):**
-   Truthful probe of the host operating system, CPU architecture, physical RAM, free disk space, detected GPUs, and available compute backends (`Metal`, `CUDA`, `Vulkan`, `DirectML`, `CPU`).
+   Truthful probe of the host operating system, CPU architecture, physical RAM, free disk space, enumerated GPU adapters (`gpuAdapters` across NVIDIA/AMD/Intel/Qualcomm), and per-backend probes (`backendProbes` for `Metal`, `CUDA`, `DirectML`, `WinML`, `Vulkan`, `CPU`).
 
 2. **Declared Capability vs. Validated Support (`EngineTarget` & `EngineManifest`):**
    Data-driven engine descriptors declare candidate targets, resource thresholds, and explicit validation statuses. **Hardware presence does not imply engine capability**: the presence of high-end hardware (e.g., NVIDIA CUDA on Windows/Linux, Qualcomm Snapdragon on Windows ARM64, or multi-core x86_64 CPUs) does not grant model availability or inference capability unless Sculpt explicitly validates the specific target (`is_target_validated()`).
@@ -142,10 +142,13 @@ pub enum CompatibilityStatus {
 pub struct ResourcePreflight {
     pub passed: bool,
     pub ram_passed: bool,
+    pub vram_passed: bool,
     pub storage_passed: bool,
     pub ram_detected_gb: f64,
     pub ram_minimum_gb: Option<f64>,
     pub ram_recommended_gb: Option<f64>,
+    pub vram_detected_gb: Option<f64>,
+    pub vram_minimum_gb: Option<f64>,
     pub storage_detected_gb: Option<f64>,
     pub storage_required_gb: Option<f64>,
     pub details: Vec<String>,
@@ -170,6 +173,10 @@ pub struct EngineProfile {
     pub requires_cpu_confirmation: bool,
     pub resource_preflight: ResourcePreflight,
     pub implemented: bool,
+    pub matched_backend: Option<String>,
+    pub matched_adapter: Option<String>,
+    pub driver_version: Option<String>,
+    pub backend_probe_status: Option<BackendProbeStatus>,
 }
 ```
 

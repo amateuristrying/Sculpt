@@ -460,4 +460,81 @@ describe('compatibility and recommendation state machine contract', () => {
     expect(catalog[0].requiresConfirmation).toBe(false)
     expect(catalog[0].resourcePreflight.ramPassed).toBe(true)
   })
+
+  it('preserves Windows GPU adapter and backend probe fields across invoke', async () => {
+    vi.mocked(isTauri).mockReturnValue(true)
+    const winHardware: HardwareProfile = {
+      os: 'Windows',
+      osVersion: '11 24H2 (Build 26100.1)',
+      architecture: 'x86_64',
+      chip: 'AMD Ryzen 9 7950X',
+      gpu: 'NVIDIA GeForce RTX 4080',
+      memoryGb: 32,
+      unifiedMemory: false,
+      isAppleSilicon: false,
+      computeBackends: ['CUDA', 'DirectML', 'WinML', 'Vulkan', 'CPU'],
+      detectionSource: 'native',
+      storageGb: 1000,
+      gpuAdapters: [
+        {
+          name: 'NVIDIA GeForce RTX 4080',
+          vendor: 'nvidia',
+          provider: 'NVIDIA',
+          driverVersion: '566.03',
+          dedicatedVramGb: 16,
+          isSoftware: false,
+        },
+      ],
+      backendProbes: [
+        {
+          backend: 'CUDA',
+          status: 'available',
+          available: true,
+          driverAvailable: true,
+          runtimeAvailable: false,
+          version: '566.03',
+          adapterName: 'NVIDIA GeForce RTX 4080',
+          detail: 'NVIDIA driver CUDA API detected.',
+        },
+      ],
+    }
+    vi.mocked(invoke).mockResolvedValueOnce(winHardware)
+    const detected = await detectHardware()
+    expect(detected.gpuAdapters?.[0].vendor).toBe('nvidia')
+    expect(detected.backendProbes?.[0].runtimeAvailable).toBe(false)
+
+    const experimentalProfile: import('../harness/types').EngineProfile = {
+      id: 'triposr',
+      name: 'TripoSR',
+      subtitle: 'Local reconstruction · Experimental',
+      description: 'Single image to 3D',
+      modelSizeGb: 1.8,
+      runtime: 'PyTorch / CUDA',
+      compatibility: 'available',
+      compatibilityStatus: 'experimental',
+      reason: 'Experimental support: NVIDIA GeForce RTX 4080 (CUDA, driver 566.03) detected, but unverified.',
+      requiresConfirmation: false,
+      requiresCpuConfirmation: false,
+      matchedBackend: 'CUDA',
+      matchedAdapter: 'NVIDIA GeForce RTX 4080',
+      driverVersion: '566.03',
+      backendProbeStatus: 'available',
+      resourcePreflight: {
+        passed: true,
+        ramPassed: true,
+        vramPassed: true,
+        storagePassed: true,
+        ramDetectedGb: 32,
+        vramDetectedGb: 16,
+        vramMinimumGb: 6,
+        details: [],
+      },
+      implemented: true,
+    }
+    vi.mocked(invoke).mockResolvedValueOnce([experimentalProfile])
+    const catalog = await getEngines(detected)
+    expect(catalog[0].matchedBackend).toBe('CUDA')
+    expect(catalog[0].matchedAdapter).toBe('NVIDIA GeForce RTX 4080')
+    expect(catalog[0].backendProbeStatus).toBe('available')
+  })
 })

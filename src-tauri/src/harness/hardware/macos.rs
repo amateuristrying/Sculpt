@@ -1,4 +1,7 @@
-use super::HardwareProfile;
+use super::{
+    classify_vendor, is_software_adapter, AdapterVendor, BackendProbe, BackendProbeStatus,
+    GpuAdapterInfo, HardwareProfile,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -63,6 +66,64 @@ pub fn profile_from_macos_report(report: &Value, probes: MacProbes) -> HardwareP
                 })
         })
     });
+    let gpu_adapters: Vec<GpuAdapterInfo> = displays
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| field(entry, "sppci_model").or_else(|| field(entry, "_name")))
+                .map(|name| GpuAdapterInfo {
+                    vendor: if is_apple_silicon && name.starts_with("Apple ") {
+                        AdapterVendor::Apple
+                    } else {
+                        classify_vendor(&name, None, None)
+                    },
+                    is_software: is_software_adapter(&name, None, None),
+                    name,
+                    provider: None,
+                    driver_version: None,
+                    dedicated_vram_gb: None,
+                    shared_ram_gb: None,
+                    vulkan_icd: None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut backend_probes = Vec::new();
+    if metal {
+        backend_probes.push(BackendProbe {
+            backend: "Metal".into(),
+            status: BackendProbeStatus::Available,
+            available: true,
+            driver_available: true,
+            runtime_available: true,
+            version: None,
+            adapter_name: gpu_adapters.first().map(|a| a.name.clone()),
+            detail: "Apple Metal graphics capability detected.".into(),
+        });
+    } else {
+        backend_probes.push(BackendProbe {
+            backend: "Metal".into(),
+            status: BackendProbeStatus::Unavailable,
+            available: false,
+            driver_available: false,
+            runtime_available: false,
+            version: None,
+            adapter_name: None,
+            detail: "Metal GPU acceleration not detected.".into(),
+        });
+    }
+    backend_probes.push(BackendProbe {
+        backend: "CPU".into(),
+        status: BackendProbeStatus::Available,
+        available: true,
+        driver_available: true,
+        runtime_available: true,
+        version: None,
+        adapter_name: Some(chip.clone()),
+        detail: "Host CPU available.".into(),
+    });
+
     let mut compute_backends = vec!["CPU".into()];
     if metal {
         compute_backends.insert(0, "Metal".into());
@@ -88,6 +149,8 @@ pub fn profile_from_macos_report(report: &Value, probes: MacProbes) -> HardwareP
         } else {
             None
         },
+        gpu_adapters,
+        backend_probes,
     }
 }
 

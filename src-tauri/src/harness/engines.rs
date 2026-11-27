@@ -4,7 +4,9 @@
 //! command, executable, or dynamically downloaded worker. Compatibility is not
 //! inferred from an upstream model supporting a device: Sculpt must validate it.
 
-use super::hardware::HardwareProfile;
+use super::hardware::{
+    AdapterVendor, BackendProbe, BackendProbeStatus, GpuAdapterInfo, HardwareProfile,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
@@ -23,6 +25,7 @@ pub enum ComputeDevice {
     Cuda,
     Vulkan,
     Directml,
+    Winml,
     Cpu,
 }
 
@@ -33,6 +36,7 @@ impl ComputeDevice {
             Self::Cuda => "cuda",
             Self::Vulkan => "vulkan",
             Self::Directml => "directml",
+            Self::Winml => "winml",
             Self::Cpu => "cpu",
         }
     }
@@ -248,16 +252,26 @@ impl CompatibilityStatus {
     }
 }
 
-/// Resource preflight results evaluating physical RAM, recommended RAM, and disk footprint.
+fn default_true() -> bool {
+    true
+}
+
+/// Resource preflight results evaluating physical RAM, recommended RAM, discrete VRAM, and disk footprint.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ResourcePreflight {
     pub passed: bool,
     pub ram_passed: bool,
+    #[serde(default = "default_true")]
+    pub vram_passed: bool,
     pub storage_passed: bool,
     pub ram_detected_gb: f64,
     pub ram_minimum_gb: Option<f64>,
     pub ram_recommended_gb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vram_detected_gb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vram_minimum_gb: Option<f64>,
     pub storage_detected_gb: Option<f64>,
     pub storage_required_gb: Option<f64>,
     pub details: Vec<String>,
@@ -282,6 +296,26 @@ impl ResourcePreflight {
                 .as_ref()
                 .and_then(|r| r.ram_recommended_gb)
         });
+
+        let vram_minimum_gb = target.and_then(|t| t.minimum_vram_gb).or_else(|| {
+            manifest
+                .resource_thresholds
+                .as_ref()
+                .and_then(|r| r.vram_min_gb)
+        });
+        let vram_detected_gb = if hardware.unified_memory {
+            None
+        } else {
+            let matched = target.and_then(|t| find_matching_adapter(hardware, &t.compute_backend));
+            matched.and_then(|a| a.dedicated_vram_gb).or_else(|| {
+                hardware
+                    .gpu_adapters
+                    .iter()
+                    .filter(|a| !a.is_software)
+                    .filter_map(|a| a.dedicated_vram_gb)
+                    .max_by(|a, b| a.total_cmp(b))
+            })
+        };
 
         let storage_detected_gb = hardware.storage_gb;
         let storage_required_gb = manifest
@@ -337,6 +371,27 @@ impl ResourcePreflight {
             true
         };
 
+        let vram_passed = match (vram_minimum_gb, vram_detected_gb) {
+            (Some(min_vram), Some(det_vram))
+                if target.is_some_and(|t| t.device != ComputeDevice::Cpu) =>
+            {
+                if det_vram < min_vram {
+                    details.push(format!(
+                        "Detected GPU VRAM ({:.1} GB) is below required minimum ({:.1} GB).",
+                        det_vram, min_vram
+                    ));
+                    false
+                } else {
+                    details.push(format!(
+                        "Detected GPU VRAM ({:.1} GB) meets minimum requirement ({:.1} GB).",
+                        det_vram, min_vram
+                    ));
+                    true
+                }
+            }
+            _ => true,
+        };
+
         let storage_passed =
             if let (Some(req_gb), Some(det_gb)) = (storage_required_gb, storage_detected_gb) {
                 if det_gb < req_gb {
@@ -356,11 +411,12 @@ impl ResourcePreflight {
                 true
             };
 
-        let passed = ram_passed && storage_passed;
+        let passed = ram_passed && vram_passed && storage_passed;
 
         Self {
             passed,
             ram_passed,
+            vram_passed,
             storage_passed,
             ram_detected_gb: if ram_detected_gb.is_finite() {
                 ram_detected_gb
@@ -369,6 +425,8 @@ impl ResourcePreflight {
             },
             ram_minimum_gb,
             ram_recommended_gb,
+            vram_detected_gb,
+            vram_minimum_gb,
             storage_detected_gb,
             storage_required_gb,
             details,
@@ -390,6 +448,14 @@ pub struct EngineEvaluation {
     pub confirmation_reason: Option<String>,
     pub resource_preflight: ResourcePreflight,
     pub candidate_target: Option<EngineTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_adapter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend_probe_status: Option<BackendProbeStatus>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -433,7 +499,8 @@ impl EngineTarget {
                 self.architecture
             ));
         }
-        if !["Metal", "CUDA", "Vulkan", "DirectML", "CPU"].contains(&self.compute_backend.as_str())
+        if !["Metal", "CUDA", "Vulkan", "DirectML", "WinML", "CPU"]
+            .contains(&self.compute_backend.as_str())
         {
             return Err(format!(
                 "Unsupported compute backend: {}",
@@ -486,6 +553,15 @@ impl EngineTarget {
                     return Err(
                         "DirectML compute device requires DirectML backend and Windows platform"
                             .into(),
+                    );
+                }
+            }
+            ComputeDevice::Winml => {
+                if self.compute_backend != "WinML"
+                    || (self.platform != "windows" && self.platform != "any")
+                {
+                    return Err(
+                        "WinML compute device requires WinML backend and Windows platform".into(),
                     );
                 }
             }
@@ -774,6 +850,62 @@ fn platform_matches(target: &EngineTarget, hardware: &HardwareProfile) -> bool {
         && (!target.requires_apple_silicon || hardware.is_apple_silicon)
 }
 
+fn find_backend_probe<'a>(
+    hardware: &'a HardwareProfile,
+    backend: &str,
+) -> Option<&'a BackendProbe> {
+    hardware
+        .backend_probes
+        .iter()
+        .find(|p| p.backend == backend)
+}
+
+fn backend_is_available(hardware: &HardwareProfile, backend: &str) -> bool {
+    if let Some(probe) = find_backend_probe(hardware, backend) {
+        probe.available
+    } else {
+        hardware.compute_backends.iter().any(|b| b == backend)
+    }
+}
+
+fn find_matching_adapter<'a>(
+    hardware: &'a HardwareProfile,
+    backend: &str,
+) -> Option<&'a GpuAdapterInfo> {
+    let hw_adapters = hardware.gpu_adapters.iter().filter(|a| !a.is_software);
+    match backend {
+        "CUDA" => hw_adapters
+            .clone()
+            .find(|a| a.vendor == AdapterVendor::Nvidia),
+        "Metal" => hw_adapters
+            .clone()
+            .find(|a| a.vendor == AdapterVendor::Apple)
+            .or_else(|| hardware.gpu_adapters.iter().find(|a| !a.is_software)),
+        "Vulkan" => hw_adapters
+            .clone()
+            .find(|a| a.vulkan_icd.is_some())
+            .or_else(|| hardware.gpu_adapters.iter().find(|a| !a.is_software)),
+        "DirectML" | "WinML" => hardware.gpu_adapters.iter().find(|a| !a.is_software),
+        _ => None,
+    }
+}
+
+fn format_detected_adapters(hardware: &HardwareProfile) -> Option<String> {
+    let hw: Vec<&str> = hardware
+        .gpu_adapters
+        .iter()
+        .filter(|a| !a.is_software)
+        .map(|a| a.name.as_str())
+        .collect();
+    if !hw.is_empty() {
+        Some(hw.join(", "))
+    } else if !hardware.gpu.trim().is_empty() && hardware.gpu != "GPU not detected" {
+        Some(hardware.gpu.clone())
+    } else {
+        None
+    }
+}
+
 fn plan_engine(
     hardware: &HardwareProfile,
     manifest: &EngineManifest,
@@ -789,10 +921,7 @@ fn plan_engine(
     }
     let matches_backend = |target: &&EngineTarget| {
         platform_matches(target, hardware)
-            && hardware
-                .compute_backends
-                .iter()
-                .any(|backend| backend == &target.compute_backend)
+            && backend_is_available(hardware, &target.compute_backend)
     };
     let validated: Vec<_> = manifest
         .targets
@@ -851,6 +980,10 @@ pub fn evaluate_manifest(
             confirmation_reason: None,
             resource_preflight: ResourcePreflight::evaluate(hardware, manifest, None),
             candidate_target: None,
+            matched_backend: None,
+            matched_adapter: None,
+            driver_version: None,
+            backend_probe_status: None,
         };
     }
 
@@ -869,6 +1002,10 @@ pub fn evaluate_manifest(
             confirmation_reason: None,
             resource_preflight: ResourcePreflight::evaluate(hardware, manifest, None),
             candidate_target: None,
+            matched_backend: None,
+            matched_adapter: None,
+            driver_version: None,
+            backend_probe_status: None,
         };
     }
 
@@ -878,46 +1015,21 @@ pub fn evaluate_manifest(
         .filter(|target| platform_matches(target, hardware))
         .collect();
 
-    if matching_platform_targets.is_empty() {
-        return EngineEvaluation {
-            engine_id: manifest.id.clone(),
-            compatibility: "unsupported".into(),
-            compatibility_status: CompatibilityStatus::Unsupported,
-            reason: "This hardware has no validated Sculpt runtime for this engine. Installation and generation are unavailable.".into(),
-            recommendation_reason: None,
-            requires_confirmation: false,
-            requires_cpu_confirmation: false,
-            confirmation_reason: None,
-            resource_preflight: ResourcePreflight::evaluate(hardware, manifest, None),
-            candidate_target: None,
-        };
-    }
-
-    // Filter candidate targets where hardware has the required compute backend
-    let matching_backend_targets: Vec<&EngineTarget> = matching_platform_targets
+    let non_unsupported_platform_targets: Vec<&EngineTarget> = matching_platform_targets
         .iter()
         .copied()
-        .filter(|target| {
-            hardware
-                .compute_backends
-                .iter()
-                .any(|b| b == &target.compute_backend)
-        })
-        .collect();
-
-    // Filter out explicitly unsupported targets (e.g. TripoSR CPU target which has validationStatus == Unsupported)
-    let usable_targets: Vec<&EngineTarget> = matching_backend_targets
-        .into_iter()
         .filter(|target| target.validation_status != Some(TargetValidationStatus::Unsupported))
         .collect();
 
-    if usable_targets.is_empty() {
-        // If there were platform-matching targets that are validated, but compute backend was missing
-        let reason = if matching_platform_targets
-            .iter()
-            .any(|t| t.is_target_validated())
-        {
-            "The compute backend required by this validated runtime was not detected.".into()
+    if matching_platform_targets.is_empty() || non_unsupported_platform_targets.is_empty() {
+        let reason = if let Some(adapters) = format_detected_adapters(hardware) {
+            format!(
+                "Detected {adapters} ({}) on {} {}, but {} has no validated or experimental target for this OS/architecture.",
+                hardware.compute_backends.join(", "),
+                hardware.os,
+                hardware.architecture,
+                manifest.name
+            )
         } else {
             "This hardware has no validated Sculpt runtime for this engine. Installation and generation are unavailable.".into()
         };
@@ -932,6 +1044,94 @@ pub fn evaluate_manifest(
             confirmation_reason: None,
             resource_preflight: ResourcePreflight::evaluate(hardware, manifest, None),
             candidate_target: None,
+            matched_backend: None,
+            matched_adapter: None,
+            driver_version: None,
+            backend_probe_status: None,
+        };
+    }
+
+    // Filter candidate targets where hardware probe confirms the required compute backend
+    let usable_targets: Vec<&EngineTarget> = non_unsupported_platform_targets
+        .iter()
+        .copied()
+        .filter(|target| backend_is_available(hardware, &target.compute_backend))
+        .collect();
+
+    if usable_targets.is_empty() {
+        let required_backends: Vec<&str> = non_unsupported_platform_targets
+            .iter()
+            .map(|t| t.compute_backend.as_str())
+            .collect();
+        let probe_issue = required_backends
+            .iter()
+            .filter_map(|backend| find_backend_probe(hardware, backend))
+            .find(|probe| {
+                matches!(
+                    probe.status,
+                    BackendProbeStatus::DriverMissing | BackendProbeStatus::RuntimeMissing
+                )
+            });
+
+        let (reason, matched_adapter, driver_version, backend_probe_status) = if let Some(probe) =
+            probe_issue
+        {
+            (
+                format!(
+                    "{} {} on {} {} requires {}.",
+                    probe.detail, manifest.name, hardware.os, hardware.architecture, probe.backend
+                ),
+                probe.adapter_name.clone(),
+                probe.version.clone(),
+                Some(probe.status),
+            )
+        } else if non_unsupported_platform_targets
+            .iter()
+            .any(|t| t.is_target_validated())
+        {
+            (
+                "The compute backend required by this validated runtime was not detected.".into(),
+                None,
+                None,
+                Some(BackendProbeStatus::Unavailable),
+            )
+        } else if let Some(adapters) = format_detected_adapters(hardware) {
+            (
+                format!(
+                    "Detected {adapters} ({}), but {} on {} {} currently targets {} only.",
+                    hardware.compute_backends.join(", "),
+                    manifest.name,
+                    hardware.os,
+                    hardware.architecture,
+                    required_backends.join(" / ")
+                ),
+                None,
+                None,
+                Some(BackendProbeStatus::Unavailable),
+            )
+        } else {
+            (
+                "This hardware has no validated Sculpt runtime for this engine. Installation and generation are unavailable.".into(),
+                None,
+                None,
+                Some(BackendProbeStatus::Unavailable),
+            )
+        };
+        return EngineEvaluation {
+            engine_id: manifest.id.clone(),
+            compatibility: "unsupported".into(),
+            compatibility_status: CompatibilityStatus::Unsupported,
+            reason,
+            recommendation_reason: None,
+            requires_confirmation: false,
+            requires_cpu_confirmation: false,
+            confirmation_reason: None,
+            resource_preflight: ResourcePreflight::evaluate(hardware, manifest, None),
+            candidate_target: None,
+            matched_backend: None,
+            matched_adapter,
+            driver_version,
+            backend_probe_status,
         };
     }
 
@@ -955,6 +1155,30 @@ pub fn evaluate_manifest(
         })
         .expect("At least one usable target exists");
 
+    let matched_backend = Some(best_target.compute_backend.clone());
+    let matched_adapter_info = find_matching_adapter(hardware, &best_target.compute_backend);
+    let matched_probe = find_backend_probe(hardware, &best_target.compute_backend);
+    let matched_adapter = if best_target.device == ComputeDevice::Cpu {
+        Some(hardware.chip.clone())
+    } else {
+        matched_adapter_info
+            .map(|a| a.name.clone())
+            .or_else(|| matched_probe.and_then(|p| p.adapter_name.clone()))
+            .or_else(|| {
+                if !hardware.gpu.trim().is_empty() && hardware.gpu != "GPU not detected" {
+                    Some(hardware.gpu.clone())
+                } else {
+                    None
+                }
+            })
+    };
+    let driver_version = matched_adapter_info
+        .and_then(|a| a.driver_version.clone())
+        .or_else(|| matched_probe.and_then(|p| p.version.clone()));
+    let backend_probe_status = matched_probe
+        .map(|p| p.status)
+        .or(Some(BackendProbeStatus::Available));
+
     // Perform resource preflight check on best target
     let preflight = ResourcePreflight::evaluate(hardware, manifest, Some(best_target));
 
@@ -976,6 +1200,35 @@ pub fn evaluate_manifest(
             confirmation_reason: None,
             resource_preflight: preflight,
             candidate_target: Some(best_target.clone()),
+            matched_backend,
+            matched_adapter,
+            driver_version,
+            backend_probe_status,
+        };
+    }
+
+    if !preflight.vram_passed {
+        let min_vram = preflight.vram_minimum_gb.unwrap_or(6.0);
+        let det_vram = preflight.vram_detected_gb.unwrap_or(0.0);
+        return EngineEvaluation {
+            engine_id: manifest.id.clone(),
+            compatibility: "unsupported".into(),
+            compatibility_status: CompatibilityStatus::InsufficientResources,
+            reason: format!(
+                "Detected GPU VRAM ({det_vram:.1} GB) is below required minimum ({min_vram:.1} GB)."
+            ),
+            recommendation_reason: Some(format!(
+                "Dedicated VRAM ({det_vram:.1} GB) is below minimum admission threshold ({min_vram:.1} GB)."
+            )),
+            requires_confirmation: false,
+            requires_cpu_confirmation: false,
+            confirmation_reason: None,
+            resource_preflight: preflight,
+            candidate_target: Some(best_target.clone()),
+            matched_backend,
+            matched_adapter,
+            driver_version,
+            backend_probe_status,
         };
     }
 
@@ -996,6 +1249,10 @@ pub fn evaluate_manifest(
             confirmation_reason: None,
             resource_preflight: preflight,
             candidate_target: Some(best_target.clone()),
+            matched_backend,
+            matched_adapter,
+            driver_version,
+            backend_probe_status,
         };
     }
 
@@ -1050,12 +1307,22 @@ pub fn evaluate_manifest(
             confirmation_reason,
             resource_preflight: preflight,
             candidate_target: Some(best_target.clone()),
+            matched_backend,
+            matched_adapter,
+            driver_version,
+            backend_probe_status,
         },
         TargetValidationStatus::CompatibleUnverified => EngineEvaluation {
             engine_id: manifest.id.clone(),
             compatibility: "available".into(),
             compatibility_status: CompatibilityStatus::CompatibleUnverified,
-            reason: "Hardware meets requirements, but this target has not been validated end-to-end yet.".into(),
+            reason: match &matched_adapter {
+                Some(adapter) => format!(
+                    "Hardware ({adapter}, {}) meets requirements, but this target has not been validated end-to-end yet.",
+                    best_target.compute_backend
+                ),
+                None => "Hardware meets requirements, but this target has not been validated end-to-end yet.".into(),
+            },
             recommendation_reason: Some(
                 "Unverified compatibility: may run, but stability and quality have not been confirmed.".into(),
             ),
@@ -1064,20 +1331,38 @@ pub fn evaluate_manifest(
             confirmation_reason,
             resource_preflight: preflight,
             candidate_target: Some(best_target.clone()),
+            matched_backend,
+            matched_adapter,
+            driver_version,
+            backend_probe_status,
         },
         TargetValidationStatus::Experimental => EngineEvaluation {
             engine_id: manifest.id.clone(),
             compatibility: "available".into(),
             compatibility_status: CompatibilityStatus::Experimental,
-            reason: "Experimental support: opt-in inference with known limitations.".into(),
+            reason: match (&matched_adapter, &driver_version) {
+                (Some(adapter), Some(ver)) => format!(
+                    "Experimental support: {adapter} ({}, driver {ver}) detected, but {} on {} {} has not been validated end-to-end yet.",
+                    best_target.compute_backend, manifest.name, hardware.os, hardware.architecture
+                ),
+                (Some(adapter), None) => format!(
+                    "Experimental support: {adapter} ({}) detected, but {} on {} {} has not been validated end-to-end yet.",
+                    best_target.compute_backend, manifest.name, hardware.os, hardware.architecture
+                ),
+                _ => "Experimental support: opt-in inference with known limitations.".into(),
+            },
             recommendation_reason: Some(
-                "Experimental target: intended for testing; unexpected errors or quality degradation may occur.".into(),
+                "Experimental target: adapter/backend candidate detected, but end-to-end inference is unverified.".into(),
             ),
             requires_confirmation,
             requires_cpu_confirmation,
             confirmation_reason,
             resource_preflight: preflight,
             candidate_target: Some(best_target.clone()),
+            matched_backend,
+            matched_adapter,
+            driver_version,
+            backend_probe_status,
         },
         TargetValidationStatus::Unsupported => EngineEvaluation {
             engine_id: manifest.id.clone(),
@@ -1090,6 +1375,10 @@ pub fn evaluate_manifest(
             confirmation_reason: None,
             resource_preflight: preflight,
             candidate_target: Some(best_target.clone()),
+            matched_backend,
+            matched_adapter,
+            driver_version,
+            backend_probe_status,
         },
     }
 }
@@ -1153,6 +1442,7 @@ mod tests {
             detection_source: "native".into(),
             storage_gb: Some(256.0),
             npu: Some("Apple Neural Engine".into()),
+            ..Default::default()
         }
     }
 
@@ -1229,6 +1519,7 @@ mod tests {
             detection_source: "native".into(),
             storage_gb: Some(1024.0),
             npu: None,
+            ..Default::default()
         };
         let err = resolve("triposr", &win_cuda).unwrap_err();
         assert!(err.contains("no validated Sculpt runtime"));
@@ -1250,6 +1541,7 @@ mod tests {
             detection_source: "native".into(),
             storage_gb: Some(512.0),
             npu: Some("Qualcomm Hexagon NPU".into()),
+            ..Default::default()
         };
         assert!(resolve("triposr", &win_arm).is_err());
 
@@ -1267,6 +1559,7 @@ mod tests {
             detection_source: "native".into(),
             storage_gb: Some(2048.0),
             npu: None,
+            ..Default::default()
         };
         assert!(resolve("triposr", &linux_cuda).is_err());
 
@@ -1284,6 +1577,7 @@ mod tests {
             detection_source: "native".into(),
             storage_gb: Some(2048.0),
             npu: None,
+            ..Default::default()
         };
         assert!(resolve("triposr", &cpu_only).is_err());
         // But Demo is supported on CPU!
@@ -1517,5 +1811,190 @@ mod tests {
         hardware.memory_gb = 64.0;
         let err = plan_engine(&hardware, &manifest).unwrap_err();
         assert!(err.contains("No validated runtime adapter"));
+    }
+
+    #[test]
+    fn windows_adapter_and_backend_probes_tie_to_descriptors_without_overclaiming() {
+        use super::super::hardware::{
+            profile_from_windows_probes, windows::WindowsGpuAdapter, windows::WindowsProbes,
+        };
+
+        let triposr = manifests()
+            .iter()
+            .find(|m| m.id == "triposr")
+            .expect("triposr");
+
+        // 1. Windows x64 + NVIDIA RTX 4080 (16 GB VRAM) + nvcuda.dll -> Experimental, matched to CUDA/RTX 4080
+        let win_nvidia = profile_from_windows_probes(&WindowsProbes {
+            os_name: Some("Windows 11 Pro".into()),
+            build_number: Some("26100".into()),
+            architecture: Some("AMD64".into()),
+            cpu_name: Some("AMD Ryzen 9 7950X".into()),
+            total_ram_bytes: Some(32 * 1024 * 1024 * 1024),
+            storage_total_bytes: Some(500_000_000_000),
+            gpus: vec![WindowsGpuAdapter {
+                name: "NVIDIA GeForce RTX 4080".into(),
+                provider: Some("NVIDIA".into()),
+                device_id: Some("PCI\\VEN_10DE&DEV_2704".into()),
+                dedicated_vram_bytes: Some(16 * 1024 * 1024 * 1024),
+                driver_version: Some("566.03".into()),
+                vulkan_icd: Some("nv-vk64.json".into()),
+                ..Default::default()
+            }],
+            has_d3d12_dll: true,
+            has_directml_dll: true,
+            has_winml_dll: true,
+            has_vulkan_loader: true,
+            has_nvcuda_dll: true,
+            ..Default::default()
+        });
+        let nv_eval = evaluate_manifest(&win_nvidia, triposr);
+        assert_eq!(
+            nv_eval.compatibility_status,
+            CompatibilityStatus::Experimental
+        );
+        assert_eq!(nv_eval.compatibility, "available");
+        assert_eq!(nv_eval.matched_backend.as_deref(), Some("CUDA"));
+        assert_eq!(
+            nv_eval.matched_adapter.as_deref(),
+            Some("NVIDIA GeForce RTX 4080")
+        );
+        assert_eq!(nv_eval.driver_version.as_deref(), Some("566.03"));
+        assert_eq!(
+            nv_eval.backend_probe_status,
+            Some(BackendProbeStatus::Available)
+        );
+        assert!(nv_eval.reason.contains("NVIDIA GeForce RTX 4080"));
+        assert!(resolve("triposr", &win_nvidia).is_err());
+
+        // 2. Windows x64 + NVIDIA RTX 4080 WITHOUT nvcuda.dll -> Unsupported with DriverMissing probe
+        let win_nvidia_no_driver = profile_from_windows_probes(&WindowsProbes {
+            os_name: Some("Windows 11 Pro".into()),
+            build_number: Some("26100".into()),
+            architecture: Some("AMD64".into()),
+            cpu_name: Some("AMD Ryzen 9 7950X".into()),
+            total_ram_bytes: Some(32 * 1024 * 1024 * 1024),
+            gpus: vec![WindowsGpuAdapter {
+                name: "NVIDIA GeForce RTX 4080".into(),
+                provider: Some("NVIDIA".into()),
+                device_id: Some("PCI\\VEN_10DE&DEV_2704".into()),
+                dedicated_vram_bytes: Some(16 * 1024 * 1024 * 1024),
+                driver_version: Some("566.03".into()),
+                ..Default::default()
+            }],
+            has_d3d12_dll: true,
+            has_directml_dll: true,
+            has_winml_dll: true,
+            has_nvcuda_dll: false,
+            ..Default::default()
+        });
+        let missing_eval = evaluate_manifest(&win_nvidia_no_driver, triposr);
+        assert_eq!(
+            missing_eval.compatibility_status,
+            CompatibilityStatus::Unsupported
+        );
+        assert_eq!(
+            missing_eval.backend_probe_status,
+            Some(BackendProbeStatus::DriverMissing)
+        );
+        assert!(missing_eval.reason.contains("nvcuda.dll"));
+
+        // 3. Windows x64 + NVIDIA GTX 1650 (4 GB VRAM < 6 GB minimum) -> InsufficientResources
+        let win_low_vram = profile_from_windows_probes(&WindowsProbes {
+            os_name: Some("Windows 11 Pro".into()),
+            build_number: Some("26100".into()),
+            architecture: Some("AMD64".into()),
+            cpu_name: Some("Intel Core i5".into()),
+            total_ram_bytes: Some(32 * 1024 * 1024 * 1024),
+            storage_total_bytes: Some(500_000_000_000),
+            gpus: vec![WindowsGpuAdapter {
+                name: "NVIDIA GeForce GTX 1650".into(),
+                provider: Some("NVIDIA".into()),
+                device_id: Some("PCI\\VEN_10DE&DEV_1F82".into()),
+                dedicated_vram_bytes: Some(4 * 1024 * 1024 * 1024),
+                driver_version: Some("551.86".into()),
+                ..Default::default()
+            }],
+            has_nvcuda_dll: true,
+            ..Default::default()
+        });
+        let vram_eval = evaluate_manifest(&win_low_vram, triposr);
+        assert_eq!(
+            vram_eval.compatibility_status,
+            CompatibilityStatus::InsufficientResources
+        );
+        assert!(!vram_eval.resource_preflight.vram_passed);
+        assert_eq!(vram_eval.resource_preflight.vram_detected_gb, Some(4.0));
+        assert_eq!(vram_eval.resource_preflight.vram_minimum_gb, Some(6.0));
+
+        // 4. Windows x64 + AMD Radeon RX 7900 XTX (DirectML + WinML + Vulkan + CPU) -> Unsupported for TripoSR
+        let win_amd = profile_from_windows_probes(&WindowsProbes {
+            os_name: Some("Windows 11 Pro".into()),
+            build_number: Some("26100".into()),
+            architecture: Some("AMD64".into()),
+            cpu_name: Some("AMD Ryzen 9 7950X".into()),
+            total_ram_bytes: Some(64 * 1024 * 1024 * 1024),
+            gpus: vec![WindowsGpuAdapter {
+                name: "AMD Radeon RX 7900 XTX".into(),
+                provider: Some("Advanced Micro Devices, Inc.".into()),
+                device_id: Some("PCI\\VEN_1002&DEV_744C".into()),
+                dedicated_vram_bytes: Some(24 * 1024 * 1024 * 1024),
+                vulkan_icd: Some("amdvlk64.json".into()),
+                ..Default::default()
+            }],
+            has_d3d12_dll: true,
+            has_directml_dll: true,
+            has_winml_dll: true,
+            has_vulkan_loader: true,
+            ..Default::default()
+        });
+        let amd_eval = evaluate_manifest(&win_amd, triposr);
+        assert_eq!(
+            amd_eval.compatibility_status,
+            CompatibilityStatus::Unsupported
+        );
+        assert!(amd_eval.reason.contains("AMD Radeon RX 7900 XTX"));
+        assert!(amd_eval.reason.contains("CUDA"));
+
+        // 5. Custom WinML target descriptor validates cleanly and binds to WinML probe
+        let winml_manifest = EngineManifest {
+            schema_version: 1,
+            id: "triposr".into(),
+            name: "TripoSR WinML Candidate".into(),
+            description: None,
+            publisher: None,
+            upstream_url: None,
+            license_identifier: "MIT".into(),
+            engine_revision: Some("107cefdc244c39106fa830359024f6a2f1c78871".into()),
+            runtime_spec_path: Some("backend/runtime-spec.json".into()),
+            adapter: Some(RuntimeAdapter::TripoSr),
+            implemented: true,
+            native_hardware_required: true,
+            supported_inputs: vec![InputModality::SingleImage],
+            material_capabilities: MaterialCapabilities::vertex_color_only(),
+            resource_thresholds: None,
+            capabilities: EngineCapabilities::default(),
+            targets: vec![EngineTarget {
+                platform: "windows".into(),
+                architecture: "x86_64".into(),
+                compute_backend: "WinML".into(),
+                device: ComputeDevice::Winml,
+                minimum_ram_gb: Some(8.0),
+                recommended_ram_gb: None,
+                minimum_vram_gb: None,
+                requires_apple_silicon: false,
+                validated: false,
+                validation_status: Some(TargetValidationStatus::CompatibleUnverified),
+            }],
+            known_limits: vec![],
+            notes: None,
+        };
+        assert!(winml_manifest.validate().is_ok());
+        let winml_eval = evaluate_manifest(&win_amd, &winml_manifest);
+        assert_eq!(
+            winml_eval.compatibility_status,
+            CompatibilityStatus::CompatibleUnverified
+        );
+        assert_eq!(winml_eval.matched_backend.as_deref(), Some("WinML"));
     }
 }

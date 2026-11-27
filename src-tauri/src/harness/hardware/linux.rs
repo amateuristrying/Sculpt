@@ -1,4 +1,7 @@
-use super::HardwareProfile;
+use super::{
+    classify_vendor, is_software_adapter, BackendProbe, BackendProbeStatus, GpuAdapterInfo,
+    HardwareProfile,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -132,15 +135,88 @@ pub fn profile_from_linux_probes(probes: &LinuxProbes) -> HardwareProfile {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "GPU not detected".into());
 
-    // 7. Compute backends: CUDA, Vulkan, CPU
-    let mut compute_backends = Vec::new();
-    if probes.has_nvidia {
-        compute_backends.push("CUDA".into());
-    }
-    if probes.has_vulkan {
-        compute_backends.push("Vulkan".into());
-    }
-    compute_backends.push("CPU".into());
+    let gpu_adapters = probes
+        .gpu_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|name| {
+            vec![GpuAdapterInfo {
+                name: name.to_string(),
+                vendor: classify_vendor(name, None, None),
+                provider: None,
+                driver_version: None,
+                dedicated_vram_gb: None,
+                shared_ram_gb: None,
+                vulkan_icd: None,
+                is_software: is_software_adapter(name, None, None),
+            }]
+        })
+        .unwrap_or_default();
+
+    // 7. Compute backends & separate probes: CUDA, Vulkan, CPU
+    let backend_probes = vec![
+        BackendProbe {
+            backend: "CUDA".into(),
+            status: if probes.has_nvidia {
+                BackendProbeStatus::Available
+            } else {
+                BackendProbeStatus::Unavailable
+            },
+            available: probes.has_nvidia,
+            driver_available: probes.has_nvidia,
+            runtime_available: probes.has_nvidia,
+            version: None,
+            adapter_name: if probes.has_nvidia {
+                probes.gpu_name.clone()
+            } else {
+                None
+            },
+            detail: if probes.has_nvidia {
+                "NVIDIA driver/device detected on Linux.".into()
+            } else {
+                "No NVIDIA CUDA driver detected.".into()
+            },
+        },
+        BackendProbe {
+            backend: "Vulkan".into(),
+            status: if probes.has_vulkan {
+                BackendProbeStatus::Available
+            } else {
+                BackendProbeStatus::Unavailable
+            },
+            available: probes.has_vulkan,
+            driver_available: probes.has_vulkan,
+            runtime_available: probes.has_vulkan,
+            version: None,
+            adapter_name: if probes.has_vulkan {
+                probes.gpu_name.clone()
+            } else {
+                None
+            },
+            detail: if probes.has_vulkan {
+                "Vulkan ICD or loader detected on Linux.".into()
+            } else {
+                "No Vulkan ICD or loader detected.".into()
+            },
+        },
+        BackendProbe {
+            backend: "CPU".into(),
+            status: BackendProbeStatus::Available,
+            available: true,
+            driver_available: true,
+            runtime_available: true,
+            version: Some(architecture.clone()),
+            adapter_name: Some(chip.clone()),
+            detail: format!("Host CPU ({architecture}); CPU inference requires explicit engine support and confirmation."),
+        },
+    ];
+
+    let compute_backends = backend_probes
+        .iter()
+        .filter(|p| p.available)
+        .map(|p| p.backend.clone())
+        .collect();
 
     HardwareProfile {
         os,
@@ -155,6 +231,8 @@ pub fn profile_from_linux_probes(probes: &LinuxProbes) -> HardwareProfile {
         detection_source: "native".into(),
         storage_gb,
         npu: None,
+        gpu_adapters,
+        backend_probes,
     }
 }
 
