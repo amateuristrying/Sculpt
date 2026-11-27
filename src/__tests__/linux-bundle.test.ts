@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   expectedArchFromTarget,
@@ -8,7 +10,10 @@ import {
   parseDebControlMetadata,
   verifyDebControlMetadata,
   verifyDebFileList,
+  verifyLinuxBundleConfig,
 } from '../../scripts/verify-linux-bundle.mjs'
+
+const REPO_ROOT = resolve(import.meta.dirname, '../..')
 
 function makeElf64Header(machine: number) {
   const buf = Buffer.alloc(64)
@@ -67,8 +72,18 @@ describe('Linux .deb bundle verifier helpers', () => {
     })
     expect(verified.package).toBe('sculpt')
     expect(verified.architecture).toBe('amd64')
+    expect(verified.section).toBe('graphics')
+    expect(verified.priority).toBe('optional')
     expect(verified.depends).toContain('libwebkit2gtk-4.1-0')
     expect(verified.depends).toContain('libgtk-3-0')
+
+    const wrongSection = control.replace('Section: graphics', 'Section: utils')
+    expect(() =>
+      verifyDebControlMetadata(parseDebControlMetadata(wrongSection), {
+        expectedVersion: '0.1.0',
+        expectedDebArchitecture: 'amd64',
+      }),
+    ).toThrow(/Section "graphics"/)
 
     const legacyControl = control.replace('libwebkit2gtk-4.1-0 (>= 2.38)', 'libwebkit2gtk-4.0-37')
     expect(() =>
@@ -77,6 +92,36 @@ describe('Linux .deb bundle verifier helpers', () => {
         expectedDebArchitecture: 'amd64',
       }),
     ).toThrow(/libwebkit2gtk-4\.1-0/)
+  })
+
+  it('validates live tauri.linux.conf.json for deb-only packaging and auto-computed dependencies', () => {
+    const linuxConf = JSON.parse(readFileSync(join(REPO_ROOT, 'src-tauri/tauri.linux.conf.json'), 'utf8'))
+    expect(verifyLinuxBundleConfig(linuxConf)).toEqual({
+      targets: ['deb'],
+      iconCount: 5,
+      section: 'graphics',
+      priority: 'optional',
+    })
+
+    expect(() =>
+      verifyLinuxBundleConfig({
+        bundle: {
+          targets: ['deb', 'appimage'],
+          icon: ['icons/icon.png'],
+          linux: { deb: { section: 'graphics', priority: 'optional' } },
+        },
+      }),
+    ).toThrow(/\["deb"\]/)
+
+    expect(() =>
+      verifyLinuxBundleConfig({
+        bundle: {
+          targets: ['deb'],
+          icon: ['icons/icon.png'],
+          linux: { deb: { section: 'graphics', priority: 'optional', depends: ['libc6'] } },
+        },
+      }),
+    ).toThrow(/omit deb\.depends/)
   })
 
   it('validates .deb payload archive entries including binary, desktop file, icons, and backend resources', () => {

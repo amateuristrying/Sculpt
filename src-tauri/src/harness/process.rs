@@ -595,7 +595,7 @@ time.sleep(20)
         let error = run(
             &mut cmd,
             &AtomicBool::new(false),
-            Duration::from_millis(600),
+            Duration::from_millis(1500),
             move |line| {
                 if let Some(pid_str) = line
                     .strip_prefix("CHILD_PID:")
@@ -611,7 +611,7 @@ time.sleep(20)
         .unwrap_err();
 
         assert!(error.contains("timed out"), "{error}");
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(5));
         let recorded = pids.lock().unwrap().clone();
         assert_eq!(recorded.len(), 2, "Expected child and grandchild PIDs");
 

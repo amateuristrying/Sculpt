@@ -75,11 +75,11 @@ export default function App() {
   const cpuConfirmationRequired = !!selectedEngine?.requiresCpuConfirmation;
   const resourcesInsufficient = !!selectedEngine && (selectedEngine.compatibilityStatus === 'insufficient_resources' || selectedEngine.resourcePreflight?.passed === false);
   const selectEngine = useCallback((nextId: string) => {
-    setEngineId((prev) => {
-      if (prev !== nextId) setCpuConfirmed(false);
-      return nextId;
-    });
+    setEngineId(nextId);
   }, []);
+  useEffect(() => {
+    setCpuConfirmed(false);
+  }, [engineId]);
   const notify = useCallback((message: string) => setToast(message), []);
 
   const refreshLibrary = useCallback(async () => {
@@ -112,6 +112,7 @@ export default function App() {
   useEffect(() => { void loadHardware(); }, [loadHardware]);
   const enterWorkspace = () => {
     if (hardware?.detectionSource === 'native') rememberEngine(engineId);
+    setCpuConfirmed(false);
     setSetupComplete(true);
   };
   useEffect(() => { if (!toast) return; const timeout = setTimeout(() => setToast(null), 5500); return () => clearTimeout(timeout); }, [toast]);

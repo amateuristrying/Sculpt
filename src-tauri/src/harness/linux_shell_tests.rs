@@ -135,6 +135,10 @@ fn linux_tauri_deb_bundle_and_capabilities_are_valid() {
     assert_eq!(linux_conf["bundle"]["targets"], serde_json::json!(["deb"]));
     assert_eq!(linux_conf["bundle"]["linux"]["deb"]["section"], "graphics");
     assert_eq!(linux_conf["bundle"]["linux"]["deb"]["priority"], "optional");
+    assert!(
+        linux_conf["bundle"]["linux"]["deb"].get("depends").is_none(),
+        "tauri.linux.conf.json must omit manual deb.depends so tauri-bundler auto-computes WebKitGTK 4.1 and GTK 3 dependencies"
+    );
 
     let icons = linux_conf["bundle"]["icon"]
         .as_array()
@@ -147,6 +151,18 @@ fn linux_tauri_deb_bundle_and_capabilities_are_valid() {
             "Missing Linux icon file: {rel}"
         );
     }
+
+    assert_eq!(
+        setup::runtime_profile_for("linux", "x86_64"),
+        "linux-x64-cuda"
+    );
+    assert_eq!(
+        paths::log_dir_for_base(
+            Path::new("/home/tester/.local/share/com.sculpt.desktop/logs"),
+            false
+        ),
+        Path::new("/home/tester/.local/share/com.sculpt.desktop/logs")
+    );
 
     let cap: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(manifest_dir.join("capabilities/default.json")).unwrap(),

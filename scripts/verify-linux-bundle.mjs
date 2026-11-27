@@ -163,6 +163,20 @@ export function verifyDebControlMetadata(fields, { expectedVersion, expectedDebA
     expectedDebArchitecture,
     `Expected .deb Architecture ${expectedDebArchitecture}, found ${fields.architecture}`,
   )
+  if (fields.section !== undefined) {
+    assert.equal(
+      fields.section,
+      'graphics',
+      `Expected .deb Section "graphics", found "${fields.section}"`,
+    )
+  }
+  if (fields.priority !== undefined) {
+    assert.equal(
+      fields.priority,
+      'optional',
+      `Expected .deb Priority "optional", found "${fields.priority}"`,
+    )
+  }
   const deps = parseDebDependsList(fields.depends)
   assert.ok(
     deps.includes('libwebkit2gtk-4.1-0'),
@@ -181,7 +195,38 @@ export function verifyDebControlMetadata(fields, { expectedVersion, expectedDebA
     version: fields.version,
     architecture: fields.architecture,
     section: fields.section ?? null,
+    priority: fields.priority ?? null,
     depends: deps,
+  }
+}
+
+export function verifyLinuxBundleConfig(linuxConfig) {
+  assert.deepEqual(
+    linuxConfig?.bundle?.targets,
+    ['deb'],
+    'tauri.linux.conf.json must target only ["deb"] for Ubuntu 22.04',
+  )
+  const icons = linuxConfig?.bundle?.icon
+  assert.ok(Array.isArray(icons) && icons.length > 0, 'tauri.linux.conf.json must list PNG bundle icons')
+  for (const icon of icons) {
+    assert.ok(
+      typeof icon === 'string' && icon.endsWith('.png'),
+      `Linux bundle icon must be a PNG path: ${String(icon)}`,
+    )
+  }
+  const deb = linuxConfig?.bundle?.linux?.deb
+  assert.equal(deb?.section, 'graphics', 'tauri.linux.conf.json deb.section must be "graphics"')
+  assert.equal(deb?.priority, 'optional', 'tauri.linux.conf.json deb.priority must be "optional"')
+  assert.equal(
+    deb?.depends,
+    undefined,
+    'tauri.linux.conf.json must omit deb.depends so tauri-bundler auto-computes shared library dependencies',
+  )
+  return {
+    targets: linuxConfig.bundle.targets,
+    iconCount: icons.length,
+    section: deb.section,
+    priority: deb.priority,
   }
 }
 
@@ -268,11 +313,7 @@ export function expectedResourceFiles() {
 export function verifyLinuxBundle(argv = process.argv.slice(2)) {
   const config = JSON.parse(readFileSync(join(root, 'src-tauri/tauri.conf.json'), 'utf8'))
   const linuxConfig = JSON.parse(readFileSync(join(root, 'src-tauri/tauri.linux.conf.json'), 'utf8'))
-  assert.deepEqual(
-    linuxConfig.bundle?.targets,
-    ['deb'],
-    'tauri.linux.conf.json must target only ["deb"] for Ubuntu 22.04',
-  )
+  verifyLinuxBundleConfig(linuxConfig)
 
   const parsed = parseArgs(argv)
   const expectedArch = normalizeExpectedArch(parsed.expectedArch ?? expectedArchFromTarget(parsed.target))

@@ -272,7 +272,9 @@ jobs:
           cargo +stable check --locked --target x86_64-unknown-linux-gnu
           cargo +stable test --locked --target x86_64-unknown-linux-gnu
       - name: Install UI test browser
-        run: npx playwright install chrome --with-deps
+        run: |
+          sudo apt-get install -y xvfb
+          npx playwright install chrome --with-deps
       - name: Workspace UI tests
         run: npm run test:ui
       - uses: actions/setup-python@v5
@@ -288,13 +290,11 @@ jobs:
           npm run desktop:build -- --target x86_64-unknown-linux-gnu --bundles deb
           npm run desktop:verify:linux-x64
           node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/x86_64-unknown-linux-gnu/release --artifact-glob "bundle/deb/*.deb" --write-checksums src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/SHA256SUMS.txt
-      - name: Verify clean .deb install and uninstall on Ubuntu 22.04
+      - name: Verify clean .deb install, launch, and uninstall on Ubuntu 22.04
         run: |
           DEB_PATH=$(find src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb -maxdepth 1 -name '*.deb' | head -n 1)
           test -n "$DEB_PATH"
-          sudo apt-get install -y "$DEB_PATH"
-          test -x /usr/bin/sculpt
-          sudo apt-get remove -y sculpt
+          bash scripts/verify-ubuntu-deb-install.sh "$DEB_PATH"
       - uses: actions/upload-artifact@v4
         with:
           name: Sculpt-Ubuntu-22.04-x64-shell

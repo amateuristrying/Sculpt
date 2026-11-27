@@ -11,7 +11,7 @@
 
 ### Build prerequisites
 
-Building the Tauri 2 desktop shell from source on Ubuntu 22.04 LTS requires WebKitGTK 4.1 development headers and native build tools:
+Building the Tauri 2 desktop shell from source on Ubuntu 22.04 LTS (`jammy`) requires WebKitGTK 4.1 development headers (from Ubuntu's `universe` repository) and native build tools:
 
 ```sh
 sudo apt-get update
@@ -25,16 +25,31 @@ sudo apt-get install -y \
   libssl-dev \
   libayatana-appindicator3-dev \
   librsvg2-dev \
-  patchelf
+  patchelf \
+  xvfb
 ```
 
 Also install:
 - Node.js 22+
 - Stable Rust toolchain with `rustfmt` and target `x86_64-unknown-linux-gnu`
 
-### Runtime dependencies
+> **Minimal Ubuntu 22.04 images:** If `apt-get` cannot locate `libwebkit2gtk-4.1-dev` or `libwebkit2gtk-4.1-0`, ensure Ubuntu's `universe` repository is enabled (`sudo add-apt-repository universe && sudo apt-get update`).
 
-The `.deb` package relies on Ubuntu 22.04 standard WebKitGTK 4.1 and GTK 3 libraries (`libwebkit2gtk-4.1-0`, `libgtk-3-0`), which `apt` resolves automatically when installing the `.deb` package.
+### Clean-machine `.deb` runtime dependencies
+
+`src-tauri/tauri.linux.conf.json` intentionally omits a manual `deb.depends` array so `tauri-bundler` auto-computes exact shared library dependencies (`libwebkit2gtk-4.1-0`, `libgtk-3-0`, `libc6`, and GTK/GLib/OpenSSL runtime libraries). Installing the `.deb` via `apt-get install` resolves them automatically after `sudo apt-get update`:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y ./src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/Sculpt_<version>_amd64.deb
+```
+
+### Display, GPU, and driver prerequisites
+
+- **Desktop display & WebGL viewport:** Requires an X11 or Wayland desktop session with working OpenGL/EGL (`libgl1`, `libegl1`, and Mesa DRI or vendor GPU drivers) so WebKitGTK 4.1 and the Three.js viewport can initialize.
+- **NVIDIA proprietary driver notes:** For CUDA hardware visibility (`nvidia-smi` / `/proc/driver/nvidia/version` and `libcuda.so.1`), install the Ubuntu-supported NVIDIA proprietary driver for your GPU. If WebKitGTK 4.1 (`2.42+`/`2.50+`) encounters blank window rendering or GBM/DMABUF errors on certain NVIDIA driver or headless Xvfb setups, launch with `WEBKIT_DISABLE_DMABUF_RENDERER=1 sculpt`.
+- **Vulkan loader / ICD:** Sculpt's Linux hardware probe checks `/usr/share/vulkan/icd.d` and `libvulkan.so.1` (`libvulkan1` package). Vulkan/NVIDIA driver visibility alone never promotes TripoSR to Supported.
+- **Scope boundary:** Only **Ubuntu 22.04 LTS x64 (`.deb`)** is targeted. No support is claimed for Ubuntu 20.04/24.04, Debian, Fedora, Arch, AppImage, RPM, Snap, or Flatpak. WSL2 Ubuntu is a developer/Beta environment only.
 
 ## Build, verify, and install on Ubuntu 22.04
 
@@ -54,9 +69,16 @@ This produces the Debian package at:
 src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/Sculpt_<version>_amd64.deb
 ```
 
-Install, launch, and remove cleanly on Ubuntu 22.04:
+Verify clean `.deb` installation, `ldd` shared-library resolution, desktop launch (`xvfb-run` when headless), `sculpt.log` creation, and clean `apt-get remove` (preserving user `library.json`) on an Ubuntu 22.04 x64 VM:
 
 ```sh
+bash scripts/verify-ubuntu-deb-install.sh ./src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/Sculpt_<version>_amd64.deb
+```
+
+Or run the steps manually:
+
+```sh
+sudo apt-get update
 sudo apt-get install -y ./src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/Sculpt_<version>_amd64.deb
 sculpt
 sudo apt-get remove -y sculpt
@@ -66,9 +88,10 @@ sudo apt-get remove -y sculpt
 
 `npm run desktop:verify:linux-x64` verifies:
 
+- `src-tauri/tauri.linux.conf.json` configures `targets: ["deb"]`, PNG icons, `section: "graphics"`, `priority: "optional"`, and leaves `deb.depends` unset so shared libraries are auto-computed.
 - The compiled `sculpt` binary is an ELF64 `x86_64` (`0x3e`) executable with zero foreign-architecture ELF helper binaries.
-- Only `.deb` bundles are produced (rejecting unexpected `appimage/` or `rpm/` bundle directories).
-- `dpkg-deb -f` reports matching version, `amd64` architecture, and WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`) + GTK 3 (`libgtk-3-0`) dependencies (rejecting legacy WebKitGTK 4.0).
+- Only `.deb` bundles are produced (rejecting unexpected `appimage/`, `rpm/`, `snap/`, or `flatpak/` bundle directories).
+- `dpkg-deb -f` reports matching version, `amd64` architecture, `graphics` section, `optional` priority, and WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`) + GTK 3 (`libgtk-3-0`) dependencies (rejecting legacy WebKitGTK 4.0).
 - `dpkg-deb -c` confirms `/usr/bin/sculpt`, the `.desktop` entry under `/usr/share/applications/`, PNG hicolor icons under `/usr/share/icons/hicolor/`, and all 22 `LICENSE` and `backend/` resources.
 
 ## Linux storage and logs

@@ -167,6 +167,42 @@ describe('Minimal package matrix verifiers (Windows NSIS & macOS Apple Silicon D
     expect(winDoc).not.toContain(PRIVATE_PLANNING_DIR)
   })
 
+  it('enforces Ubuntu 22.04 x64 dependency & .deb baseline truth gate without overclaiming', () => {
+    const triposr = JSON.parse(readFileSync(join(REPO_ROOT, 'backend/engines/triposr.json'), 'utf8'))
+    const linuxCuda = triposr.targets.find(
+      (t: { platform: string; architecture: string; computeBackend: string }) =>
+        t.platform === 'linux' && t.architecture === 'x86_64' && t.computeBackend === 'CUDA',
+    )
+    expect(linuxCuda).toBeDefined()
+    expect(linuxCuda.validated).toBe(false)
+    expect(linuxCuda.validationStatus).toBe('experimental')
+
+    const readme = readFileSync(join(REPO_ROOT, 'README.md'), 'utf8')
+    const ubuntuRow = readme
+      .split(/\r?\n/)
+      .find((line: string) => line.startsWith('| Ubuntu 22.04 LTS x64 ('))
+    expect(ubuntuRow).toBeDefined()
+    expect(ubuntuRow).toContain('Pending')
+    expect(ubuntuRow).toContain('Experimental / unverified')
+    expect(ubuntuRow).not.toMatch(/\|\s*\*?\*?Supported\*?\*?\s*\|/i)
+
+    const linuxDoc = readFileSync(join(REPO_ROOT, 'docs/linux-shell.md'), 'utf8')
+    expect(linuxDoc).toContain('libwebkit2gtk-4.1-dev')
+    expect(linuxDoc).toContain('libwebkit2gtk-4.1-0')
+    expect(linuxDoc).toContain('libgtk-3-0')
+    expect(linuxDoc).toContain('WEBKIT_DISABLE_DMABUF_RENDERER=1')
+    expect(linuxDoc).toContain('verify-ubuntu-deb-install.sh')
+    expect(linuxDoc).toContain('Experimental / unverified')
+    expect(linuxDoc).toContain('pending')
+    expect(linuxDoc).not.toContain(PRIVATE_PLANNING_DIR)
+
+    const installScript = readFileSync(join(REPO_ROOT, 'scripts/verify-ubuntu-deb-install.sh'), 'utf8')
+    expect(installScript).not.toContain('\r\n')
+    expect(installScript).toContain('VERSION_ID:-}" != "22.04"')
+    expect(installScript).toContain('ldd /usr/bin/sculpt')
+    expect(installScript).not.toContain(PRIVATE_PLANNING_DIR)
+  })
+
   it('verifies synthetic Windows x64 NSIS payloads and rejects foreign-arch helpers or deferred MSI', () => {
     const tempRoot = mkdtempSync(join(tmpdir(), 'sculpt-win-x64-bundle-'))
     try {

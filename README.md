@@ -42,7 +42,7 @@ npm run desktop:build -- --target x86_64-unknown-linux-gnu --bundles deb
 npm run desktop:verify:linux-x64
 ```
 
-This produces `Sculpt_<version>_amd64.deb` under `src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/` and stores local library and shell log data under `~/.local/share/com.sculpt.desktop/` (`library/`, `library-development/`, `logs/`). On Linux, local AI reconstruction (TripoSR) remains unvalidated and is not yet claimed as supported; clean Ubuntu 22.04 VM/CI `.deb` build, install, and launch verification remain pending an Ubuntu 22.04 host/runner. See [Ubuntu 22.04 desktop shell notes](docs/linux-shell.md).
+This produces `Sculpt_<version>_amd64.deb` under `src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/` and stores local library and shell log data under `~/.local/share/com.sculpt.desktop/` (`library/`, `library-development/`, `logs/`). Clean Ubuntu 22.04 install, shared-library resolution, desktop launch, and uninstall can be verified on an Ubuntu 22.04 x64 host with `bash scripts/verify-ubuntu-deb-install.sh`. On Linux, local AI reconstruction (TripoSR) remains unvalidated and is not yet claimed as supported; clean Ubuntu 22.04 x64 VM/CI `.deb` build, install, and launch verification remain pending an Ubuntu 22.04 x64 host/runner. See [Ubuntu 22.04 desktop shell notes](docs/linux-shell.md).
 
 ## Run on macOS
 

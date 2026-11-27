@@ -36,7 +36,21 @@ export function verifyDebControlMetadata(
   version: string
   architecture: string
   section: string | null
+  priority: string | null
   depends: string[]
+}
+
+export function verifyLinuxBundleConfig(linuxConfig: {
+  bundle?: {
+    targets?: string[]
+    icon?: string[]
+    linux?: { deb?: { section?: string; priority?: string; depends?: string[] } }
+  }
+}): {
+  targets: string[]
+  iconCount: number
+  section: string
+  priority: string
 }
 
 export function verifyDebFileList(
