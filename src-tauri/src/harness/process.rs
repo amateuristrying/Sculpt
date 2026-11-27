@@ -2,7 +2,7 @@
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 #[cfg(windows)]
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::{io::AsRawHandle, process::CommandExt};
 use std::{
     io::{BufRead, BufReader, Read},
     process::{Child, Command, Stdio},
@@ -35,6 +35,7 @@ pub(crate) mod win32 {
     pub const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: DWORD = 0x00002000;
     pub const PROCESS_QUERY_LIMITED_INFORMATION: DWORD = 0x1000;
     pub const STILL_ACTIVE: DWORD = 259;
+    pub const CREATE_NO_WINDOW: DWORD = 0x08000000;
 
     #[repr(C)]
     #[derive(Debug, Default, Copy, Clone)]
@@ -209,6 +210,8 @@ pub fn run(
     }
     #[cfg(unix)]
     command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(win32::CREATE_NO_WINDOW);
     command
         .env("SCULPT_PARENT_PID", std::process::id().to_string())
         .stdin(Stdio::null())
@@ -565,6 +568,68 @@ time.sleep(15)
                     win32::STILL_ACTIVE,
                     "Descendant process {pid} was not terminated by Job Object!"
                 );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_job_object_terminates_multilevel_tree_on_timeout() {
+        use std::sync::{Arc, Mutex};
+
+        let pids = Arc::new(Mutex::new(Vec::<u32>::new()));
+        let pids_clone = Arc::clone(&pids);
+        let started = Instant::now();
+
+        let script = r#"
+import subprocess, sys, time
+grandchild_code = "import time; time.sleep(20)"
+child_code = f"import subprocess, sys, time; g = subprocess.Popen([sys.executable, '-c', {grandchild_code!r}]); print(f'GRANDCHILD_PID:{{g.pid}}', flush=True); time.sleep(20)"
+proc = subprocess.Popen([sys.executable, "-c", child_code])
+print(f"CHILD_PID:{proc.pid}", flush=True)
+time.sleep(20)
+"#;
+        let mut cmd = Command::new("python");
+        cmd.args(["-c", script]);
+
+        let error = run(
+            &mut cmd,
+            &AtomicBool::new(false),
+            Duration::from_millis(600),
+            move |line| {
+                if let Some(pid_str) = line
+                    .strip_prefix("CHILD_PID:")
+                    .or_else(|| line.strip_prefix("GRANDCHILD_PID:"))
+                {
+                    if let Ok(pid) = pid_str.trim().parse::<u32>() {
+                        pids_clone.lock().unwrap().push(pid);
+                    }
+                }
+                Ok(())
+            },
+        )
+        .unwrap_err();
+
+        assert!(error.contains("timed out"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(3));
+        let recorded = pids.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 2, "Expected child and grandchild PIDs");
+
+        std::thread::sleep(Duration::from_millis(150));
+        for pid in recorded {
+            let handle =
+                unsafe { win32::OpenProcess(win32::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            if !handle.is_null() {
+                let mut exit_code: win32::DWORD = 0;
+                let ok = unsafe { win32::GetExitCodeProcess(handle, &mut exit_code) };
+                unsafe { win32::CloseHandle(handle) };
+                if ok != 0 {
+                    assert_ne!(
+                        exit_code,
+                        win32::STILL_ACTIVE,
+                        "Descendant process {pid} survived Job Object timeout cleanup!"
+                    );
+                }
             }
         }
     }

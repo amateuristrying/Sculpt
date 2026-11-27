@@ -15,6 +15,7 @@ import urllib.request
 from sculpt_backend.config import (
     SPEC,
     UPSTREAM_REVISION,
+    is_parent_alive,
     lockfile_for_profile,
     read_pe_machine,
     runtime_profile_name,
@@ -46,31 +47,8 @@ def has_windows_cuda_driver() -> bool:
 
 
 def _is_parent_alive(parent_pid: int) -> bool:
-    """Check parent liveness safely across POSIX and Windows.
-
-    Note: on Windows, os.kill(pid, 0) sends CTRL_C_EVENT (0) to console
-    process groups instead of probing liveness, so we never call it on Windows.
-    """
-    if parent_pid <= 0:
-        return False
-    if os.name == 'nt':
-        if os.getppid() != parent_pid:
-            return False
-        synchronize = 0x00100000
-        wait_object_0 = 0x00000000
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.OpenProcess(synchronize, False, parent_pid)
-        if not handle:
-            return os.getppid() == parent_pid
-        try:
-            return kernel32.WaitForSingleObject(handle, 0) != wait_object_0
-        finally:
-            kernel32.CloseHandle(handle)
-    try:
-        os.kill(parent_pid, 0)
-        return True
-    except (ProcessLookupError, OSError):
-        return False
+    """Check parent liveness safely across POSIX and Windows."""
+    return is_parent_alive(parent_pid)
 
 
 def verify_python_architecture(python: Path, profile: str) -> dict:
@@ -178,10 +156,11 @@ def main():
     root.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(root).free < 5 * 1024**3:
         raise ValueError('At least 5 GB free disk space is required for runtime setup.')
+    creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
     progress('python', 12, 'Preparing an isolated Python environment')
     python = python_executable(root)
     if not python.exists():
-        subprocess.run([uv, 'venv', '--python', '3.11', str(root / 'venv')], check=True, stdout=sys.stderr)
+        subprocess.run([uv, 'venv', '--python', '3.11', str(root / 'venv')], check=True, stdout=sys.stderr, creationflags=creationflags)
     python = python_executable(root)
     verify_python_architecture(python, profile)
     progress('dependencies', 25, 'Installing verified runtime dependencies')
@@ -199,6 +178,7 @@ def main():
         ],
         check=True,
         stdout=sys.stderr,
+        creationflags=creationflags,
     )
     progress('engine', 42, 'Preparing the pinned reconstruction engine')
     install_source(root)
@@ -206,6 +186,7 @@ def main():
         [str(python), str(backend / 'download_models.py')],
         check=True,
         env={**os.environ, 'SCULPT_RUNTIME_DIR': str(root), 'SCULPT_RUNTIME_PROFILE': profile},
+        creationflags=creationflags,
     )
 
 

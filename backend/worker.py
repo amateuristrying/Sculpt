@@ -14,7 +14,13 @@ import signal
 import threading
 import time
 
-from sculpt_backend.config import configure_environment, python_platform_info, runtime_profile_name, runtime_root
+from sculpt_backend.config import (
+    configure_environment,
+    is_parent_alive,
+    python_platform_info,
+    runtime_profile_name,
+    runtime_root,
+)
 from sculpt_backend.health import validate_install
 from sculpt_backend.protocol import (
     PROTOCOL_VERSION,
@@ -32,7 +38,7 @@ def start_parent_watchdog() -> None:
     parent_pid = int(os.environ.get("SCULPT_PARENT_PID", os.getppid()))
 
     def check_parent():
-        if os.getppid() != parent_pid:
+        if not is_parent_alive(parent_pid, require_direct_parent=True):
             # Rust gives each worker its own group. Release any descendants as
             # well, but never signal the caller's terminal group for CLI usage.
             if os.name == "posix" and os.getpgrp() == os.getpid():

@@ -307,3 +307,16 @@ def test_triposr_auto_never_falls_back_to_cpu_and_explicit_cpu_requires_confirma
             tmp_path,
             lambda *_a: None,
         )
+
+
+def test_is_parent_alive_tracks_live_and_exited_ancestor_process():
+    import subprocess
+    from sculpt_backend.config import is_parent_alive
+
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+    try:
+        assert is_parent_alive(proc.pid) is True
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+    assert is_parent_alive(proc.pid) is False

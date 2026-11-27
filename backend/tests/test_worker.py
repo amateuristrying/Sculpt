@@ -79,3 +79,62 @@ time.sleep(30)
                 os.killpg(worker_pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows Win32 OpenProcess parent watchdog test')
+def test_windows_parent_death_stops_worker_watchdog(tmp_path):
+    worker_log = tmp_path / "watchdog-exited.txt"
+    worker_code = f"""
+import os, sys, time
+from pathlib import Path
+from worker import start_parent_watchdog
+start_parent_watchdog()
+Path({str(worker_log)!r}).write_text("started", encoding="utf-8")
+time.sleep(30)
+"""
+    parent_code = f"""
+import os, subprocess, sys, time
+proc = subprocess.Popen(
+    [sys.executable, "-c", {worker_code!r}],
+    cwd={str(WORKER.parent)!r},
+    env={{**os.environ, "SCULPT_PARENT_PID": str(os.getpid())}},
+)
+print(proc.pid, flush=True)
+time.sleep(30)
+"""
+    parent = subprocess.Popen(
+        [sys.executable, "-c", parent_code],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    worker_pid = None
+    try:
+        line = parent.stdout.readline().strip()
+        assert line.isdigit(), f"Unexpected parent output: {line!r}"
+        worker_pid = int(line)
+        deadline = __import__("time").monotonic() + 5.0
+        while not worker_log.exists() and __import__("time").monotonic() < deadline:
+            __import__("time").sleep(0.05)
+        assert worker_log.exists(), "Worker watchdog did not start"
+
+        parent.terminate()
+        parent.wait(timeout=5)
+
+        import ctypes
+        synchronize = 0x00100000
+        wait_object_0 = 0x00000000
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(synchronize, False, worker_pid)
+        if handle:
+            try:
+                res = kernel32.WaitForSingleObject(handle, 5000)
+                assert res == wait_object_0, f"Worker {worker_pid} remained alive after parent exit"
+            finally:
+                kernel32.CloseHandle(handle)
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+            parent.wait(timeout=5)
+        if worker_pid is not None:
+            subprocess.run(["taskkill", "/F", "/PID", str(worker_pid)], capture_output=True)

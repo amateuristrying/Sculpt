@@ -322,7 +322,8 @@ fn run_worker(
         .env("PYTORCH_ENABLE_MPS_FALLBACK", "1")
         .stderr(Stdio::from(log));
     let mut result_metrics: Option<Value> = None;
-    let mut last_progress = 0.0;
+    let mut got_result = false;
+    let mut last_progress = 1.0;
     super::process::run(
         &mut command,
         &context.cancelled,
@@ -330,6 +331,13 @@ fn run_worker(
         |line| {
             let envelope = super::protocol::WorkerEnvelope::parse(line)
                 .map_err(|e| format!("Worker emitted an invalid protocol message: {e}"))?;
+            if let Some(ref msg_job_id) = envelope.job_id {
+                if msg_job_id != &context.id {
+                    return Err(format!(
+                        "Worker emitted an event for unexpected job '{msg_job_id}'"
+                    ));
+                }
+            }
             match envelope.event {
                 super::protocol::WorkerEvent::Accepted { message: _ } => {}
                 super::protocol::WorkerEvent::Stage { stage, message } => {
@@ -355,13 +363,13 @@ fn run_worker(
                     code: _,
                     message: _,
                 } => {}
-                super::protocol::WorkerEvent::Result(ref res) if result_metrics.is_none() => {
+                super::protocol::WorkerEvent::Result(ref res) if !got_result => {
                     envelope
                         .validate_output_paths(output_dir)
                         .map_err(|e| format!("Worker reported unsafe output path: {e}"))?;
-                    if let Some(ref m) = res.metrics {
-                        result_metrics = Some(m.clone());
-                    }
+                    got_result = true;
+                    result_metrics =
+                        Some(res.metrics.clone().unwrap_or_else(|| serde_json::json!({})));
                 }
                 super::protocol::WorkerEvent::Error { code: _, message } => {
                     return Err(message.chars().take(1500).collect());
@@ -424,21 +432,14 @@ fn run_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn missing_runtime_never_reports_ready() {
-        assert!(!inspect(&std::env::temp_dir().join(uuid::Uuid::new_v4().to_string())).installed);
-    }
 
-    #[test]
-    fn worker_launch_validates_glb_output_and_records_cuda_provenance() {
+    fn setup_cuda_worker_fixture(root: &Path) -> bool {
         use sha2::{Digest, Sha256};
-        use std::sync::{atomic::AtomicBool, Arc, Mutex};
 
         let Some(sys_python) = super::super::setup::find_executable("python") else {
-            return;
+            return false;
         };
-        let root = std::env::temp_dir().join(format!("sculpt-py-worker-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(root).unwrap();
 
         let venv_dir = root.join("venv");
         let venv_status = Command::new(&sys_python)
@@ -516,6 +517,23 @@ mod tests {
             serde_json::to_vec_pretty(&manifest).unwrap(),
         )
         .unwrap();
+        true
+    }
+
+    #[test]
+    fn missing_runtime_never_reports_ready() {
+        assert!(!inspect(&std::env::temp_dir().join(uuid::Uuid::new_v4().to_string())).installed);
+    }
+
+    #[test]
+    fn worker_launch_validates_glb_output_and_records_cuda_provenance() {
+        use sha2::{Digest, Sha256};
+        use std::sync::{atomic::AtomicBool, Arc, Mutex};
+
+        let root = std::env::temp_dir().join(format!("sculpt-py-worker-{}", uuid::Uuid::new_v4()));
+        if !setup_cuda_worker_fixture(&root) {
+            return;
+        }
 
         let job_dir = root.join("job");
         std::fs::create_dir_all(&job_dir).unwrap();
@@ -691,6 +709,386 @@ print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': req['jobId'], 'art
         .unwrap_err();
         assert!(err.contains("TripoSR CPU execution is unsupported"));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn worker_streams_protocol_events_saves_to_library_reopens_and_exports_stl() {
+        use base64::Engine;
+        use std::sync::{atomic::AtomicBool, Arc, Mutex};
+
+        let temp_root =
+            std::env::temp_dir().join(format!("sculpt win lifecycle {}", uuid::Uuid::new_v4()));
+        let runtime_root = temp_root.join("runtime");
+        if !setup_cuda_worker_fixture(&runtime_root) {
+            return;
+        }
+        let lib_root = temp_root.join("library");
+        let mut library = super::super::library::Library::open(lib_root.clone()).unwrap();
+
+        let png_16x16 = {
+            use image::{ImageBuffer, ImageFormat, Rgba};
+            let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
+                ImageBuffer::from_pixel(16, 16, Rgba([220, 140, 60, 255]));
+            let mut cursor = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut cursor, ImageFormat::Png).unwrap();
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(cursor.into_inner())
+            )
+        };
+        let source_dir = library.source_directory().unwrap();
+        let record = super::super::assets::decode_source(
+            "Sculpt — Study 01.png".into(),
+            &png_16x16,
+            &source_dir,
+        )
+        .unwrap();
+        let source_id = record.asset.id.clone();
+        let source_sha = record.asset.sha256.clone();
+        let source_path = record.path.clone();
+        library.register_source(record).unwrap();
+
+        let job_id = uuid::Uuid::new_v4().to_string();
+        let job_dir = library.job_directory(&job_id).unwrap();
+        let request = GenerationRequest {
+            engine_id: "triposr".into(),
+            image_name: "Sculpt — Study 01.png".into(),
+            source_id: Some(source_id),
+            mask_sha256: None,
+            geometry: GeometryQuality::Balanced,
+            background: BackgroundMode::Keep,
+            parent_asset_id: None,
+            refinement: None,
+            allow_experimental: true,
+            allow_cpu_fallback: false,
+        };
+        library.begin_job(&job_id, request.clone()).unwrap();
+
+        let glb_bytes = super::super::assets::test_triangle_glb();
+        let glb_literal = format!("{:?}", glb_bytes);
+        let worker_script = temp_root.join("stream_worker.py");
+        std::fs::write(
+            &worker_script,
+            format!(
+                r#"import argparse, json
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--request', required=True)
+args = parser.parse_args()
+req = json.loads(Path(args.request).read_text())
+jid = req['jobId']
+print(json.dumps({{'protocol': 1, 'type': 'accepted', 'job_id': jid}}), flush=True)
+print(json.dumps({{'protocol': 1, 'type': 'stage', 'job_id': jid, 'stage': 'loading', 'message': 'Loading model'}}), flush=True)
+print(json.dumps({{'protocol': 1, 'type': 'progress', 'job_id': jid, 'stage': 'geometry', 'progress': 35.0, 'message': 'Generating geometry'}}), flush=True)
+print(json.dumps({{'protocol': 1, 'type': 'warning', 'job_id': jid, 'code': 'HEADROOM', 'message': 'Tight memory'}}), flush=True)
+print(json.dumps({{'protocol': 1, 'type': 'progress', 'job_id': jid, 'stage': 'surface', 'progress': 20.0, 'message': 'Clamped monotonic'}}), flush=True)
+print(json.dumps({{'protocol': 1, 'type': 'progress', 'job_id': jid, 'stage': 'preparing', 'progress': 92.0, 'message': 'Writing GLB'}}), flush=True)
+Path(req['outputPath']).write_bytes(bytes({glb_literal}))
+print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': jid, 'artifacts': [req['outputPath']], 'metrics': {{'engine': 'triposr', 'device': 'cuda', 'faces': 1, 'vertices': 3, 'totalSeconds': 0.2}}}}), flush=True)
+"#
+            ),
+        )
+        .unwrap();
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let captured = events.clone();
+        let context = JobContext {
+            id: job_id.clone(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new(move |e| captured.lock().unwrap().push(e)),
+        };
+
+        let asset = run_worker(
+            &runtime_root,
+            &worker_script,
+            &source_path,
+            &source_sha,
+            &job_dir,
+            request,
+            context,
+            None,
+            "cuda",
+            None,
+        )
+        .expect("streaming worker succeeds");
+
+        let recorded_events = events.lock().unwrap();
+        let stages: Vec<&str> = recorded_events.iter().map(|e| e.stage.as_str()).collect();
+        assert_eq!(
+            stages,
+            vec![
+                "analyzing",
+                "loading",
+                "geometry",
+                "surface",
+                "preparing",
+                "complete"
+            ]
+        );
+        assert!(recorded_events
+            .windows(2)
+            .all(|pair| pair[0].progress <= pair[1].progress));
+        assert_eq!(recorded_events.last().unwrap().progress, 100.0);
+        drop(recorded_events);
+
+        let record = library.finish_job(&job_id, Ok(asset), false).unwrap();
+        assert_eq!(record.state, super::super::library::JobState::Succeeded);
+        drop(library);
+
+        // Reopen library after restart and export GLB -> binary STL
+        let reopened = super::super::library::Library::open(lib_root).unwrap();
+        let reopened_job = reopened.job(&job_id).expect("saved job reopened");
+        assert_eq!(
+            reopened_job.state,
+            super::super::library::JobState::Succeeded
+        );
+        let saved_glb_path = reopened.asset_path(&job_id).unwrap();
+        let saved_glb = read_valid_glb(&saved_glb_path).unwrap();
+        assert_eq!(saved_glb, glb_bytes);
+
+        let stl_bytes = super::super::exports::binary_stl(&saved_glb, 100.0).unwrap();
+        let stl_path = temp_root.join("Sculpt — Study 01.stl");
+        std::fs::write(&stl_path, &stl_bytes).unwrap();
+        assert_eq!(stl_bytes.len(), 134);
+        assert_eq!(&stl_bytes[80..84], &1u32.to_le_bytes());
+
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(temp_root);
+    }
+
+    #[test]
+    fn worker_cancellation_terminates_process_tree_and_preserves_library_slot() {
+        use std::sync::{atomic::AtomicBool, Arc, Mutex};
+
+        let temp_root =
+            std::env::temp_dir().join(format!("sculpt-cancel-worker-{}", uuid::Uuid::new_v4()));
+        let runtime_root = temp_root.join("runtime");
+        if !setup_cuda_worker_fixture(&runtime_root) {
+            return;
+        }
+        let lib_root = temp_root.join("library");
+        let mut library = super::super::library::Library::open(lib_root.clone()).unwrap();
+
+        let source_path = temp_root.join("source.png");
+        std::fs::write(&source_path, b"source-bytes").unwrap();
+        let source_sha = format!(
+            "{:x}",
+            <sha2::Sha256 as sha2::Digest>::digest(b"source-bytes")
+        );
+        let source_dir = library.source_directory().unwrap();
+        let source_id = uuid::Uuid::new_v4().to_string();
+        let stored_source = source_dir.join(format!("{source_id}.png"));
+        std::fs::write(&stored_source, b"source-bytes").unwrap();
+        library
+            .register_source(super::super::assets::SourceRecord {
+                asset: super::super::assets::SourceAsset {
+                    id: source_id.clone(),
+                    name: "source.png".into(),
+                    mime_type: "image/png".into(),
+                    width: 32,
+                    height: 32,
+                    sha256: source_sha.clone(),
+                },
+                path: stored_source,
+            })
+            .unwrap();
+
+        let job_id = uuid::Uuid::new_v4().to_string();
+        let job_dir = library.job_directory(&job_id).unwrap();
+        let request = GenerationRequest {
+            engine_id: "triposr".into(),
+            image_name: "source.png".into(),
+            source_id: Some(source_id.clone()),
+            mask_sha256: None,
+            geometry: GeometryQuality::Draft,
+            background: BackgroundMode::Keep,
+            parent_asset_id: None,
+            refinement: None,
+            allow_experimental: true,
+            allow_cpu_fallback: false,
+        };
+        library.begin_job(&job_id, request.clone()).unwrap();
+
+        let child_pid_file = temp_root.join("child.pid");
+        let worker_script = temp_root.join("cancel_worker.py");
+        std::fs::write(
+            &worker_script,
+            format!(
+                r#"import argparse, json, subprocess, sys, time
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--request', required=True)
+args = parser.parse_args()
+req = json.loads(Path(args.request).read_text())
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'])
+Path({pid_file:?}).write_text(str(child.pid))
+print(json.dumps({{'protocol': 1, 'type': 'accepted', 'job_id': req['jobId']}}), flush=True)
+print(json.dumps({{'protocol': 1, 'type': 'progress', 'job_id': req['jobId'], 'stage': 'geometry', 'progress': 30.0, 'message': 'Running'}}), flush=True)
+time.sleep(20)
+"#,
+                pid_file = child_pid_file.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancel_flag = cancelled.clone();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let captured = events.clone();
+        let context = JobContext {
+            id: job_id.clone(),
+            cancelled: cancelled.clone(),
+            progress: Arc::new(move |e| {
+                if e.stage == "geometry" {
+                    cancel_flag.store(true, Ordering::Relaxed);
+                }
+                captured.lock().unwrap().push(e);
+            }),
+        };
+
+        let err = run_worker(
+            &runtime_root,
+            &worker_script,
+            &source_path,
+            &source_sha,
+            &job_dir,
+            request.clone(),
+            context,
+            None,
+            "cuda",
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("cancelled"), "{err}");
+        assert!(!job_dir.join("mesh.glb").exists());
+        assert!(events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.stage == "cancelled"));
+
+        #[cfg(windows)]
+        {
+            std::thread::sleep(Duration::from_millis(150));
+            let pid: u32 = std::fs::read_to_string(&child_pid_file)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let handle = unsafe {
+                super::super::process::win32::OpenProcess(
+                    super::super::process::win32::PROCESS_QUERY_LIMITED_INFORMATION,
+                    0,
+                    pid,
+                )
+            };
+            if !handle.is_null() {
+                let mut exit_code: super::super::process::win32::DWORD = 0;
+                let ok = unsafe {
+                    super::super::process::win32::GetExitCodeProcess(handle, &mut exit_code)
+                };
+                unsafe { super::super::process::win32::CloseHandle(handle) };
+                if ok != 0 {
+                    assert_ne!(
+                        exit_code,
+                        super::super::process::win32::STILL_ACTIVE,
+                        "Worker child PID {pid} survived cancellation!"
+                    );
+                }
+            }
+        }
+
+        let record = library
+            .finish_job(&job_id, Err("Generation cancelled".into()), true)
+            .unwrap();
+        assert_eq!(record.state, super::super::library::JobState::Cancelled);
+        assert!(library.asset_path(&job_id).is_err());
+
+        // Single-job slot is free for retry
+        let retry_id = uuid::Uuid::new_v4().to_string();
+        library.begin_job(&retry_id, request).unwrap();
+        assert_eq!(
+            library.job(&retry_id).unwrap().state,
+            super::super::library::JobState::Running
+        );
+
+        drop(library);
+        let _ = std::fs::remove_dir_all(temp_root);
+    }
+
+    #[test]
+    fn worker_rejects_mismatched_job_id_and_unsafe_output_paths() {
+        use std::sync::{atomic::AtomicBool, Arc};
+
+        let temp_root =
+            std::env::temp_dir().join(format!("sculpt-proto-guard-{}", uuid::Uuid::new_v4()));
+        if !setup_cuda_worker_fixture(&temp_root) {
+            return;
+        }
+        let source_path = temp_root.join("source.png");
+        std::fs::write(&source_path, b"img").unwrap();
+        let source_sha = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(b"img"));
+
+        let cases = [
+            (
+                "mismatched-job",
+                r#"import json
+print(json.dumps({'protocol': 1, 'type': 'progress', 'job_id': 'wrong-id', 'stage': 'geometry', 'progress': 10.0}), flush=True)
+"#,
+                "unexpected job",
+            ),
+            (
+                "path-escape",
+                r#"import argparse, json
+from pathlib import Path
+p = argparse.ArgumentParser(); p.add_argument('--request'); a = p.parse_args()
+req = json.loads(Path(a.request).read_text())
+print(json.dumps({'protocol': 1, 'type': 'result', 'job_id': req['jobId'], 'artifacts': ['../../outside.glb'], 'metrics': {}}), flush=True)
+"#,
+                "unsafe output path",
+            ),
+        ];
+
+        for (label, code, expected) in cases {
+            let job_dir = temp_root.join(format!("job-{label}"));
+            let script = temp_root.join(format!("worker-{label}.py"));
+            std::fs::write(&script, code).unwrap();
+            let context = JobContext {
+                id: uuid::Uuid::new_v4().to_string(),
+                cancelled: Arc::new(AtomicBool::new(false)),
+                progress: Arc::new(|_| {}),
+            };
+            let request = GenerationRequest {
+                engine_id: "triposr".into(),
+                image_name: "source.png".into(),
+                source_id: Some("src-1".into()),
+                mask_sha256: None,
+                geometry: GeometryQuality::Draft,
+                background: BackgroundMode::Keep,
+                parent_asset_id: None,
+                refinement: None,
+                allow_experimental: true,
+                allow_cpu_fallback: false,
+            };
+            let err = run_worker(
+                &temp_root,
+                &script,
+                &source_path,
+                &source_sha,
+                &job_dir,
+                request,
+                context,
+                None,
+                "cuda",
+                None,
+            )
+            .unwrap_err();
+            assert!(err.contains(expected), "{label}: {err}");
+        }
+
+        let _ = std::fs::remove_dir_all(temp_root);
     }
 
     // Explicit opt-in: requires the installed weights and a local test image.

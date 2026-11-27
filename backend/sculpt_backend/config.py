@@ -1,4 +1,5 @@
 from pathlib import Path
+import ctypes
 import json
 import os
 import platform
@@ -93,3 +94,32 @@ def configure_environment(root: Path, offline: bool = True) -> None:
     else:
         os.environ.pop("HF_HUB_OFFLINE", None)
         os.environ.pop("TRANSFORMERS_OFFLINE", None)
+
+
+def is_parent_alive(parent_pid: int, *, require_direct_parent: bool = False) -> bool:
+    """Check whether a parent or ancestor process is still alive without os.kill(pid, 0) on Windows."""
+    if parent_pid <= 0:
+        return False
+    if os.name == "nt":
+        if not hasattr(ctypes, "windll"):
+            return os.getppid() == parent_pid
+        synchronize = 0x00100000
+        wait_object_0 = 0x00000000
+        error_access_denied = 5
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(synchronize, False, parent_pid)
+        if not handle:
+            return kernel32.GetLastError() == error_access_denied
+        try:
+            return kernel32.WaitForSingleObject(handle, 0) != wait_object_0
+        finally:
+            kernel32.CloseHandle(handle)
+    if require_direct_parent and os.getppid() != parent_pid:
+        return False
+    try:
+        os.kill(parent_pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except (ProcessLookupError, OSError):
+        return False

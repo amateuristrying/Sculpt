@@ -42,7 +42,4 @@ closed-surface state, and the requested height:
   backend/outputs/stl-eval-2026-10-02
 ```
 
-The current run passes all 34 saved meshes at 100 mm. This validates the native
-conversion and scaling invariants; it is not a claim that every reconstructed
-mesh is suitable for printing. Blender and a slicer are not installed on the
-development Mac, so those external application checks remain release work.
+The current run passes all 34 saved meshes at 100 mm. On Windows, unit and integration tests validate binary STL conversion across paths with spaces and Unicode characters, and Blender 5.2.0 LTS headless import (`bpy.ops.import_scene.gltf` / `bpy.ops.wm.stl_import`) passes on fixture GLB and Rust-exported 100 mm Z-up STL files (centered XY, base at `Z=0`). This validates the native conversion and scaling invariants; it is not a claim that every reconstructed mesh is suitable for printing. No external 3D-print slicer CLI is installed on the current Windows development host (nor Blender/slicer on the development Mac), so dedicated slicer validation and live NVIDIA GPU inference export checks remain release work.

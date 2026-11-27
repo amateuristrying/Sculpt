@@ -479,3 +479,87 @@ fn windows_runtime_inspect_validates_cuda_lockfile_and_provenance() {
 
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn windows_library_reopen_and_glb_stl_export_with_spaces_and_unicode() {
+    use base64::Engine;
+
+    let root =
+        std::env::temp_dir().join(format!("Sculpt — Windows Export {}", uuid::Uuid::new_v4()));
+    let lib_root = root.join("local library");
+    let export_dir = root.join("exports folder");
+    std::fs::create_dir_all(&export_dir).unwrap();
+
+    let mut library = Library::open(lib_root.clone()).expect("open Windows library with spaces");
+    let png_16x16 = {
+        use image::{ImageBuffer, ImageFormat, Rgba};
+        let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
+            ImageBuffer::from_pixel(16, 16, Rgba([120, 180, 210, 255]));
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut cursor, ImageFormat::Png).unwrap();
+        format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(cursor.into_inner())
+        )
+    };
+    let source_dir = library.source_directory().unwrap();
+    let record = decode_source("Study — 01.png".into(), &png_16x16, &source_dir).unwrap();
+    let source_id = record.asset.id.clone();
+    library.register_source(record).unwrap();
+
+    let job_id = uuid::Uuid::new_v4().to_string();
+    let request = GenerationRequest {
+        engine_id: "triposr".into(),
+        image_name: "Study — 01.png".into(),
+        source_id: Some(source_id),
+        mask_sha256: None,
+        geometry: GeometryQuality::Balanced,
+        background: BackgroundMode::Auto,
+        parent_asset_id: None,
+        refinement: None,
+        allow_experimental: true,
+        allow_cpu_fallback: false,
+    };
+    library.begin_job(&job_id, request).unwrap();
+    let job_dir = library.job_directory(&job_id).unwrap();
+    std::fs::create_dir_all(&job_dir).unwrap();
+    let glb_bytes = assets::test_triangle_glb();
+    std::fs::write(job_dir.join("mesh.glb"), &glb_bytes).unwrap();
+
+    let asset = runtime::GeneratedAsset {
+        id: job_id.clone(),
+        seed: 0,
+        generated_at: "1700000000000".into(),
+        simulated: false,
+        metrics: Some(serde_json::json!({
+            "engine": "triposr",
+            "device": "cuda",
+            "faces": 1,
+            "vertices": 3,
+            "totalSeconds": 1.2
+        })),
+    };
+    library.finish_job(&job_id, Ok(asset), false).unwrap();
+    drop(library);
+
+    // Reopen library after restart and export both GLB and binary STL to paths with spaces/Unicode
+    let reopened = Library::open(lib_root).expect("reopen Windows library");
+    let saved_path = reopened.asset_path(&job_id).expect("verified asset path");
+    let verified_glb = assets::read_valid_glb(&saved_path).expect("valid saved GLB");
+    assert_eq!(verified_glb, glb_bytes);
+
+    let glb_out = export_dir.join("Sculpt — Study 01.glb");
+    std::fs::write(&glb_out, &verified_glb).unwrap();
+    assert!(assets::read_valid_glb(&glb_out).is_ok());
+
+    let stl_bytes = exports::binary_stl(&verified_glb, 100.0).expect("convert to binary STL");
+    let stl_out = export_dir.join("Sculpt — Study 01.stl");
+    std::fs::write(&stl_out, &stl_bytes).unwrap();
+    let read_stl = std::fs::read(&stl_out).unwrap();
+    assert_eq!(read_stl.len(), 134);
+    assert!(read_stl[..80].starts_with(b"Sculpt binary STL"));
+    assert_eq!(u32::from_le_bytes(read_stl[80..84].try_into().unwrap()), 1);
+
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(root);
+}

@@ -268,3 +268,40 @@ fn refinement_rejects_cache_symlinks_even_when_target_hash_matches() {
     std::os::unix::fs::symlink(&target, &path).unwrap();
     assert!(fixture.cache(&id).unwrap_err().contains("invalid"));
 }
+
+#[test]
+fn single_active_job_enforced_and_crash_recovery_unblocks_slot() {
+    let fixture = Fixture::new();
+    let mut first = fixture.reserve();
+    let first_id = first.id.clone();
+
+    // A second concurrent job cannot be admitted while one is Running.
+    let second_id = uuid::Uuid::new_v4().to_string();
+    let conflict = with_library(&fixture.library, |library| {
+        library.begin_job(&second_id, fixture.request.clone())
+    })
+    .unwrap_err();
+    assert!(conflict.contains("already running"), "{conflict}");
+
+    // Simulate process crash before finish_job: mark finalized so Drop skips finish_job,
+    // clear active map, close library, then reopen and verify crash recovery.
+    first.finalized = true;
+    drop(first);
+    *fixture.library.lock().unwrap() = Err("Simulated crash".into());
+
+    let mut recovered = Library::open(fixture.root.clone()).expect("reopen after crash");
+    let recovered_job = recovered.job(&first_id).unwrap();
+    assert_eq!(recovered_job.state, JobState::Interrupted);
+    assert!(recovered_job
+        .error
+        .as_deref()
+        .is_some_and(|e| e.contains("Sculpt closed before")));
+
+    // After recovery, a retry job is admitted cleanly.
+    recovered
+        .begin_job(&second_id, fixture.request.clone())
+        .expect("retry after crash recovery should succeed");
+    assert_eq!(recovered.job(&second_id).unwrap().state, JobState::Running);
+    drop(recovered);
+    *fixture.library.lock().unwrap() = Ok(Library::open(fixture.root.clone()).unwrap());
+}

@@ -917,3 +917,154 @@ test('insufficient resources state disables setup and generation with clear shor
   await expect(page.getByRole('button', { name: /TripoSR/ })).toBeDisabled()
   await expect(page.getByRole('button', { name: 'Install local engine' })).toHaveCount(0)
 })
+
+test('windows x64 job lifecycle streams progress, supports cancel and retry, reopens saved asset, and exports GLB and STL', async ({ page }) => {
+  await page.addInitScript(({ fixture }) => {
+    const host = window as any
+    host.isTauri = true
+    const callbacks = new Map<number, (event: any) => void>(), events = new Map<string, number>()
+    let next = 1, activeJobId: string | null = null, cancelled = false
+    const emit = (name: string, payload: any) => callbacks.get(events.get(name)!)?.({ event: name, payload })
+    const saved = JSON.parse(localStorage.getItem('sculpt-win-lifecycle') || '{"jobs":[],"sources":{},"masks":{}}')
+    const persist = () => localStorage.setItem('sculpt-win-lifecycle', JSON.stringify(saved))
+    host.__sculptWinTest = { calls: [] as any[], exported: [] as number[], saved, holdFirstJob: true }
+    host.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_: string, id: number) => callbacks.delete(id) }
+    host.__TAURI_INTERNALS__ = {
+      transformCallback(callback: any) { const id = next++; callbacks.set(id, callback); return id },
+      async invoke(command: string, args: any) {
+        host.__sculptWinTest.calls.push({ command, args })
+        switch (command) {
+          case 'plugin:event|listen': events.set(args.event, args.handler); return args.handler
+          case 'plugin:event|unlisten': return
+          case 'detect_hardware':
+            return {
+              os: 'Windows', osVersion: '11 24H2 (Build 26100.1)', chip: 'AMD Ryzen 9 7950X',
+              gpu: 'NVIDIA GeForce RTX 4080', memoryGb: 32, availableMemoryGb: 24.5,
+              architecture: 'x86_64', isAppleSilicon: false, unifiedMemory: false,
+              detectionSource: 'native', storageGb: 500, freeStorageGb: 250, cpuCores: 16,
+              computeBackends: ['CUDA', 'DirectML', 'WinML', 'Vulkan', 'CPU'],
+            }
+          case 'get_engines':
+            return [
+              {
+                id: 'triposr', name: 'TripoSR', subtitle: 'Local reconstruction · Experimental',
+                description: 'Reconstruct a single object', modelSizeGb: 1.8, runtime: 'PyTorch / CUDA',
+                compatibility: 'available', compatibilityStatus: 'experimental',
+                reason: 'Experimental CUDA target on Windows x64.', implemented: true,
+                requiresConfirmation: false, requiresCpuConfirmation: false,
+                matchedBackend: 'CUDA', matchedAdapter: 'NVIDIA GeForce RTX 4080',
+                resourcePreflight: { passed: true, ramPassed: true, ramHeadroomPassed: true, vramPassed: true, storagePassed: true, ramDetectedGb: 32, ramAvailableGb: 24.5, storageFreeGb: 250, headroomStatus: 'sufficient', details: [] },
+              },
+              {
+                id: 'demo', name: 'Workspace Demo', subtitle: 'Procedural sample · No AI',
+                description: 'Explore the viewport', modelSizeGb: null, runtime: 'Local simulator',
+                compatibility: 'recommended', compatibilityStatus: 'supported',
+                reason: 'Recommended zero-dependency fallback workspace demo.', implemented: true,
+                requiresConfirmation: false, requiresCpuConfirmation: false,
+                resourcePreflight: { passed: true, ramPassed: true, storagePassed: true, ramDetectedGb: 32, details: [] },
+              },
+            ]
+          case 'backend_status':
+            return {
+              installed: true, state: 'ready', engine: 'TripoSR',
+              runtimePath: 'C:\\Users\\Test\\AppData\\Local\\com.sculpt.desktop\\runtime',
+              message: 'Verified local model files are ready. Generation stays on this device.',
+              mpsAvailable: false, cudaAvailable: true, cudaVersion: '12.6',
+              cudaDeviceName: 'NVIDIA GeForce RTX 4080', runtimeProfile: 'windows-x64-cuda',
+              pythonPlatform: 'win-amd64', downloadCacheBytes: 0,
+              recommendedQuality: 'high', qualities: [{ id: 'balanced', estimatedMemoryGb: 4.5, recommendedRamGb: 16, resolution: 128 }],
+            }
+          case 'list_generation_jobs': return [...saved.jobs]
+          case 'import_source': {
+            const asset = { id: 'win-src-lifecycle', name: args.name, sha256: 'win-sha', mimeType: 'image/png', width: 64, height: 64 }
+            saved.sources[asset.id] = { asset, dataUrl: args.dataUrl, size: 1024 }
+            persist()
+            return asset
+          }
+          case 'read_source': {
+            const src = saved.sources[args.sourceId]
+            if (!src) throw new Error('Source unavailable')
+            return src
+          }
+          case 'cancel_generation':
+            if (activeJobId === args.jobId) cancelled = true
+            return
+          case 'generate_asset': {
+            if (activeJobId) throw new Error('A generation is already running. Cancel it before starting another.')
+            activeJobId = args.jobId
+            cancelled = false
+            try {
+              emit('sculpt://generation-progress', { jobId: args.jobId, stage: 'analyzing', progress: 1, message: 'Starting the local inference worker' })
+              emit('sculpt://generation-progress', { jobId: args.jobId, stage: 'loading', progress: 12, message: 'Loading TripoSR model on CUDA' })
+              emit('sculpt://generation-progress', { jobId: args.jobId, stage: 'geometry', progress: 35, message: 'Reconstructing geometry from the image' })
+              if (host.__sculptWinTest.holdFirstJob) {
+                while (!cancelled) {
+                  await new Promise(resolve => setTimeout(resolve, 25))
+                }
+                const now = String(Date.now())
+                saved.jobs.unshift({ id: args.jobId, request: args.request, state: 'cancelled', createdAt: now, updatedAt: now, error: 'Generation cancelled', asset: null })
+                persist()
+                emit('sculpt://generation-progress', { jobId: args.jobId, stage: 'cancelled', progress: 35, message: 'Generation cancelled' })
+                throw new Error('Generation cancelled')
+              }
+              emit('sculpt://generation-progress', { jobId: args.jobId, stage: 'surface', progress: 60, message: 'Extracting mesh' })
+              emit('sculpt://generation-progress', { jobId: args.jobId, stage: 'preparing', progress: 92, message: 'Writing GLB' })
+              const asset = { id: args.jobId, seed: 0, simulated: false, generatedAt: String(Date.now()), metrics: { faces: 4, vertices: 12, totalSeconds: 1, device: 'cuda', canRefine: true, resolution: 128 } }
+              saved.jobs.unshift({ id: args.jobId, request: args.request, state: 'succeeded', createdAt: asset.generatedAt, updatedAt: asset.generatedAt, error: null, asset })
+              persist()
+              emit('sculpt://generation-progress', { jobId: args.jobId, stage: 'complete', progress: 100, message: 'Asset saved to your local library' })
+              return asset
+            } finally {
+              activeJobId = null
+            }
+          }
+          case 'read_generated_asset':
+            return Uint8Array.from(fixture).buffer
+          case 'save_generated_glb':
+            host.__sculptWinTest.exported = [...fixture]
+            return 'C:\\Users\\Test\\Exports\\win-study.glb'
+          case 'save_generated_stl':
+            return 'C:\\Users\\Test\\Exports\\win-study.stl'
+          default: throw new Error(`Unexpected IPC command: ${command}`)
+        }
+      },
+    }
+  }, { fixture: fixtureGlb() })
+
+  await page.goto('/')
+  await page.getByRole('button', { name: 'TripoSR' }).click()
+  await page.getByRole('button', { name: 'Open Sculpt', exact: true }).click()
+  await page.locator('input[type=file]').setInputFiles(await imageFixture(page, 'win-study.png'))
+  await page.getByRole('button', { name: 'Keep', exact: true }).click()
+  await page.getByRole('button', { name: 'Generate 3D', exact: true }).click()
+
+  // Verify streaming protocol progress and mid-run cancellation
+  await expect(page.getByText('Reconstructing geometry from the image')).toBeVisible()
+  await page.getByRole('button', { name: /Cancel generation/ }).click()
+  await expect(page.getByText('Generation cancelled. Your source image is ready when you are.')).toBeVisible()
+
+  // Verify cancelled job appears in Local library with Retry source, then retry and complete
+  await page.evaluate(() => { (window as any).__sculptWinTest.holdFirstJob = false })
+  await page.getByRole('button', { name: /Local library/ }).click()
+  await expect(page.getByText('cancelled · balanced')).toBeVisible()
+  await page.getByRole('button', { name: 'Retry source win-study.png', exact: true }).click()
+  await page.getByRole('button', { name: 'Generate 3D', exact: true }).click()
+  await expect(page.locator('.viewport-title-tag')).toHaveText('RECONSTRUCTED')
+  await expect(page.locator('.asset-metadata')).toContainText('CUDA GPU')
+
+  // Reload and reopen saved asset from Local library, then export GLB and STL
+  await page.reload()
+  await page.getByRole('button', { name: /Local library/ }).click()
+  await page.getByRole('button', { name: 'Open win-study.png', exact: true }).click()
+  await expect(page.locator('.viewport-title-tag')).toHaveText('RECONSTRUCTED')
+
+  await page.getByRole('button', { name: 'Export', exact: true }).last().click()
+  await page.getByRole('button', { name: 'Export GLB', exact: true }).click()
+  await expect(page.getByText('GLB exported · C:\\Users\\Test\\Exports\\win-study.glb')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Export', exact: true }).last().click()
+  await page.getByRole('button', { name: 'STL Geometry for printing' }).click()
+  await page.getByLabel('Object height (mm)').fill('100')
+  await page.getByRole('button', { name: 'Export STL', exact: true }).click()
+  await expect(page.getByText('STL exported · C:\\Users\\Test\\Exports\\win-study.stl')).toBeVisible()
+})

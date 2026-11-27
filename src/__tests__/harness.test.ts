@@ -617,4 +617,32 @@ describe('compatibility and recommendation state machine contract', () => {
     expect(triposr?.resourcePreflight.storageFreeGb).toBe(40)
     expect(triposr?.resourcePreflight.ramAvailableGb).toBe(10.5)
   })
+
+  it('dispatches cancel_generation immediately even before the first native progress event arrives', async () => {
+    vi.mocked(isTauri).mockReturnValue(true)
+    const unlisten = vi.fn()
+    const controller = new AbortController()
+    let rejectNative!: (reason: unknown) => void
+    vi.mocked(listen).mockResolvedValueOnce(unlisten)
+    vi.mocked(invoke).mockImplementation((command) => {
+      if (command === 'generate_asset') {
+        return new Promise((_resolve, reject) => {
+          rejectNative = reject
+        })
+      }
+      return Promise.resolve(undefined)
+    })
+
+    const progress = vi.fn()
+    const running = generate({ ...request, engineId: 'triposr', sourceId: 'src-1', allowExperimental: true }, progress, controller.signal)
+    const rejected = expect(running).rejects.toMatchObject({ name: 'AbortError' })
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('generate_asset', expect.any(Object)))
+
+    controller.abort()
+    expect(invoke).toHaveBeenCalledWith('cancel_generation', { jobId: expect.any(String) })
+    rejectNative('Generation cancelled')
+    await rejected
+    expect(progress).not.toHaveBeenCalled()
+    expect(unlisten).toHaveBeenCalledOnce()
+  })
 })

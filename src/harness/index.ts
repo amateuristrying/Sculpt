@@ -246,17 +246,17 @@ export async function refine(parentAssetId: string, settings: RefinementSettings
 async function runNativeOperation<T>(command: string, args: Record<string, unknown>, onProgress: (value: GenerationProgress) => void, signal?: AbortSignal): Promise<T> {
   if (signal?.aborted) throw abortError()
   const jobId = crypto.randomUUID()
-  let hasStarted = false
   let cancelRequested = false
+  let cancelRetriedOnStart = false
   const cancel = () => {
     cancelRequested = true
-    if (hasStarted) void invoke('cancel_generation', { jobId }).catch(() => { /* command result still reports failure */ })
+    void invoke('cancel_generation', { jobId }).catch(() => { /* command result still reports failure */ })
   }
   // Listen before dispatch so the first native progress event cannot be missed.
   const unlisten = await listen<GenerationProgress>('sculpt://generation-progress', event => {
     if (event.payload.jobId !== jobId) return
-    hasStarted = true
-    if (cancelRequested) {
+    if (cancelRequested && !cancelRetriedOnStart) {
+      cancelRetriedOnStart = true
       void invoke('cancel_generation', { jobId }).catch(() => {})
     }
     onProgress(event.payload)
