@@ -167,12 +167,18 @@ pub struct HardwareProfile {
     pub chip: String,
     pub gpu: String,
     pub memory_gb: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_memory_gb: Option<f64>,
     pub unified_memory: bool,
     pub is_apple_silicon: bool,
     pub compute_backends: Vec<String>,
     pub detection_source: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub storage_gb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_storage_gb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_cores: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub npu: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -190,11 +196,14 @@ impl Default for HardwareProfile {
             chip: "Unknown processor".into(),
             gpu: "GPU not detected".into(),
             memory_gb: 0.0,
+            available_memory_gb: None,
             unified_memory: false,
             is_apple_silicon: false,
             compute_backends: vec!["CPU".into()],
             detection_source: "native".into(),
             storage_gb: None,
+            free_storage_gb: None,
+            cpu_cores: None,
             npu: None,
             gpu_adapters: Vec::new(),
             backend_probes: Vec::new(),
@@ -214,7 +223,7 @@ pub(crate) fn command_output(program: &str, args: &[&str]) -> Option<String> {
 
 pub fn detect() -> HardwareProfile {
     static PROFILE: OnceLock<HardwareProfile> = OnceLock::new();
-    PROFILE
+    let mut profile = PROFILE
         .get_or_init(|| {
             if cfg!(target_os = "macos") {
                 macos::detect()
@@ -227,21 +236,29 @@ pub fn detect() -> HardwareProfile {
                     os: std::env::consts::OS.into(),
                     os_version: "Unknown".into(),
                     architecture: std::env::consts::ARCH.into(),
-                    chip: "Unknown processor".into(),
-                    gpu: "GPU not detected".into(),
-                    memory_gb: 0.0,
-                    unified_memory: false,
-                    is_apple_silicon: false,
-                    compute_backends: vec!["CPU".into()],
-                    detection_source: "native".into(),
-                    storage_gb: None,
-                    npu: None,
-                    gpu_adapters: Vec::new(),
-                    backend_probes: Vec::new(),
+                    ..Default::default()
                 }
             }
         })
-        .clone()
+        .clone();
+    if cfg!(target_os = "windows") {
+        let (avail_mem, free_disk) = windows::live_headroom();
+        if avail_mem.is_some() {
+            profile.available_memory_gb = avail_mem;
+        }
+        if free_disk.is_some() {
+            profile.free_storage_gb = free_disk;
+        }
+    } else if cfg!(target_os = "linux") {
+        let (avail_mem, free_disk) = linux::live_headroom();
+        if avail_mem.is_some() {
+            profile.available_memory_gb = avail_mem;
+        }
+        if free_disk.is_some() {
+            profile.free_storage_gb = free_disk;
+        }
+    }
+    profile
 }
 
 #[cfg(test)]
@@ -428,6 +445,8 @@ MemAvailable:   28901234 kB"#
                     .into(),
             ),
             storage_total_bytes: None,
+            storage_free_bytes: None,
+            cpu_cores: None,
             architecture: Some("x86_64".into()),
             gpu_name: Some("NVIDIA GeForce RTX 4090".into()),
             has_nvidia: true,
@@ -672,5 +691,33 @@ MemAvailable:   28901234 kB"#
             .find(|p| p.backend == "Vulkan")
             .unwrap();
         assert_eq!(vk_missing_loader.status, BackendProbeStatus::RuntimeMissing);
+    }
+
+    #[test]
+    fn headroom_probes_populate_available_ram_free_storage_and_cpu_cores() {
+        let win = profile_from_windows_probes(&WindowsProbes {
+            os_name: Some("Windows 11 Pro".into()),
+            architecture: Some("AMD64".into()),
+            cpu_name: Some("AMD Ryzen 9".into()),
+            logical_cores: Some(16),
+            total_ram_bytes: Some(32 * 1024 * 1024 * 1024),
+            available_ram_bytes: Some(18 * 1024 * 1024 * 1024),
+            storage_total_bytes: Some(500_000_000_000),
+            storage_free_bytes: Some(85_500_000_000),
+            ..Default::default()
+        });
+        assert_eq!(win.available_memory_gb, Some(18.0));
+        assert_eq!(win.free_storage_gb, Some(85.5));
+        assert_eq!(win.cpu_cores, Some(16));
+
+        let linux = profile_from_linux_probes(&LinuxProbes {
+            meminfo: Some("MemTotal:       32645120 kB\nMemAvailable:   20971520 kB\n".into()),
+            df_output: Some("Filesystem 1K-blocks Used Available Use% Mounted on\n/dev/nvme0n1p2 983040000 123456780 100000000 13% /\n".into()),
+            cpu_cores: Some(8),
+            ..Default::default()
+        });
+        assert_eq!(linux.available_memory_gb, Some(20.0));
+        assert_eq!(linux.free_storage_gb, Some(102.4));
+        assert_eq!(linux.cpu_cores, Some(8));
     }
 }

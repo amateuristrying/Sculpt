@@ -51,40 +51,51 @@ Resource preflight checks evaluate physical hardware constraints deterministical
 
 ```text
 Input: HardwareProfile, EngineManifest, Selected EngineTarget
-Output: ResourcePreflight { passed, ram_passed, storage_passed, details }
+Output: ResourcePreflight { passed, ram_passed, ram_headroom_passed, vram_passed, storage_passed, headroom_status, details }
 
-1. Check RAM Floor:
+1. Check RAM Floor & Live Headroom:
    ram_minimum = target.minimum_ram_gb ?? manifest.resource_thresholds.ram_min_gb
+   ram_working = target.estimated_working_ram_gb ?? manifest.resource_thresholds.working_ram_gb
+   ram_min_avail = target.minimum_available_ram_gb ?? manifest.resource_thresholds.minimum_available_ram_gb
    if ram_minimum exists:
      if detected_ram is not finite or detected_ram < ram_minimum:
        ram_passed = false
        add detail: "Detected RAM (<detected> GB) is below required minimum (<min> GB)."
      else:
        ram_passed = true
-       if detected_ram < ram_recommended:
-         add detail: "Detected RAM meets minimum (<min> GB) but is below recommended (<rec> GB)."
-       else:
-         add detail: "Detected RAM meets recommended specification (<rec> GB)."
-   else:
-     ram_passed = true
+       ...
+   if available_memory_gb is known and ram_min_avail exists:
+     if available_memory_gb < ram_min_avail:
+       ram_headroom_passed = false
+       add detail: "Available RAM (<avail> GB) is below minimum runtime headroom (<min_avail> GB)."
+   ram_headroom_gb = available_memory_gb - (ram_working ?? ram_min_avail ?? 0)
 
-2. Check Storage Footprint:
+2. Check Discrete VRAM Floor (non-CPU targets on non-unified systems):
+   vram_minimum = target.minimum_vram_gb ?? manifest.resource_thresholds.vram_min_gb
+   if vram_minimum exists and vram_detected_gb exists and target.device != Cpu:
+     if vram_detected_gb < vram_minimum:
+       vram_passed = false
+     vram_headroom_gb = vram_detected_gb - vram_minimum
+
+3. Check Free Storage vs Installed Footprint:
    required_storage = manifest.resource_thresholds.installed_footprint_bytes ?? disk_download_bytes
-   if required_storage exists and detected_storage exists:
-     if detected_storage < required_storage:
+   effective_storage = free_storage_gb ?? storage_gb
+   if required_storage exists and effective_storage exists:
+     if effective_storage < required_storage:
        storage_passed = false
-       add detail: "Detected storage (<detected> GB) is below estimated footprint (<req> GB)."
-     else:
-       storage_passed = true
-       add detail: "Detected storage is sufficient for estimated footprint."
-   else:
-     storage_passed = true
+       add detail: "Free disk space (<avail> GB) is below estimated footprint (<req> GB)."
+     storage_headroom_gb = effective_storage - required_storage
 
-3. Overall Result:
-   passed = ram_passed && storage_passed
-   if !ram_passed or !storage_passed:
+4. Overall Result:
+   passed = ram_passed && ram_headroom_passed && vram_passed && storage_passed
+   if !passed:
      compatibility_status = InsufficientResources
      compatibility = unsupported
+     headroom_status = "insufficient"
+   else if below recommended RAM/VRAM or tight margins (< 1.5 GB RAM or < 2.0 GB disk headroom):
+     headroom_status = "tight"
+   else:
+     headroom_status = "sufficient"
 ```
 
 ### 3.2 Key Resource Boundaries
@@ -107,13 +118,14 @@ Sculpt enforces three absolute rules regarding CPU inference:
 
 ### 4.2 Explicit Confirmation Requirement
 
-When an AI reconstruction engine supports CPU execution and CPU is selected:
+When an AI reconstruction engine explicitly declares a supported/experimental CPU target and CPU is selected:
 
 - `requires_confirmation`: set to `true`.
 - `requires_cpu_confirmation`: set to `true`.
 - `confirmation_reason`: set to an explicit warning:
   > *"CPU execution is significantly slower than GPU acceleration and may cause high CPU and thermal load. Explicit confirmation is required to run on CPU."*
-- **Resource Gating:** CPU execution is subject to the same minimum RAM preflight checks. If physical RAM is insufficient, CPU execution is rejected with `insufficient_resources`.
+- **Rust & Python Enforcement:** `plan_engine` / `resolve` always reject non-demo CPU execution; `resolve_with_options` and `GenerationRequest` require `allowCpuFallback: true` (resetting confirmation whenever switching engines in Setup or Workspace), and `triposr.py` rejects `device="auto"` when no GPU accelerator exists rather than falling back to CPU.
+- **Resource & Core Gating:** CPU execution is subject to minimum RAM, live available RAM headroom, free storage, and optional `minimumCpuCores` impracticality checks. If any threshold fails, CPU execution is rejected with `insufficient_resources`.
 
 ### 4.3 Procedural Samples Exception
 
@@ -142,15 +154,26 @@ pub enum CompatibilityStatus {
 pub struct ResourcePreflight {
     pub passed: bool,
     pub ram_passed: bool,
+    pub ram_headroom_passed: bool,
     pub vram_passed: bool,
     pub storage_passed: bool,
     pub ram_detected_gb: f64,
+    pub ram_available_gb: Option<f64>,
     pub ram_minimum_gb: Option<f64>,
     pub ram_recommended_gb: Option<f64>,
+    pub ram_working_gb: Option<f64>,
+    pub ram_minimum_available_gb: Option<f64>,
+    pub ram_headroom_gb: Option<f64>,
     pub vram_detected_gb: Option<f64>,
     pub vram_minimum_gb: Option<f64>,
+    pub vram_recommended_gb: Option<f64>,
+    pub vram_headroom_gb: Option<f64>,
     pub storage_detected_gb: Option<f64>,
+    pub storage_free_gb: Option<f64>,
+    pub disk_download_gb: Option<f64>,
     pub storage_required_gb: Option<f64>,
+    pub storage_headroom_gb: Option<f64>,
+    pub headroom_status: String,
     pub details: Vec<String>,
 }
 
@@ -194,12 +217,26 @@ export type CompatibilityStatus =
 export interface ResourcePreflight {
   passed: boolean
   ramPassed: boolean
+  ramHeadroomPassed?: boolean
+  vramPassed?: boolean
   storagePassed: boolean
   ramDetectedGb: number
+  ramAvailableGb?: number | null
   ramMinimumGb?: number | null
   ramRecommendedGb?: number | null
+  ramWorkingGb?: number | null
+  ramMinimumAvailableGb?: number | null
+  ramHeadroomGb?: number | null
+  vramDetectedGb?: number | null
+  vramMinimumGb?: number | null
+  vramRecommendedGb?: number | null
+  vramHeadroomGb?: number | null
   storageDetectedGb?: number | null
+  storageFreeGb?: number | null
+  diskDownloadGb?: number | null
   storageRequiredGb?: number | null
+  storageHeadroomGb?: number | null
+  headroomStatus?: 'sufficient' | 'tight' | 'insufficient' | 'unknown'
   details: string[]
 }
 

@@ -47,11 +47,14 @@ export interface HardwareProfile {
   chip: string
   gpu: string
   memoryGb: number
+  availableMemoryGb?: number
   unifiedMemory: boolean
   isAppleSilicon: boolean
   computeBackends: string[]
   detectionSource: 'native' | 'preview'
   storageGb?: number
+  freeStorageGb?: number
+  cpuCores?: number
   npu?: string
   gpuAdapters?: GpuAdapterInfo[]
   backendProbes?: BackendProbe[]
@@ -66,11 +69,14 @@ export interface HardwareProfile {
 - **`chip`**: Full CPU or SoC model name (e.g., `"Apple M4"`, `"Snapdragon(R) X Elite - X1E80100 - Qualcomm(R) Oryon(TM) CPU"`, `"AMD Ryzen 9 9950X 16-Core Processor"`).
 - **`gpu`**: Composed display adapter name(s), joined by `" + "` for multi-adapter systems. Software-only fallback adapters are excluded when physical hardware is present.
 - **`memoryGb`**: Total physical RAM in gigabytes, rounded to one decimal place.
+- **`availableMemoryGb`**: Live available physical RAM in gigabytes (`GlobalMemoryStatusEx.ullAvailPhys` on Windows, `MemAvailable` on Linux), refreshed on hardware detection when supported.
 - **`unifiedMemory`**: Boolean indicating whether system RAM is unified across CPU, GPU, and NPU (true for Apple Silicon and ARM64 SoCs such as Qualcomm Snapdragon X; false for systems with discrete GPU VRAM).
 - **`isAppleSilicon`**: Boolean indicating Apple M-series hardware.
 - **`computeBackends`**: Discovered compute API candidates (`"Metal"`, `"CUDA"`, `"DirectML"`, `"WinML"`, `"Vulkan"`, `"CPU"`). Ordered by preference; `"CPU"` is always present.
 - **`detectionSource`**: `"native"` when probed on physical hardware, or `"preview"` for design mock fixtures.
 - **`storageGb`**: Total capacity of the root/application drive in gigabytes.
+- **`freeStorageGb`**: Live free disk space on the root/application drive in gigabytes (`GetDiskFreeSpaceExW` on Windows, `df -k /` on Linux), used for installation and workspace preflight checks.
+- **`cpuCores`**: Detected logical CPU core count when available.
 - **`npu`**: Name of detected Neural Processing Unit (e.g., `"Apple Neural Engine"`, `"Snapdragon(R) X Plus - X1P42100 - Qualcomm(R) Hexagon(TM) NPU"`, `"Intel(R) AI Boost"`), or `None` if absent or not detectable.
 - **`gpuAdapters`**: Structured list of enumerated display adapters (`name`, normalized vendor `nvidia`/`amd`/`intel`/`qualcomm`/`microsoft`/`apple`/`unknown`, driver version, dedicated VRAM in GB when non-zero, Vulkan ICD path, and `isSoftware` flag).
 - **`backendProbes`**: Per-backend probe records separating `driverAvailable` from `runtimeAvailable` and status (`available`, `driver_missing`, `runtime_missing`, `unavailable`) with human-readable details.

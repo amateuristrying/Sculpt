@@ -252,6 +252,7 @@ fn windows_shell_import_demo_library_and_logging_smoke() {
         parent_asset_id: None,
         refinement: None,
         allow_experimental: false,
+        allow_cpu_fallback: false,
     };
     library.begin_job(&job_id, request.clone()).unwrap();
     let context = JobContext {

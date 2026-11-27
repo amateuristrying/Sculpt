@@ -31,12 +31,19 @@ function previewEngines(profile: HardwareProfile): EngineProfile[] {
       resourcePreflight: {
         passed: profile.memoryGb >= 16,
         ramPassed: profile.memoryGb >= 16,
-        storagePassed: true,
+        ramHeadroomPassed: true,
+        storagePassed: (profile.freeStorageGb ?? profile.storageGb ?? 10) >= 5,
         ramDetectedGb: profile.memoryGb,
+        ramAvailableGb: profile.availableMemoryGb ?? null,
         ramMinimumGb: 16,
         ramRecommendedGb: 16,
+        ramWorkingGb: 4.5,
+        ramMinimumAvailableGb: 3,
+        diskDownloadGb: 1.8,
         storageDetectedGb: profile.storageGb ?? null,
+        storageFreeGb: profile.freeStorageGb ?? null,
         storageRequiredGb: 5,
+        headroomStatus: profile.memoryGb >= 16 ? 'sufficient' : 'insufficient',
         details: [
           profile.memoryGb >= 16
             ? 'Detected RAM satisfies minimum requirements.'

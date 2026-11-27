@@ -349,7 +349,7 @@ pub fn validate_setup_hardware(hardware: &super::hardware::HardwareProfile) -> R
             hardware.memory_gb
         ));
     }
-    if let Some(storage) = hardware.storage_gb {
+    if let Some(storage) = hardware.free_storage_gb.or(hardware.storage_gb) {
         if storage < 5.0 {
             return Err(format!(
                 "At least 5 GB of free disk space is required for runtime setup (detected {:.1} GB free).",
@@ -368,6 +368,11 @@ pub fn validate_setup_target(hardware: &super::hardware::HardwareProfile) -> Res
         .find(|m| m.id == "triposr")
         .ok_or("TripoSR engine descriptor is missing.")?;
     let eval = super::engines::evaluate_manifest(hardware, triposr);
+    if eval.requires_cpu_confirmation {
+        return Err(eval.confirmation_reason.unwrap_or_else(|| {
+            "CPU fallback requires explicit user confirmation before runtime setup.".into()
+        }));
+    }
     match eval.compatibility_status {
         super::engines::CompatibilityStatus::Supported
         | super::engines::CompatibilityStatus::Experimental
@@ -734,6 +739,13 @@ mod tests {
         profile.storage_gb = Some(2.0);
         let err = validate_setup_hardware(&profile).unwrap_err();
         assert!(err.contains("At least 5 GB of free disk space"));
+
+        // Large total disk with low free_storage_gb (< 5GB) fails
+        profile.storage_gb = Some(1000.0);
+        profile.free_storage_gb = Some(2.5);
+        let err = validate_setup_hardware(&profile).unwrap_err();
+        assert!(err.contains("2.5 GB free"));
+        profile.free_storage_gb = Some(50.0);
 
         // macOS non-Apple Silicon fails
         profile.storage_gb = Some(50.0);

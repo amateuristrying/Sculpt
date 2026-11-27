@@ -139,11 +139,14 @@ pub fn profile_from_macos_report(report: &Value, probes: MacProbes) -> HardwareP
         chip,
         gpu,
         memory_gb: (memory_gb * 10.0).round() / 10.0,
+        available_memory_gb: None,
         unified_memory: is_apple_silicon,
         is_apple_silicon,
         compute_backends,
         detection_source: "native".into(),
         storage_gb: None,
+        free_storage_gb: None,
+        cpu_cores: None,
         npu: if is_apple_silicon {
             Some("Apple Neural Engine".into())
         } else {

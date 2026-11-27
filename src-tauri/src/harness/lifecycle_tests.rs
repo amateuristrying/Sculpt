@@ -57,6 +57,7 @@ impl Fixture {
                 parent_asset_id: None,
                 refinement: None,
                 allow_experimental: false,
+                allow_cpu_fallback: false,
             },
         }
     }

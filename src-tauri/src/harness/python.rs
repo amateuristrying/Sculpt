@@ -259,9 +259,21 @@ fn run_worker(
             "The local runtime is missing or needs repair. Open runtime setup in Sculpt.".into(),
         );
     }
+    if device == "mps" && !status.mps_available {
+        return Err(
+            "The local runtime does not have PyTorch Metal (MPS) support enabled. Repair runtime setup."
+                .into(),
+        );
+    }
     if device == "cuda" && !status.cuda_available {
         return Err(
             "The local runtime does not have PyTorch CUDA support enabled. Repair runtime setup with an NVIDIA GPU driver."
+                .into(),
+        );
+    }
+    if device == "cpu" {
+        return Err(
+            "TripoSR CPU execution is unsupported in this runtime build; a validated GPU accelerator is required."
                 .into(),
         );
     }
@@ -280,6 +292,8 @@ fn run_worker(
         "quality": request.geometry,
         "background": request.background,
         "device": device,
+        "allowCpuFallback": request.allow_cpu_fallback,
+        "requireExplicitCpuConfirmation": true,
         "operation": if request.refinement.is_some() { "refine" } else { "generate" },
         "sourceSha256": source_sha256,
         "sceneCachePath": scene_cache,
@@ -549,6 +563,7 @@ print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': req['jobId'], 'art
             parent_asset_id: None,
             refinement: None,
             allow_experimental: true,
+            allow_cpu_fallback: false,
         };
 
         let asset = run_worker(
@@ -574,6 +589,107 @@ print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': req['jobId'], 'art
         assert!(job_dir.join("metrics.json").is_file());
         assert!(events.lock().unwrap().iter().any(|e| e.stage == "complete"));
 
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn worker_rejects_unsupported_cpu_device_without_launching() {
+        use sha2::{Digest, Sha256};
+        use std::sync::{atomic::AtomicBool, Arc, Mutex};
+
+        let root = std::env::temp_dir().join(format!("sculpt-py-nocpu-{}", uuid::Uuid::new_v4()));
+        let py_key = if cfg!(target_os = "windows") {
+            "venv/Scripts/python.exe"
+        } else {
+            "venv/bin/python"
+        };
+        let spec: serde_json::Value =
+            serde_json::from_str(include_str!("../../../backend/runtime-spec.json")).unwrap();
+        let lock_sha = format!(
+            "{:x}",
+            Sha256::digest(include_bytes!("../../../backend/requirements.lock"))
+        );
+
+        let mut files = serde_json::Map::new();
+        let mut keys: Vec<String> = spec["artifacts"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        keys.push("TripoSR/tsr/system.py".into());
+        keys.push(py_key.into());
+        for rel in keys {
+            let path = root.join(&rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"fixture").unwrap();
+            let meta = std::fs::metadata(&path).unwrap();
+            let modified = meta
+                .modified()
+                .unwrap()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos() as u64;
+            files.insert(
+                rel,
+                serde_json::json!({ "size": meta.len(), "modifiedNs": modified }),
+            );
+        }
+        let manifest = serde_json::json!({
+            "version": spec["version"],
+            "engine": "triposr",
+            "dependencyLockFile": "requirements.lock",
+            "dependencyLockSha256": lock_sha,
+            "modelRevision": spec["modelRevision"],
+            "sourceRevision": spec["sourceRevision"],
+            "mpsAvailable": false,
+            "cudaAvailable": false,
+            "files": files
+        });
+        std::fs::write(
+            root.join("ready.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let job_dir = root.join("job");
+        let source_path = root.join("source.png");
+        let worker_script = root.join("worker.py");
+        std::fs::write(&source_path, b"img").unwrap();
+        std::fs::write(&worker_script, b"# unused").unwrap();
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let context = JobContext {
+            id: uuid::Uuid::new_v4().to_string(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new(move |e| events.lock().unwrap().push(e)),
+        };
+        let request = GenerationRequest {
+            engine_id: "triposr".into(),
+            image_name: "source.png".into(),
+            source_id: Some("src-1".into()),
+            mask_sha256: None,
+            geometry: GeometryQuality::Draft,
+            background: BackgroundMode::Keep,
+            parent_asset_id: None,
+            refinement: None,
+            allow_experimental: true,
+            allow_cpu_fallback: true,
+        };
+        let err = run_worker(
+            &root,
+            &worker_script,
+            &source_path,
+            "abc",
+            &job_dir,
+            request,
+            context,
+            None,
+            "cpu",
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("TripoSR CPU execution is unsupported"));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -625,6 +741,7 @@ print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': req['jobId'], 'art
             parent_asset_id: None,
             refinement: None,
             allow_experimental: false,
+            allow_cpu_fallback: false,
         };
         library.begin_job(&id, request.clone()).unwrap();
         let asset = run_worker(

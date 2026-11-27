@@ -219,8 +219,12 @@ async fn run_asset(
     let profile = tauri::async_runtime::spawn_blocking(hardware::detect)
         .await
         .map_err(|error| error.to_string())?;
-    let selection =
-        engines::resolve_for_request(&request.engine_id, &profile, request.allow_experimental)?;
+    let selection = engines::resolve_with_options(
+        &request.engine_id,
+        &profile,
+        request.allow_experimental,
+        request.allow_cpu_fallback,
+    )?;
     let output_id = job_id.clone();
     let output_dir = harness
         .library_work(move |library| library.job_directory(&output_id))

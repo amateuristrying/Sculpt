@@ -35,6 +35,8 @@ pub struct WindowsProbes {
     #[serde(default)]
     pub logical_cores: Option<u32>,
     pub total_ram_bytes: Option<u64>,
+    #[serde(default)]
+    pub available_ram_bytes: Option<u64>,
     pub storage_total_bytes: Option<u64>,
     pub storage_free_bytes: Option<u64>,
     pub gpus: Vec<WindowsGpuAdapter>,
@@ -192,6 +194,7 @@ pub fn profile_from_windows_probes(probes: &WindowsProbes) -> HardwareProfile {
         .total_ram_bytes
         .map(bytes_to_gb_tenths)
         .unwrap_or(0.0);
+    let available_memory_gb = probes.available_ram_bytes.map(bytes_to_gb_tenths);
 
     // 6. Separate Backend Probes: CUDA, DirectML, WinML, Vulkan, CPU
     let nvidia_adapter = non_software_adapters
@@ -424,6 +427,9 @@ pub fn profile_from_windows_probes(probes: &WindowsProbes) -> HardwareProfile {
     let storage_gb = probes
         .storage_total_bytes
         .map(|bytes| (bytes as f64 / 1_000_000_000.0).round());
+    let free_storage_gb = probes
+        .storage_free_bytes
+        .map(|bytes| ((bytes as f64 / 1_000_000_000.0) * 10.0).round() / 10.0);
 
     HardwareProfile {
         os: "Windows".into(),
@@ -432,11 +438,14 @@ pub fn profile_from_windows_probes(probes: &WindowsProbes) -> HardwareProfile {
         chip,
         gpu,
         memory_gb,
+        available_memory_gb,
         unified_memory,
         is_apple_silicon: false,
         compute_backends,
         detection_source: "native".into(),
         storage_gb,
+        free_storage_gb,
+        cpu_cores: probes.logical_cores,
         npu: probes.npu_name.clone(),
         gpu_adapters,
         backend_probes,
@@ -802,6 +811,7 @@ pub fn native_windows_probes() -> WindowsProbes {
         };
         if win32::GlobalMemoryStatusEx(&mut mem) != 0 {
             probes.total_ram_bytes = Some(mem.ull_total_phys);
+            probes.available_ram_bytes = Some(mem.ull_avail_phys);
         }
     }
 
@@ -951,6 +961,52 @@ pub fn native_windows_probes() -> WindowsProbes {
 #[cfg(not(target_os = "windows"))]
 pub fn native_windows_probes() -> WindowsProbes {
     WindowsProbes::default()
+}
+
+#[cfg(target_os = "windows")]
+pub fn live_headroom() -> (Option<f64>, Option<f64>) {
+    let mut available_memory_gb = None;
+    let mut free_storage_gb = None;
+    unsafe {
+        let mut mem = win32::MemoryStatusEx {
+            dw_length: std::mem::size_of::<win32::MemoryStatusEx>() as u32,
+            dw_memory_load: 0,
+            ull_total_phys: 0,
+            ull_avail_phys: 0,
+            ull_total_page_file: 0,
+            ull_avail_page_file: 0,
+            ull_total_virtual: 0,
+            ull_avail_virtual: 0,
+            ull_avail_extended_virtual: 0,
+        };
+        if win32::GlobalMemoryStatusEx(&mut mem) != 0 {
+            available_memory_gb = Some(bytes_to_gb_tenths(mem.ull_avail_phys));
+        }
+        let system_drive = std::env::var("SystemDrive")
+            .ok()
+            .map(|d| format!("{}\\", d.trim_end_matches('\\')))
+            .unwrap_or_else(|| "C:\\".to_string());
+        let root_wide = win32::to_wide(&system_drive);
+        let mut free_bytes_caller = 0u64;
+        let mut total_bytes = 0u64;
+        let mut total_free = 0u64;
+        if win32::GetDiskFreeSpaceExW(
+            root_wide.as_ptr(),
+            &mut free_bytes_caller,
+            &mut total_bytes,
+            &mut total_free,
+        ) != 0
+        {
+            free_storage_gb =
+                Some(((free_bytes_caller as f64 / 1_000_000_000.0) * 10.0).round() / 10.0);
+        }
+    }
+    (available_memory_gb, free_storage_gb)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn live_headroom() -> (Option<f64>, Option<f64>) {
+    (None, None)
 }
 
 pub fn detect() -> HardwareProfile {

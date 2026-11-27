@@ -756,3 +756,164 @@ test('windows adapter and backend probes distinguish detection from engine compa
   await expect(page.locator('.hardware-modal-details')).toContainText('CUDA: unavailable')
   await expect(page.locator('.hardware-modal-details')).toContainText('WinML: ok')
 })
+
+test('cpu fallback requires explicit user confirmation and never runs silently', async ({ page }) => {
+  await page.addInitScript(() => {
+    const host = window as any
+    host.isTauri = true
+    const callbacks = new Map<number, (event: any) => void>(), events = new Map<string, number>()
+    let next = 1
+    const saved = { jobs: [] as any[], sources: {} as Record<string, any> }
+    host.__sculptTest = { calls: [] as any[] }
+    host.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_: string, id: number) => callbacks.delete(id) }
+    host.__TAURI_INTERNALS__ = {
+      transformCallback(callback: any) { const id = next++; callbacks.set(id, callback); return id },
+      async invoke(command: string, args: any) {
+        host.__sculptTest.calls.push({ command, args })
+        switch (command) {
+          case 'plugin:event|listen': events.set(args.event, args.handler); return args.handler
+          case 'plugin:event|unlisten': return
+          case 'detect_hardware':
+            return {
+              os: 'Windows', osVersion: '11 24H2', chip: 'AMD Ryzen 9 7950X', gpu: 'Basic Display Adapter',
+              memoryGb: 32, availableMemoryGb: 22.5, architecture: 'x86_64', isAppleSilicon: false,
+              unifiedMemory: false, detectionSource: 'native', storageGb: 500, freeStorageGb: 180,
+              cpuCores: 16, computeBackends: ['CPU'],
+            }
+          case 'get_engines':
+            return [
+              {
+                id: 'cpu-reconstruction', name: 'CPU Reconstruction', subtitle: 'Local reconstruction · CPU fallback',
+                description: 'Declared CPU engine build.', modelSizeGb: 1.8, runtime: 'PyTorch / CPU',
+                compatibility: 'available', compatibilityStatus: 'supported',
+                reason: 'Runs on host CPU when no GPU is present.', implemented: true,
+                requiresConfirmation: true, requiresCpuConfirmation: true,
+                confirmationReason: 'CPU execution is significantly slower than GPU acceleration and may cause high CPU and thermal load.',
+                matchedBackend: 'CPU', matchedAdapter: 'AMD Ryzen 9 7950X',
+                resourcePreflight: {
+                  passed: true, ramPassed: true, ramHeadroomPassed: true, vramPassed: true, storagePassed: true,
+                  ramDetectedGb: 32, ramAvailableGb: 22.5, ramMinimumGb: 16, ramWorkingGb: 8, ramHeadroomGb: 14.5,
+                  storageDetectedGb: 500, storageFreeGb: 180, storageRequiredGb: 5, headroomStatus: 'sufficient', details: [],
+                },
+              },
+              {
+                id: 'demo', name: 'Workspace Demo', subtitle: 'Procedural sample · No AI',
+                description: 'Explore the viewport', modelSizeGb: null, runtime: 'Local simulator',
+                compatibility: 'recommended', compatibilityStatus: 'supported',
+                reason: 'Recommended zero-dependency fallback workspace demo.', implemented: true,
+                requiresConfirmation: false, requiresCpuConfirmation: false,
+                resourcePreflight: { passed: true, ramPassed: true, storagePassed: true, ramDetectedGb: 32, details: [] },
+              },
+            ]
+          case 'backend_status':
+            return {
+              installed: true, state: 'ready', engine: 'CPU Reconstruction', runtimePath: 'C:\\runtime',
+              message: 'Verified local model files are ready.', mpsAvailable: false, cudaAvailable: false,
+              downloadCacheBytes: 0, recommendedQuality: 'balanced', qualities: [],
+            }
+          case 'list_generation_jobs': return [...saved.jobs]
+          case 'import_source': {
+            const asset = { id: 'cpu-src-1', name: args.name, sha256: 'abc', mimeType: 'image/png', width: 64, height: 64 }
+            saved.sources[asset.id] = { asset, dataUrl: args.dataUrl, size: 1024 }
+            return asset
+          }
+          case 'generate_asset': {
+            const asset = { id: args.jobId, seed: 3, simulated: true, generatedAt: String(Date.now()) }
+            saved.jobs.unshift({ id: args.jobId, request: args.request, state: 'succeeded', createdAt: asset.generatedAt, updatedAt: asset.generatedAt, error: null, asset })
+            return asset
+          }
+          default: throw new Error(`Unexpected IPC command: ${command}`)
+        }
+      },
+    }
+  })
+
+  await page.goto('/')
+  await expect(page.getByText('32 GB RAM (22.5 GB available)')).toBeVisible()
+  await expect(page.getByText('180 GB free / 500 GB')).toBeVisible()
+  await page.getByRole('button', { name: /CPU Reconstruction/ }).click()
+  await expect(page.getByRole('region', { name: 'CPU fallback confirmation' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Open Sculpt', exact: true })).toBeDisabled()
+  await page.getByLabel('I understand CPU execution is slower and want to allow CPU fallback').check()
+  await expect(page.getByRole('button', { name: 'Open Sculpt', exact: true })).toBeEnabled()
+  await page.getByRole('button', { name: 'Open Sculpt', exact: true }).click()
+
+  await page.locator('input[type=file]').setInputFiles(await imageFixture(page, 'cpu-test.png'))
+  await expect(page.locator('.generate-button')).toBeDisabled()
+  await expect(page.getByRole('region', { name: 'CPU fallback confirmation' })).toBeVisible()
+  await page.getByLabel('Allow CPU fallback for this generation').check()
+  await expect(page.locator('.generate-button')).toBeEnabled()
+  await page.getByRole('button', { name: 'Keep', exact: true }).click()
+  await page.getByRole('button', { name: 'Generate 3D', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => (window as any).__sculptTest.calls.some((c: any) => c.command === 'generate_asset'))).toBe(true)
+
+  const calls = await page.evaluate(() => (window as any).__sculptTest.calls)
+  const genCall = calls.findLast((c: any) => c.command === 'generate_asset')
+  expect(genCall.args.request).toMatchObject({ engineId: 'cpu-reconstruction', allowCpuFallback: true })
+})
+
+test('insufficient resources state disables setup and generation with clear shortfall reason', async ({ page }) => {
+  await page.addInitScript(() => {
+    const host = window as any
+    host.isTauri = true
+    const callbacks = new Map<number, (event: any) => void>(), events = new Map<string, number>()
+    let next = 1
+    host.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_: string, id: number) => callbacks.delete(id) }
+    host.__TAURI_INTERNALS__ = {
+      transformCallback(callback: any) { const id = next++; callbacks.set(id, callback); return id },
+      async invoke(command: string, args: any) {
+        switch (command) {
+          case 'plugin:event|listen': events.set(args.event, args.handler); return args.handler
+          case 'plugin:event|unlisten': return
+          case 'detect_hardware':
+            return {
+              os: 'Windows', osVersion: '11 24H2', chip: 'Intel Core i5-12400', gpu: 'NVIDIA GeForce GTX 1650',
+              memoryGb: 16, availableMemoryGb: 1.8, architecture: 'x86_64', isAppleSilicon: false,
+              unifiedMemory: false, detectionSource: 'native', storageGb: 500, freeStorageGb: 3.1,
+              computeBackends: ['CUDA', 'CPU'],
+            }
+          case 'get_engines':
+            return [
+              {
+                id: 'triposr', name: 'TripoSR', subtitle: 'Local reconstruction · Unavailable',
+                description: 'Reconstruct a single object', modelSizeGb: 1.8, runtime: 'PyTorch / CUDA',
+                compatibility: 'unsupported', compatibilityStatus: 'insufficient_resources',
+                reason: 'Detected GPU VRAM (4.0 GB) is below required minimum (6.0 GB).', implemented: true,
+                requiresConfirmation: false, requiresCpuConfirmation: false,
+                matchedBackend: 'CUDA', matchedAdapter: 'NVIDIA GeForce GTX 1650',
+                resourcePreflight: {
+                  passed: false, ramPassed: true, ramHeadroomPassed: false, vramPassed: false, storagePassed: false,
+                  ramDetectedGb: 16, ramAvailableGb: 1.8, ramMinimumGb: 16, vramDetectedGb: 4, vramMinimumGb: 6,
+                  storageDetectedGb: 500, storageFreeGb: 3.1, storageRequiredGb: 5, headroomStatus: 'insufficient',
+                  details: ['Detected GPU VRAM (4.0 GB) is below required minimum (6.0 GB).'],
+                },
+              },
+              {
+                id: 'demo', name: 'Workspace Demo', subtitle: 'Procedural sample · No AI',
+                description: 'Explore the viewport', modelSizeGb: null, runtime: 'Local simulator',
+                compatibility: 'recommended', compatibilityStatus: 'supported',
+                reason: 'Recommended zero-dependency fallback workspace demo.', implemented: true,
+                requiresConfirmation: false, requiresCpuConfirmation: false,
+                resourcePreflight: { passed: true, ramPassed: true, storagePassed: true, ramDetectedGb: 16, details: [] },
+              },
+            ]
+          case 'backend_status':
+            return {
+              installed: false, state: 'missing', engine: 'TripoSR', runtimePath: 'C:\\runtime',
+              message: 'Set up your local engine once.', mpsAvailable: false, cudaAvailable: false,
+              downloadCacheBytes: 0, recommendedQuality: 'balanced', qualities: [],
+            }
+          case 'list_generation_jobs': return []
+          default: throw new Error(`Unexpected IPC command: ${command}`)
+        }
+      },
+    }
+  })
+
+  await page.goto('/')
+  await expect(page.locator('.engine-tag', { hasText: 'INSUFFICIENT RESOURCES' })).toBeVisible()
+  await expect(page.locator('.headroom-pill.insufficient')).toHaveText('Insufficient resources')
+  await expect(page.locator('.engine-reason')).toContainText('below required minimum (6.0 GB)')
+  await expect(page.getByRole('button', { name: /TripoSR/ })).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Install local engine' })).toHaveCount(0)
+})

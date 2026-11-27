@@ -993,6 +993,7 @@ mod tests {
             refinement: None,
             parent_asset_id: None,
             allow_experimental: false,
+            allow_cpu_fallback: false,
         }
     }
     fn asset(job: &str, simulated: bool) -> GeneratedAsset {

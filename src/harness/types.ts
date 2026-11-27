@@ -32,12 +32,15 @@ export interface HardwareProfile {
   chip: string
   gpu: string
   memoryGb: number
+  availableMemoryGb?: number
   unifiedMemory: boolean
   isAppleSilicon: boolean
   /** Hardware APIs detected; this does not imply an ML runtime is installed. */
   computeBackends: string[]
   detectionSource: 'native' | 'preview'
   storageGb?: number
+  freeStorageGb?: number
+  cpuCores?: number
   npu?: string
   gpuAdapters?: GpuAdapterInfo[]
   backendProbes?: BackendProbe[]
@@ -54,15 +57,26 @@ export type CompatibilityStatus =
 export interface ResourcePreflight {
   passed: boolean
   ramPassed: boolean
+  ramHeadroomPassed?: boolean
   vramPassed?: boolean
   storagePassed: boolean
   ramDetectedGb: number
+  ramAvailableGb?: number | null
   ramMinimumGb?: number | null
   ramRecommendedGb?: number | null
+  ramWorkingGb?: number | null
+  ramMinimumAvailableGb?: number | null
+  ramHeadroomGb?: number | null
   vramDetectedGb?: number | null
   vramMinimumGb?: number | null
+  vramRecommendedGb?: number | null
+  vramHeadroomGb?: number | null
   storageDetectedGb?: number | null
+  storageFreeGb?: number | null
+  diskDownloadGb?: number | null
   storageRequiredGb?: number | null
+  storageHeadroomGb?: number | null
+  headroomStatus?: 'sufficient' | 'tight' | 'insufficient' | 'unknown'
   details: string[]
 }
 
@@ -118,6 +132,8 @@ export interface ResourceThresholds {
   ramRecommendedGb?: number | null
   vramMinGb?: number | null
   vramRecommendedGb?: number | null
+  workingRamGb?: number | null
+  minimumAvailableRamGb?: number | null
   diskDownloadBytes?: number | null
   installedFootprintBytes?: number | null
 }
@@ -214,6 +230,7 @@ export interface GenerationRequest {
   parentAssetId?: string | null
   refinement?: RefinementSettings | null
   allowExperimental?: boolean
+  allowCpuFallback?: boolean
 }
 
 export interface RefinementSettings {

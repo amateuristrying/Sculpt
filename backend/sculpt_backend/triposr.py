@@ -61,9 +61,18 @@ def generate(request: dict, root: Path, emit) -> dict:
     mps_available = hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
     cuda_available = hasattr(torch, "cuda") and torch.cuda.is_available()
     if requested_device == "auto":
-        device = "mps" if mps_available else "cuda" if cuda_available else "cpu"
+        if mps_available:
+            device = "mps"
+        elif cuda_available:
+            device = "cuda"
+        else:
+            raise ValueError(
+                "No supported GPU accelerator (Metal MPS or CUDA) is available; refusing silent CPU fallback."
+            )
     else:
         device = requested_device
+    if device == "cpu" and request.get("requireExplicitCpuConfirmation") and not request.get("allowCpuFallback"):
+        raise ValueError("CPU execution requires explicit user confirmation; refusing silent CPU fallback.")
     if device == "mps" and not mps_available:
         raise ValueError("The PyTorch Metal backend is unavailable on this machine.")
     if device == "cuda" and not cuda_available:

@@ -24,6 +24,8 @@ fn ubuntu_2204_cuda_profile() -> hardware::HardwareProfile {
         meminfo: Some("MemTotal:       32645120 kB\n".into()),
         df_output: None,
         storage_total_bytes: Some(500 * 1024 * 1024 * 1024),
+        storage_free_bytes: None,
+        cpu_cores: Some(16),
         architecture: Some("x86_64".into()),
         gpu_name: Some("NVIDIA GeForce RTX 4080".into()),
         has_nvidia: true,
@@ -39,6 +41,8 @@ fn ubuntu_2204_cpu_profile() -> hardware::HardwareProfile {
         meminfo: Some("MemTotal:       16384000 kB\n".into()),
         df_output: None,
         storage_total_bytes: Some(128 * 1024 * 1024 * 1024),
+        storage_free_bytes: None,
+        cpu_cores: Some(16),
         architecture: Some("x86_64".into()),
         gpu_name: None,
         has_nvidia: false,
@@ -208,6 +212,7 @@ fn linux_shell_import_demo_library_and_logging_smoke() {
         parent_asset_id: None,
         refinement: None,
         allow_experimental: false,
+        allow_cpu_fallback: false,
     };
     library.begin_job(&job_id, request.clone()).unwrap();
     let context = JobContext {

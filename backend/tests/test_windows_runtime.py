@@ -250,3 +250,60 @@ def test_triposr_cuda_refuses_unavailable_cuda_without_cpu_fallback(tmp_path, mo
             tmp_path,
             lambda *_a: None,
         )
+
+
+def test_triposr_auto_never_falls_back_to_cpu_and_explicit_cpu_requires_confirmation(tmp_path, monkeypatch):
+    triposr = importlib.import_module("sculpt_backend.triposr")
+    source = tmp_path / "source.png"
+    source.write_bytes(b"fake-image")
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.backends = types.SimpleNamespace(mps=types.SimpleNamespace(is_available=lambda: False))
+    fake_torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "numpy", types.ModuleType("numpy"))
+
+    images_mod = types.ModuleType("sculpt_backend.images")
+    images_mod.prepare_image = lambda *_a, **_kw: None
+    monkeypatch.setitem(sys.modules, "sculpt_backend.images", images_mod)
+
+    ref_mod = types.ModuleType("sculpt_backend.refinement")
+    ref_mod.clean_mesh = lambda mesh, _s: (mesh, {})
+    ref_mod.refinement_settings = lambda *_a, **_kw: {"resolution": 96, "densityThreshold": 25.0, "removeSmallComponents": False, "smoothingIterations": 0, "textureResolution": "vertex", "targetFaceCount": None}
+    ref_mod.check_refinement_memory = lambda *_a, **_kw: None
+    monkeypatch.setitem(sys.modules, "sculpt_backend.refinement", ref_mod)
+
+    cache_mod = types.ModuleType("sculpt_backend.scene_cache")
+    cache_mod.CACHE_FILENAME = "scene-cache.npz"
+    cache_mod.read_scene_cache = lambda *_a, **_kw: (None, None)
+    cache_mod.write_scene_cache = lambda *_a, **_kw: None
+    cache_mod.validate_source_hash = lambda h: h
+    monkeypatch.setitem(sys.modules, "sculpt_backend.scene_cache", cache_mod)
+
+    # device="auto" when neither MPS nor CUDA is available must NEVER fall back to CPU
+    with pytest.raises(ValueError, match="refusing silent CPU fallback"):
+        triposr.generate(
+            {
+                "sourcePath": str(source),
+                "outputPath": str(tmp_path / "out" / "mesh.glb"),
+                "quality": "draft",
+                "device": "auto",
+            },
+            tmp_path,
+            lambda *_a: None,
+        )
+
+    # device="cpu" with requireExplicitCpuConfirmation=True must reject without allowCpuFallback=True
+    with pytest.raises(ValueError, match="explicit user confirmation"):
+        triposr.generate(
+            {
+                "sourcePath": str(source),
+                "outputPath": str(tmp_path / "out" / "mesh.glb"),
+                "quality": "draft",
+                "device": "cpu",
+                "requireExplicitCpuConfirmation": True,
+                "allowCpuFallback": False,
+            },
+            tmp_path,
+            lambda *_a: None,
+        )

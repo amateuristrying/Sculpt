@@ -18,5 +18,5 @@ export function canResumeWorkspace(engineId: string | null, hardware: HardwarePr
   engines: EngineProfile[], backend: BackendStatus): boolean {
   return hardware.detectionSource === 'native' && backend.installed && backend.state === 'ready'
     && (backend.mpsAvailable || !!backend.cudaAvailable) && engines.some(engine => engine.id === engineId && engine.id !== 'demo'
-      && engine.implemented && engine.compatibility !== 'unsupported')
+      && engine.implemented && engine.compatibility !== 'unsupported' && !engine.requiresCpuConfirmation && engine.resourcePreflight?.passed !== false)
 }

@@ -26,6 +26,8 @@
     "ramRecommendedGb": 16.0,
     "vramMinGb": 6.0,
     "vramRecommendedGb": 8.0,
+    "workingRamGb": 4.5,
+    "minimumAvailableRamGb": 3.0,
     "diskDownloadBytes": 1800000000,
     "installedFootprintBytes": 5000000000
   },

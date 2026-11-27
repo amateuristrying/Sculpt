@@ -12,6 +12,10 @@ pub struct LinuxProbes {
     pub meminfo: Option<String>,
     pub df_output: Option<String>,
     pub storage_total_bytes: Option<u64>,
+    #[serde(default)]
+    pub storage_free_bytes: Option<u64>,
+    #[serde(default)]
+    pub cpu_cores: Option<u32>,
     pub architecture: Option<String>,
     pub gpu_name: Option<String>,
     pub has_nvidia: bool,
@@ -85,29 +89,26 @@ pub fn profile_from_linux_probes(probes: &LinuxProbes) -> HardwareProfile {
     };
 
     // 4. Memory from /proc/meminfo
-    let memory_gb = if let Some(ref content) = probes.meminfo {
-        content
-            .lines()
-            .find_map(|line| {
-                let line = line.trim();
-                if line.starts_with("MemTotal:") {
-                    line.split_whitespace()
-                        .nth(1)
-                        .and_then(|kb_str| kb_str.parse::<f64>().ok())
-                        .map(|kb| {
-                            let bytes = kb * 1024.0;
-                            ((bytes / 1_073_741_824.0) * 10.0).round() / 10.0
-                        })
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0.0)
-    } else {
-        0.0
+    let parse_meminfo_gb = |prefix: &str| -> Option<f64> {
+        probes.meminfo.as_ref()?.lines().find_map(|line| {
+            let line = line.trim();
+            if line.starts_with(prefix) {
+                line.split_whitespace()
+                    .nth(1)
+                    .and_then(|kb_str| kb_str.parse::<f64>().ok())
+                    .map(|kb| {
+                        let bytes = kb * 1024.0;
+                        ((bytes / 1_073_741_824.0) * 10.0).round() / 10.0
+                    })
+            } else {
+                None
+            }
+        })
     };
+    let memory_gb = parse_meminfo_gb("MemTotal:").unwrap_or(0.0);
+    let available_memory_gb = parse_meminfo_gb("MemAvailable:");
 
-    // 5. Storage: capacity in GB
+    // 5. Storage: capacity and free space in GB
     let storage_gb = probes
         .storage_total_bytes
         .map(|bytes| (bytes as f64 / 1_000_000_000.0).round())
@@ -119,6 +120,25 @@ pub fn profile_from_linux_probes(probes: &LinuxProbes) -> HardwareProfile {
                     if cols.len() >= 2 {
                         let kb = cols[1].parse::<f64>().ok()?;
                         Some(((kb * 1024.0) / 1_000_000_000.0).round())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            })
+        });
+    let free_storage_gb = probes
+        .storage_free_bytes
+        .map(|bytes| ((bytes as f64 / 1_000_000_000.0) * 10.0).round() / 10.0)
+        .or_else(|| {
+            probes.df_output.as_ref().and_then(|df| {
+                let lines: Vec<&str> = df.lines().collect();
+                if lines.len() >= 2 {
+                    let cols: Vec<&str> = lines[1].split_whitespace().collect();
+                    if cols.len() >= 4 {
+                        let kb = cols[3].parse::<f64>().ok()?;
+                        Some((((kb * 1024.0) / 1_000_000_000.0) * 10.0).round() / 10.0)
                     } else {
                         None
                     }
@@ -225,11 +245,14 @@ pub fn profile_from_linux_probes(probes: &LinuxProbes) -> HardwareProfile {
         chip,
         gpu,
         memory_gb,
+        available_memory_gb,
         unified_memory: probes.is_unified_memory,
         is_apple_silicon: false,
         compute_backends,
         detection_source: "native".into(),
         storage_gb,
+        free_storage_gb,
+        cpu_cores: probes.cpu_cores,
         npu: None,
         gpu_adapters,
         backend_probes,
@@ -243,6 +266,9 @@ pub fn native_linux_probes() -> LinuxProbes {
     probes.cpuinfo = std::fs::read_to_string("/proc/cpuinfo").ok();
     probes.meminfo = std::fs::read_to_string("/proc/meminfo").ok();
     probes.architecture = Some(std::env::consts::ARCH.into());
+    probes.cpu_cores = std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .ok();
 
     // Storage via df -k /
     probes.df_output = super::command_output("df", &["-k", "/"]);
@@ -280,6 +306,45 @@ pub fn native_linux_probes() -> LinuxProbes {
 #[cfg(not(target_os = "linux"))]
 pub fn native_linux_probes() -> LinuxProbes {
     LinuxProbes::default()
+}
+
+#[cfg(target_os = "linux")]
+pub fn live_headroom() -> (Option<f64>, Option<f64>) {
+    let available_memory_gb = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|content| {
+            content.lines().find_map(|line| {
+                let line = line.trim();
+                if line.starts_with("MemAvailable:") {
+                    line.split_whitespace()
+                        .nth(1)
+                        .and_then(|kb_str| kb_str.parse::<f64>().ok())
+                        .map(|kb| {
+                            let bytes = kb * 1024.0;
+                            ((bytes / 1_073_741_824.0) * 10.0).round() / 10.0
+                        })
+                } else {
+                    None
+                }
+            })
+        });
+    let free_storage_gb = super::command_output("df", &["-k", "/"]).and_then(|df| {
+        let lines: Vec<&str> = df.lines().collect();
+        if lines.len() >= 2 {
+            let cols: Vec<&str> = lines[1].split_whitespace().collect();
+            if cols.len() >= 4 {
+                let kb = cols[3].parse::<f64>().ok()?;
+                return Some((((kb * 1024.0) / 1_000_000_000.0) * 10.0).round() / 10.0);
+            }
+        }
+        None
+    });
+    (available_memory_gb, free_storage_gb)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn live_headroom() -> (Option<f64>, Option<f64>) {
+    (None, None)
 }
 
 pub fn detect() -> HardwareProfile {

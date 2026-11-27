@@ -129,6 +129,10 @@ pub struct ResourceThresholds {
     #[serde(default)]
     pub vram_recommended_gb: Option<f64>,
     #[serde(default)]
+    pub working_ram_gb: Option<f64>,
+    #[serde(default)]
+    pub minimum_available_ram_gb: Option<f64>,
+    #[serde(default)]
     pub disk_download_bytes: Option<u64>,
     #[serde(default)]
     pub installed_footprint_bytes: Option<u64>,
@@ -164,6 +168,16 @@ impl ResourceThresholds {
                 if rec_vram < min_vram {
                     return Err("Recommended VRAM cannot be less than minimum VRAM".into());
                 }
+            }
+        }
+        if let Some(working_ram) = self.working_ram_gb {
+            if !working_ram.is_finite() || working_ram <= 0.0 {
+                return Err("Working RAM estimate must be a positive finite number".into());
+            }
+        }
+        if let Some(min_avail) = self.minimum_available_ram_gb {
+            if !min_avail.is_finite() || min_avail <= 0.0 {
+                return Err("Minimum available RAM must be a positive finite number".into());
             }
         }
         Ok(())
@@ -256,24 +270,54 @@ fn default_true() -> bool {
     true
 }
 
-/// Resource preflight results evaluating physical RAM, recommended RAM, discrete VRAM, and disk footprint.
+fn round_tenths(value: f64) -> f64 {
+    (value * 10.0).round() / 10.0
+}
+
+fn default_headroom_status() -> String {
+    "unknown".into()
+}
+
+/// Resource preflight results evaluating physical RAM, live RAM headroom, discrete VRAM, and disk footprint.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ResourcePreflight {
     pub passed: bool,
     pub ram_passed: bool,
     #[serde(default = "default_true")]
+    pub ram_headroom_passed: bool,
+    #[serde(default = "default_true")]
     pub vram_passed: bool,
     pub storage_passed: bool,
     pub ram_detected_gb: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ram_available_gb: Option<f64>,
     pub ram_minimum_gb: Option<f64>,
     pub ram_recommended_gb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ram_working_gb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ram_minimum_available_gb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ram_headroom_gb: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vram_detected_gb: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vram_minimum_gb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vram_recommended_gb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vram_headroom_gb: Option<f64>,
     pub storage_detected_gb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_free_gb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_download_gb: Option<f64>,
     pub storage_required_gb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_headroom_gb: Option<f64>,
+    #[serde(default = "default_headroom_status")]
+    pub headroom_status: String,
     pub details: Vec<String>,
 }
 
@@ -283,7 +327,12 @@ impl ResourcePreflight {
         manifest: &EngineManifest,
         target: Option<&EngineTarget>,
     ) -> Self {
-        let ram_detected_gb = hardware.memory_gb;
+        let ram_detected_gb = if hardware.memory_gb.is_finite() {
+            hardware.memory_gb
+        } else {
+            0.0
+        };
+        let ram_available_gb = hardware.available_memory_gb.filter(|v| v.is_finite());
         let ram_minimum_gb = target.and_then(|t| t.minimum_ram_gb).or_else(|| {
             manifest
                 .resource_thresholds
@@ -296,6 +345,23 @@ impl ResourcePreflight {
                 .as_ref()
                 .and_then(|r| r.ram_recommended_gb)
         });
+        let ram_working_gb = target.and_then(|t| t.estimated_working_ram_gb).or_else(|| {
+            manifest
+                .resource_thresholds
+                .as_ref()
+                .and_then(|r| r.working_ram_gb)
+        });
+        let ram_minimum_available_gb =
+            target.and_then(|t| t.minimum_available_ram_gb).or_else(|| {
+                manifest
+                    .resource_thresholds
+                    .as_ref()
+                    .and_then(|r| r.minimum_available_ram_gb)
+            });
+        let ram_headroom_gb = ram_available_gb.map(|avail| {
+            let baseline = ram_working_gb.or(ram_minimum_available_gb).unwrap_or(0.0);
+            round_tenths(avail - baseline)
+        });
 
         let vram_minimum_gb = target.and_then(|t| t.minimum_vram_gb).or_else(|| {
             manifest
@@ -303,6 +369,10 @@ impl ResourcePreflight {
                 .as_ref()
                 .and_then(|r| r.vram_min_gb)
         });
+        let vram_recommended_gb = manifest
+            .resource_thresholds
+            .as_ref()
+            .and_then(|r| r.vram_recommended_gb);
         let vram_detected_gb = if hardware.unified_memory {
             None
         } else {
@@ -316,26 +386,38 @@ impl ResourcePreflight {
                     .max_by(|a, b| a.total_cmp(b))
             })
         };
+        let vram_headroom_gb = match (vram_detected_gb, vram_minimum_gb) {
+            (Some(det), Some(min)) if target.is_none_or(|t| t.device != ComputeDevice::Cpu) => {
+                Some(round_tenths(det - min))
+            }
+            _ => None,
+        };
 
         let storage_detected_gb = hardware.storage_gb;
+        let storage_free_gb = hardware.free_storage_gb.filter(|v| v.is_finite());
+        let disk_download_gb = manifest
+            .resource_thresholds
+            .as_ref()
+            .and_then(|r| r.disk_download_bytes)
+            .map(|b| round_tenths((b as f64) / 1_000_000_000.0));
         let storage_required_gb = manifest
             .resource_thresholds
             .as_ref()
             .and_then(|r| r.installed_footprint_bytes.or(r.disk_download_bytes))
             .map(|b| (b as f64) / 1_000_000_000.0);
+        let effective_storage_gb = storage_free_gb.or(storage_detected_gb);
+        let storage_headroom_gb = match (effective_storage_gb, storage_required_gb) {
+            (Some(avail), Some(req)) => Some(round_tenths(avail - req)),
+            _ => None,
+        };
 
         let mut details = Vec::new();
 
         let ram_passed = if let Some(min_ram) = ram_minimum_gb {
-            if !ram_detected_gb.is_finite() || ram_detected_gb < min_ram {
+            if !hardware.memory_gb.is_finite() || ram_detected_gb < min_ram {
                 details.push(format!(
                     "Detected RAM ({:.1} GB) is below required minimum ({:.1} GB).",
-                    if ram_detected_gb.is_finite() {
-                        ram_detected_gb
-                    } else {
-                        0.0
-                    },
-                    min_ram
+                    ram_detected_gb, min_ram
                 ));
                 false
             } else {
@@ -362,13 +444,36 @@ impl ResourcePreflight {
         } else {
             details.push(format!(
                 "No minimum RAM specified; detected RAM is {:.1} GB.",
-                if ram_detected_gb.is_finite() {
-                    ram_detected_gb
-                } else {
-                    0.0
-                }
+                ram_detected_gb
             ));
             true
+        };
+
+        let ram_headroom_passed = match (ram_available_gb, ram_minimum_available_gb) {
+            (Some(avail), Some(min_avail)) => {
+                if avail < min_avail {
+                    details.push(format!(
+                        "Available RAM ({avail:.1} GB) is below minimum runtime headroom ({min_avail:.1} GB). Close other apps and retry."
+                    ));
+                    false
+                } else {
+                    if let Some(working) = ram_working_gb {
+                        details.push(format!(
+                            "Available RAM ({avail:.1} GB) covers estimated runtime working memory ({working:.1} GB)."
+                        ));
+                    }
+                    true
+                }
+            }
+            (Some(avail), None) => {
+                if let Some(working) = ram_working_gb {
+                    details.push(format!(
+                        "Available RAM is {avail:.1} GB (estimated working memory {working:.1} GB)."
+                    ));
+                }
+                true
+            }
+            _ => true,
         };
 
         let vram_passed = match (vram_minimum_gb, vram_detected_gb) {
@@ -392,43 +497,76 @@ impl ResourcePreflight {
             _ => true,
         };
 
-        let storage_passed =
-            if let (Some(req_gb), Some(det_gb)) = (storage_required_gb, storage_detected_gb) {
-                if det_gb < req_gb {
+        let storage_passed = match (storage_required_gb, storage_free_gb, storage_detected_gb) {
+            (Some(req_gb), Some(free_gb), _) => {
+                if free_gb < req_gb {
                     details.push(format!(
-                        "Detected storage ({:.1} GB) is below estimated footprint ({:.1} GB).",
-                        det_gb, req_gb
+                        "Free disk space ({free_gb:.1} GB) is below estimated footprint ({req_gb:.1} GB)."
                     ));
                     false
                 } else {
                     details.push(format!(
-                    "Detected storage ({:.1} GB) is sufficient for estimated footprint ({:.1} GB).",
-                    det_gb, req_gb
-                ));
+                        "Free disk space ({free_gb:.1} GB) is sufficient for estimated footprint ({req_gb:.1} GB)."
+                    ));
                     true
                 }
-            } else {
-                true
-            };
+            }
+            (Some(req_gb), None, Some(det_gb)) => {
+                if det_gb < req_gb {
+                    details.push(format!(
+                        "Detected storage ({det_gb:.1} GB) is below estimated footprint ({req_gb:.1} GB)."
+                    ));
+                    false
+                } else {
+                    details.push(format!(
+                        "Detected storage ({det_gb:.1} GB) is sufficient for estimated footprint ({req_gb:.1} GB)."
+                    ));
+                    true
+                }
+            }
+            _ => true,
+        };
 
-        let passed = ram_passed && vram_passed && storage_passed;
+        let passed = ram_passed && ram_headroom_passed && vram_passed && storage_passed;
+        let headroom_status = if !passed {
+            "insufficient".to_string()
+        } else if ram_recommended_gb.is_some_and(|rec| ram_detected_gb < rec)
+            || ram_headroom_gb.is_some_and(|margin| margin < 1.5)
+            || vram_recommended_gb
+                .zip(vram_detected_gb)
+                .is_some_and(|(rec, det)| {
+                    target.is_none_or(|t| t.device != ComputeDevice::Cpu) && det < rec
+                })
+            || storage_headroom_gb.is_some_and(|margin| margin < 2.0)
+        {
+            "tight".to_string()
+        } else {
+            "sufficient".to_string()
+        };
 
         Self {
             passed,
             ram_passed,
+            ram_headroom_passed,
             vram_passed,
             storage_passed,
-            ram_detected_gb: if ram_detected_gb.is_finite() {
-                ram_detected_gb
-            } else {
-                0.0
-            },
+            ram_detected_gb,
+            ram_available_gb,
             ram_minimum_gb,
             ram_recommended_gb,
+            ram_working_gb,
+            ram_minimum_available_gb,
+            ram_headroom_gb,
             vram_detected_gb,
             vram_minimum_gb,
+            vram_recommended_gb,
+            vram_headroom_gb,
             storage_detected_gb,
+            storage_free_gb,
+            disk_download_gb,
             storage_required_gb,
+            storage_headroom_gb,
+            headroom_status,
             details,
         }
     }
@@ -472,6 +610,12 @@ pub struct EngineTarget {
     pub recommended_ram_gb: Option<f64>,
     #[serde(default)]
     pub minimum_vram_gb: Option<f64>,
+    #[serde(default)]
+    pub estimated_working_ram_gb: Option<f64>,
+    #[serde(default)]
+    pub minimum_available_ram_gb: Option<f64>,
+    #[serde(default)]
+    pub minimum_cpu_cores: Option<u32>,
     #[serde(default)]
     pub requires_apple_silicon: bool,
     #[serde(default)]
@@ -528,6 +672,21 @@ impl EngineTarget {
         if let Some(vram) = self.minimum_vram_gb {
             if !vram.is_finite() || vram <= 0.0 {
                 return Err("minimumVramGb must be a positive finite number".into());
+            }
+        }
+        if let Some(working) = self.estimated_working_ram_gb {
+            if !working.is_finite() || working <= 0.0 {
+                return Err("estimatedWorkingRamGb must be a positive finite number".into());
+            }
+        }
+        if let Some(min_avail) = self.minimum_available_ram_gb {
+            if !min_avail.is_finite() || min_avail <= 0.0 {
+                return Err("minimumAvailableRamGb must be a positive finite number".into());
+            }
+        }
+        if let Some(cores) = self.minimum_cpu_cores {
+            if cores == 0 {
+                return Err("minimumCpuCores must be at least 1".into());
             }
         }
         match self.device {
@@ -928,19 +1087,57 @@ fn plan_engine(
         .iter()
         .filter(|target| target.is_target_validated())
         .collect();
-    if let Some(target) = validated.iter().copied().find(matches_backend) {
-        let ram_threshold = target.minimum_ram_gb.or_else(|| {
-            manifest
-                .resource_thresholds
-                .as_ref()
-                .and_then(|r| r.ram_min_gb)
-        });
-        if let Some(minimum) = ram_threshold {
-            if !hardware.memory_gb.is_finite() || hardware.memory_gb < minimum {
+    if let Some(target) = validated
+        .iter()
+        .copied()
+        .filter(matches_backend)
+        .min_by_key(|t| if t.device == ComputeDevice::Cpu { 1 } else { 0 })
+    {
+        if target.device == ComputeDevice::Cpu && manifest.adapter != Some(RuntimeAdapter::Demo) {
+            return Err(
+                "CPU execution requires explicit user confirmation. Sculpt never silently falls back to CPU."
+                    .into(),
+            );
+        }
+        if let Some(min_cores) = target.minimum_cpu_cores {
+            if target.device == ComputeDevice::Cpu
+                && hardware.cpu_cores.is_some_and(|c| c < min_cores)
+            {
                 return Err(format!(
-                    "This validated runtime requires at least {minimum} GB of detected system memory."
+                    "Detected {} logical CPU cores is below the {min_cores}-core minimum for practical CPU execution.",
+                    hardware.cpu_cores.unwrap_or(0)
                 ));
             }
+        }
+        let preflight = ResourcePreflight::evaluate(hardware, manifest, Some(target));
+        if !preflight.ram_passed {
+            let minimum = preflight.ram_minimum_gb.unwrap_or(16.0);
+            return Err(format!(
+                "This validated runtime requires at least {minimum} GB of detected system memory."
+            ));
+        }
+        if !preflight.ram_headroom_passed {
+            return Err(preflight
+                .details
+                .iter()
+                .find(|d| d.contains("Available RAM"))
+                .cloned()
+                .unwrap_or_else(|| {
+                    "Available RAM headroom is below minimum requirements.".into()
+                }));
+        }
+        if !preflight.vram_passed {
+            let min_vram = preflight.vram_minimum_gb.unwrap_or(6.0);
+            let det_vram = preflight.vram_detected_gb.unwrap_or(0.0);
+            return Err(format!(
+                "Detected GPU VRAM ({det_vram:.1} GB) is below required minimum ({min_vram:.1} GB)."
+            ));
+        }
+        if !preflight.storage_passed {
+            let req_gb = preflight.storage_required_gb.unwrap_or(0.0);
+            return Err(format!(
+                "Insufficient disk space: engine requires {req_gb:.1} GB free storage."
+            ));
         }
         return Ok(target.device);
     }
@@ -1207,6 +1404,56 @@ pub fn evaluate_manifest(
         };
     }
 
+    if !preflight.ram_headroom_passed {
+        let avail = preflight.ram_available_gb.unwrap_or(0.0);
+        let min_avail = preflight.ram_minimum_available_gb.unwrap_or(0.0);
+        return EngineEvaluation {
+            engine_id: manifest.id.clone(),
+            compatibility: "unsupported".into(),
+            compatibility_status: CompatibilityStatus::InsufficientResources,
+            reason: format!(
+                "Available RAM ({avail:.1} GB) is below minimum runtime headroom ({min_avail:.1} GB). Close other apps and retry."
+            ),
+            recommendation_reason: Some(format!(
+                "Free memory headroom ({avail:.1} GB) is below minimum safe runtime threshold ({min_avail:.1} GB)."
+            )),
+            requires_confirmation: false,
+            requires_cpu_confirmation: false,
+            confirmation_reason: None,
+            resource_preflight: preflight,
+            candidate_target: Some(best_target.clone()),
+            matched_backend,
+            matched_adapter,
+            driver_version,
+            backend_probe_status,
+        };
+    }
+
+    if !preflight.ram_headroom_passed {
+        let avail = preflight.ram_available_gb.unwrap_or(0.0);
+        let min_avail = preflight.ram_minimum_available_gb.unwrap_or(0.0);
+        return EngineEvaluation {
+            engine_id: manifest.id.clone(),
+            compatibility: "unsupported".into(),
+            compatibility_status: CompatibilityStatus::InsufficientResources,
+            reason: format!(
+                "Available RAM ({avail:.1} GB) is below minimum runtime headroom ({min_avail:.1} GB). Close other apps and retry."
+            ),
+            recommendation_reason: Some(format!(
+                "Free memory headroom ({avail:.1} GB) is below minimum safe runtime threshold ({min_avail:.1} GB)."
+            )),
+            requires_confirmation: false,
+            requires_cpu_confirmation: false,
+            confirmation_reason: None,
+            resource_preflight: preflight,
+            candidate_target: Some(best_target.clone()),
+            matched_backend,
+            matched_adapter,
+            driver_version,
+            backend_probe_status,
+        };
+    }
+
     if !preflight.vram_passed {
         let min_vram = preflight.vram_minimum_gb.unwrap_or(6.0);
         let det_vram = preflight.vram_detected_gb.unwrap_or(0.0);
@@ -1254,6 +1501,36 @@ pub fn evaluate_manifest(
             driver_version,
             backend_probe_status,
         };
+    }
+
+    // Reject impractical low-core CPU fallback combinations when declared by the target.
+    if best_target.device == ComputeDevice::Cpu && manifest.adapter != Some(RuntimeAdapter::Demo) {
+        if let Some(min_cores) = best_target.minimum_cpu_cores {
+            if let Some(cores) = hardware.cpu_cores {
+                if cores < min_cores {
+                    return EngineEvaluation {
+                        engine_id: manifest.id.clone(),
+                        compatibility: "unsupported".into(),
+                        compatibility_status: CompatibilityStatus::InsufficientResources,
+                        reason: format!(
+                            "Detected {cores} logical CPU cores is below the {min_cores}-core minimum for practical CPU execution."
+                        ),
+                        recommendation_reason: Some(format!(
+                            "CPU core count ({cores}) is below the {min_cores}-core minimum."
+                        )),
+                        requires_confirmation: false,
+                        requires_cpu_confirmation: false,
+                        confirmation_reason: None,
+                        resource_preflight: preflight,
+                        candidate_target: Some(best_target.clone()),
+                        matched_backend,
+                        matched_adapter,
+                        driver_version,
+                        backend_probe_status,
+                    };
+                }
+            }
+        }
     }
 
     // CPU fallback confirmation policy:
@@ -1408,6 +1685,7 @@ pub fn plan(hardware: &HardwareProfile, manifests: &[EngineManifest]) -> Vec<Eng
 }
 
 /// Resolve only trusted bundled manifests using freshly detected native hardware.
+#[allow(dead_code)]
 pub fn resolve(engine_id: &str, hardware: &HardwareProfile) -> Result<EngineSelection, String> {
     let manifest = manifests()
         .iter()
@@ -1424,42 +1702,86 @@ pub fn resolve(engine_id: &str, hardware: &HardwareProfile) -> Result<EngineSele
     })
 }
 
-/// Resolve an engine for an explicit execution request, optionally admitting an
-/// opt-in `Experimental` target (never `Unsupported`, `InsufficientResources`, or silent CPU downgrade).
+/// Resolve an engine for an explicit execution request, enforcing resource preflight,
+/// opt-in `Experimental` admission, and explicit `allow_cpu_fallback` confirmation.
+#[allow(dead_code)]
 pub fn resolve_for_request(
     engine_id: &str,
     hardware: &HardwareProfile,
     allow_experimental: bool,
 ) -> Result<EngineSelection, String> {
-    if !allow_experimental {
-        return resolve(engine_id, hardware);
-    }
+    resolve_with_options(engine_id, hardware, allow_experimental, false)
+}
+
+/// Resolve an engine from the trusted bundled catalog with explicit experimental and CPU fallback controls.
+pub fn resolve_with_options(
+    engine_id: &str,
+    hardware: &HardwareProfile,
+    allow_experimental: bool,
+    allow_cpu_fallback: bool,
+) -> Result<EngineSelection, String> {
     let manifest = manifests()
         .iter()
         .find(|manifest| manifest.id == engine_id)
         .ok_or("Unknown or unimplemented engine profile")?;
-    let eval = evaluate_manifest(hardware, manifest);
-    match eval.compatibility_status {
-        CompatibilityStatus::Supported => resolve(engine_id, hardware),
-        CompatibilityStatus::Experimental => {
-            let target = eval
-                .candidate_target
-                .ok_or("Experimental target is missing candidate device configuration")?;
-            if target.device == ComputeDevice::Cpu && manifest.adapter != Some(RuntimeAdapter::Demo)
-            {
-                return Err("Experimental execution cannot silently downgrade to CPU".into());
-            }
-            let adapter = manifest
-                .adapter
-                .ok_or("No runtime adapter is implemented for this engine")?;
-            Ok(EngineSelection {
-                manifest,
-                adapter,
-                device: target.device,
-            })
-        }
-        _ => Err(eval.reason),
+    resolve_manifest_with_options(manifest, hardware, allow_experimental, allow_cpu_fallback)
+}
+
+/// Resolve a specific validated `EngineManifest` with explicit opt-in gates:
+/// - Never runs `Unsupported` or `InsufficientResources` combinations
+/// - Requires `allow_experimental` for `Experimental` / `CompatibleUnverified` targets
+/// - Requires `allow_cpu_fallback` for non-demo CPU fallback execution (never silently downgrades)
+pub fn plan_manifest_with_options(
+    manifest: &EngineManifest,
+    hardware: &HardwareProfile,
+    allow_experimental: bool,
+    allow_cpu_fallback: bool,
+) -> Result<(RuntimeAdapter, ComputeDevice), String> {
+    manifest.validate()?;
+    if !manifest.implemented {
+        return Err("No validated runtime adapter is included for this engine.".into());
     }
+    let eval = evaluate_manifest(hardware, manifest);
+    let target = match eval.compatibility_status {
+        CompatibilityStatus::Supported => eval
+            .candidate_target
+            .ok_or("Validated target is missing candidate device configuration")?,
+        CompatibilityStatus::Experimental | CompatibilityStatus::CompatibleUnverified => {
+            if !allow_experimental {
+                return Err(eval.reason);
+            }
+            eval.candidate_target
+                .ok_or("Experimental target is missing candidate device configuration")?
+        }
+        _ => return Err(eval.reason),
+    };
+    if target.device == ComputeDevice::Cpu
+        && manifest.adapter != Some(RuntimeAdapter::Demo)
+        && !allow_cpu_fallback
+    {
+        return Err(eval.confirmation_reason.unwrap_or_else(|| {
+            "CPU execution is significantly slower and requires explicit user confirmation.".into()
+        }));
+    }
+    let adapter = manifest
+        .adapter
+        .ok_or("No runtime adapter is implemented for this engine")?;
+    Ok((adapter, target.device))
+}
+
+pub fn resolve_manifest_with_options(
+    manifest: &'static EngineManifest,
+    hardware: &HardwareProfile,
+    allow_experimental: bool,
+    allow_cpu_fallback: bool,
+) -> Result<EngineSelection, String> {
+    let (adapter, device) =
+        plan_manifest_with_options(manifest, hardware, allow_experimental, allow_cpu_fallback)?;
+    Ok(EngineSelection {
+        manifest,
+        adapter,
+        device,
+    })
 }
 
 #[cfg(test)]
@@ -1811,6 +2133,8 @@ mod tests {
                 ram_recommended_gb: Some(64.0),
                 vram_min_gb: Some(24.0),
                 vram_recommended_gb: Some(24.0),
+                working_ram_gb: None,
+                minimum_available_ram_gb: None,
                 disk_download_bytes: Some(15000000000),
                 installed_footprint_bytes: Some(30000000000),
             }),
@@ -1832,6 +2156,9 @@ mod tests {
                 minimum_ram_gb: Some(32.0),
                 recommended_ram_gb: Some(64.0),
                 minimum_vram_gb: Some(24.0),
+                estimated_working_ram_gb: None,
+                minimum_available_ram_gb: None,
+                minimum_cpu_cores: None,
                 requires_apple_silicon: false,
                 validated: false,
                 validation_status: Some(TargetValidationStatus::Experimental),
@@ -2020,6 +2347,9 @@ mod tests {
                 minimum_ram_gb: Some(8.0),
                 recommended_ram_gb: None,
                 minimum_vram_gb: None,
+                estimated_working_ram_gb: None,
+                minimum_available_ram_gb: None,
+                minimum_cpu_cores: None,
                 requires_apple_silicon: false,
                 validated: false,
                 validation_status: Some(TargetValidationStatus::CompatibleUnverified),
@@ -2034,5 +2364,199 @@ mod tests {
             CompatibilityStatus::CompatibleUnverified
         );
         assert_eq!(winml_eval.matched_backend.as_deref(), Some("WinML"));
+    }
+
+    #[test]
+    fn cpu_fallback_only_runs_for_declared_cpu_builds_with_explicit_confirmation() {
+        let cpu_only_win = HardwareProfile {
+            os: "Windows".into(),
+            os_version: "11 24H2".into(),
+            architecture: "x86_64".into(),
+            chip: "AMD Ryzen 7 7800X3D".into(),
+            gpu: "Microsoft Basic Display Adapter".into(),
+            memory_gb: 32.0,
+            available_memory_gb: Some(20.0),
+            unified_memory: false,
+            is_apple_silicon: false,
+            compute_backends: vec!["CPU".into()],
+            detection_source: "native".into(),
+            storage_gb: Some(500.0),
+            free_storage_gb: Some(120.0),
+            cpu_cores: Some(16),
+            ..Default::default()
+        };
+
+        // 1. TripoSR does NOT declare a supported CPU build -> rejected even with allow_cpu_fallback=true
+        assert!(resolve_with_options("triposr", &cpu_only_win, true, true).is_err());
+
+        // 2. A declared CPU-capable AI engine manifest requires explicit allow_cpu_fallback=true
+        let cpu_manifest = EngineManifest {
+            schema_version: 1,
+            id: "triposr".into(),
+            name: "CPU Capable Engine".into(),
+            description: Some("Supports validated CPU fallback".into()),
+            publisher: Some("Test".into()),
+            upstream_url: None,
+            license_identifier: "MIT".into(),
+            engine_revision: Some("107cefdc244c39106fa830359024f6a2f1c78871".into()),
+            runtime_spec_path: Some("backend/runtime-spec.json".into()),
+            adapter: Some(RuntimeAdapter::TripoSr),
+            implemented: true,
+            native_hardware_required: true,
+            supported_inputs: vec![InputModality::SingleImage],
+            material_capabilities: MaterialCapabilities::vertex_color_only(),
+            resource_thresholds: Some(ResourceThresholds {
+                ram_min_gb: Some(16.0),
+                ram_recommended_gb: Some(32.0),
+                vram_min_gb: None,
+                vram_recommended_gb: None,
+                working_ram_gb: Some(8.0),
+                minimum_available_ram_gb: Some(6.0),
+                disk_download_bytes: Some(1_800_000_000),
+                installed_footprint_bytes: Some(5_000_000_000),
+            }),
+            capabilities: EngineCapabilities::default(),
+            targets: vec![
+                EngineTarget {
+                    platform: "windows".into(),
+                    architecture: "x86_64".into(),
+                    compute_backend: "CUDA".into(),
+                    device: ComputeDevice::Cuda,
+                    minimum_ram_gb: Some(16.0),
+                    recommended_ram_gb: Some(32.0),
+                    minimum_vram_gb: Some(6.0),
+                    estimated_working_ram_gb: Some(4.5),
+                    minimum_available_ram_gb: Some(3.0),
+                    minimum_cpu_cores: None,
+                    requires_apple_silicon: false,
+                    validated: true,
+                    validation_status: Some(TargetValidationStatus::Validated),
+                },
+                EngineTarget {
+                    platform: "windows".into(),
+                    architecture: "x86_64".into(),
+                    compute_backend: "CPU".into(),
+                    device: ComputeDevice::Cpu,
+                    minimum_ram_gb: Some(16.0),
+                    recommended_ram_gb: Some(32.0),
+                    minimum_vram_gb: None,
+                    estimated_working_ram_gb: Some(8.0),
+                    minimum_available_ram_gb: Some(6.0),
+                    minimum_cpu_cores: Some(4),
+                    requires_apple_silicon: false,
+                    validated: true,
+                    validation_status: Some(TargetValidationStatus::Validated),
+                },
+            ],
+            known_limits: vec![],
+            notes: None,
+        };
+
+        // Zero silent downgrade via plan_engine or plan_manifest_with_options(allow_cpu_fallback=false)
+        assert!(plan_engine(&cpu_only_win, &cpu_manifest)
+            .unwrap_err()
+            .contains("explicit user confirmation"));
+        assert!(
+            plan_manifest_with_options(&cpu_manifest, &cpu_only_win, false, false)
+                .unwrap_err()
+                .contains("Explicit confirmation")
+        );
+
+        // Explicit CPU confirmation succeeds when resources and core count pass
+        let (adapter, device) =
+            plan_manifest_with_options(&cpu_manifest, &cpu_only_win, false, true)
+                .expect("declared CPU build succeeds with explicit confirmation");
+        assert_eq!(adapter, RuntimeAdapter::TripoSr);
+        assert_eq!(device, ComputeDevice::Cpu);
+
+        // Impractical low-core CPU (< 4 cores) is rejected even with allow_cpu_fallback=true
+        let mut dual_core = cpu_only_win.clone();
+        dual_core.cpu_cores = Some(2);
+        let low_core_eval = evaluate_manifest(&dual_core, &cpu_manifest);
+        assert_eq!(
+            low_core_eval.compatibility_status,
+            CompatibilityStatus::InsufficientResources
+        );
+        assert!(low_core_eval.reason.contains("2 logical CPU cores"));
+        assert!(plan_manifest_with_options(&cpu_manifest, &dual_core, false, true).is_err());
+
+        // Insufficient live RAM headroom rejects CPU execution even when total RAM is 32 GB
+        let mut tight_ram = cpu_only_win.clone();
+        tight_ram.available_memory_gb = Some(3.0);
+        assert_eq!(
+            evaluate_manifest(&tight_ram, &cpu_manifest).compatibility_status,
+            CompatibilityStatus::InsufficientResources
+        );
+        assert!(plan_manifest_with_options(&cpu_manifest, &tight_ram, false, true).is_err());
+    }
+
+    #[test]
+    fn resource_preflight_checks_live_ram_headroom_free_disk_and_vram() {
+        let triposr = manifests()
+            .iter()
+            .find(|m| m.id == "triposr")
+            .expect("triposr");
+
+        // Total drive is 1000 GB, but only 2.0 GB free (< 5.0 GB required) -> InsufficientResources
+        let low_free_disk = HardwareProfile {
+            os: "Windows".into(),
+            os_version: "11".into(),
+            architecture: "x86_64".into(),
+            chip: "AMD Ryzen 9".into(),
+            gpu: "NVIDIA GeForce RTX 4080".into(),
+            memory_gb: 32.0,
+            available_memory_gb: Some(20.0),
+            unified_memory: false,
+            is_apple_silicon: false,
+            compute_backends: vec!["CUDA".into(), "CPU".into()],
+            detection_source: "native".into(),
+            storage_gb: Some(1000.0),
+            free_storage_gb: Some(2.0),
+            cpu_cores: Some(16),
+            gpu_adapters: vec![GpuAdapterInfo {
+                name: "NVIDIA GeForce RTX 4080".into(),
+                vendor: AdapterVendor::Nvidia,
+                dedicated_vram_gb: Some(16.0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let disk_eval = evaluate_manifest(&low_free_disk, triposr);
+        assert_eq!(
+            disk_eval.compatibility_status,
+            CompatibilityStatus::InsufficientResources
+        );
+        assert!(!disk_eval.resource_preflight.storage_passed);
+        assert_eq!(disk_eval.resource_preflight.storage_free_gb, Some(2.0));
+        assert_eq!(disk_eval.resource_preflight.disk_download_gb, Some(1.8));
+        assert_eq!(disk_eval.resource_preflight.headroom_status, "insufficient");
+        assert!(resolve_with_options("triposr", &low_free_disk, true, false).is_err());
+
+        // Total RAM is 32 GB, but only 1.5 GB available (< 3.0 GB headroom) -> InsufficientResources
+        let mut low_avail_ram = low_free_disk.clone();
+        low_avail_ram.free_storage_gb = Some(100.0);
+        low_avail_ram.available_memory_gb = Some(1.5);
+        let ram_eval = evaluate_manifest(&low_avail_ram, triposr);
+        assert_eq!(
+            ram_eval.compatibility_status,
+            CompatibilityStatus::InsufficientResources
+        );
+        assert!(!ram_eval.resource_preflight.ram_headroom_passed);
+        assert!(ram_eval.reason.contains("Available RAM (1.5 GB)"));
+
+        // Healthy headroom computes margins accurately
+        let mut healthy = low_avail_ram;
+        healthy.available_memory_gb = Some(14.5);
+        let ok_eval = evaluate_manifest(&healthy, triposr);
+        assert_eq!(
+            ok_eval.compatibility_status,
+            CompatibilityStatus::Experimental
+        );
+        assert!(ok_eval.resource_preflight.passed);
+        assert_eq!(ok_eval.resource_preflight.ram_working_gb, Some(4.5));
+        assert_eq!(ok_eval.resource_preflight.ram_headroom_gb, Some(10.0));
+        assert_eq!(ok_eval.resource_preflight.vram_headroom_gb, Some(10.0));
+        assert_eq!(ok_eval.resource_preflight.storage_headroom_gb, Some(95.0));
+        assert_eq!(ok_eval.resource_preflight.headroom_status, "sufficient");
     }
 }

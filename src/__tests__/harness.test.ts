@@ -596,4 +596,25 @@ describe('compatibility and recommendation state machine contract', () => {
     expect(canResumeWorkspace('triposr', winHardware, engines, readyCuda)).toBe(true)
     expect(canResumeWorkspace('triposr', winHardware, engines, { ...readyCuda, cudaAvailable: false })).toBe(false)
   })
+
+  it('forwards allowCpuFallback and preserves preflight headroom fields across invoke', async () => {
+    vi.mocked(isTauri).mockReturnValue(true)
+    const unlisten = vi.fn()
+    vi.mocked(listen).mockResolvedValueOnce(unlisten)
+    vi.mocked(invoke).mockResolvedValueOnce({ id: 'cpu-job', seed: 0, simulated: false, generatedAt: '1700000000000' })
+
+    await generate({ engineId: 'cpu-engine', imageName: 'study.png', sourceId: 'src-1', geometry: 'draft', allowCpuFallback: true }, () => {})
+    expect(invoke).toHaveBeenCalledWith('generate_asset', expect.objectContaining({
+      request: expect.objectContaining({ engineId: 'cpu-engine', allowCpuFallback: true }),
+      jobId: expect.any(String),
+    }))
+
+    vi.mocked(isTauri).mockReturnValue(false)
+    const catalog = await getEngines({ ...previewHardware, availableMemoryGb: 10.5, freeStorageGb: 40 })
+    const triposr = catalog.find(e => e.id === 'triposr')
+    expect(triposr?.resourcePreflight.ramWorkingGb).toBe(4.5)
+    expect(triposr?.resourcePreflight.diskDownloadGb).toBe(1.8)
+    expect(triposr?.resourcePreflight.storageFreeGb).toBe(40)
+    expect(triposr?.resourcePreflight.ramAvailableGb).toBe(10.5)
+  })
 })

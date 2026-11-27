@@ -84,3 +84,13 @@
 .probe-badge { font: 10px var(--mono); padding: 2px 5px; border-radius: 3px; background: #262c25; color: #8c9684; }
 .probe-badge.ready { background: #31432a; color: #b9d3a5; }
 .engine-reason { font-size: 11px; line-height: 1.45; color: #818e78; }
+.engine-resources { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; color: #909e86; margin-top: 2px; }
+.headroom-pill { font: 10px var(--mono); letter-spacing: .3px; padding: 2px 5px; border-radius: 3px; border: 1px solid #3c4d35; background: #232d21; color: #b7cea6; }
+.headroom-pill.tight { border-color: #6d5c3e; background: #2b261d; color: #dfc292; }
+.headroom-pill.insufficient { border-color: #775546; background: #2c211d; color: #e2b49d; }
+.cpu-confirmation-box { margin-top: 12px; margin-bottom: 12px; padding: 12px; border: 1px solid #6e5c3f; border-radius: 8px; background: #26221b; font-size: 11px; line-height: 1.55; }
+.cpu-confirmation-box strong { display: block; color: #e4cb9e; font-weight: 550; }
+.cpu-confirmation-box p { color: #c7bca8; margin: 6px 0 8px; }
+.cpu-confirm-label { display: flex; align-items: flex-start; gap: 8px; color: #dce3d6; cursor: pointer; }
+.cpu-confirm-label input { width: auto; margin-top: 2px; accent-color: var(--accent); }
+.preflight-summary { color: #8fa186; }

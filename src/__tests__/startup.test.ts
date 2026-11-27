@@ -29,6 +29,8 @@ describe('returning desktop startup', () => {
     }
     expect(canResumeWorkspace('triposr', previewHardware, [engine], backend)).toBe(false)
     expect(canResumeWorkspace('triposr', hardware, [{ ...engine, compatibility: 'unsupported' }], backend)).toBe(false)
+    expect(canResumeWorkspace('triposr', hardware, [{ ...engine, requiresCpuConfirmation: true }], backend)).toBe(false)
+    expect(canResumeWorkspace('triposr', hardware, [{ ...engine, resourcePreflight: { ...engine.resourcePreflight, passed: false } }], backend)).toBe(false)
     for (const change of [{ installed: false }, { state: 'repair' as const }, { mpsAvailable: false }]) {
       expect(canResumeWorkspace('triposr', hardware, [engine], { ...backend, ...change })).toBe(false)
     }

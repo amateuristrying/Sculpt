@@ -30,6 +30,8 @@ pub struct GenerationRequest {
     pub refinement: Option<RefinementSettings>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_experimental: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_cpu_fallback: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -265,6 +267,7 @@ mod tests {
             parent_asset_id: None,
             refinement: None,
             allow_experimental: false,
+            allow_cpu_fallback: false,
         };
         let result = tauri::async_runtime::block_on(MockRuntime.generate(request, context));
         assert_eq!(result.unwrap_err(), "Generation cancelled");
