@@ -1,11 +1,13 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   expectedArchFromTarget as expectedWinArch,
+  expectedResourceFiles,
   inspectPeBuffer,
   parseArgs as parseWinArgs,
+  verifyWindowsBundle,
   verifyWindowsBundleConfig,
 } from '../../scripts/verify-windows-bundle.mjs'
 import {
@@ -18,6 +20,7 @@ import {
 } from '../../scripts/verify-macos-bundle.mjs'
 
 const REPO_ROOT = resolve(import.meta.dirname, '../..')
+const PRIVATE_PLANNING_DIR = ['.', 'agents'].join('')
 
 function makePeHeader(machine: number) {
   const buf = Buffer.alloc(128)
@@ -127,6 +130,93 @@ describe('Minimal package matrix verifiers (Windows NSIS & macOS Apple Silicon D
       expect(() => verifyMacosBundleLayout(bundleDir, 'Sculpt', '0.1.0')).toThrow(/\.pkg/)
     } finally {
       rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('enforces Windows x64 support profile truth gate across triposr.json and public docs', () => {
+    const triposr = JSON.parse(readFileSync(join(REPO_ROOT, 'backend/engines/triposr.json'), 'utf8'))
+    const winCuda = triposr.targets.find(
+      (t: { platform: string; architecture: string; computeBackend: string }) =>
+        t.platform === 'windows' && t.architecture === 'x86_64' && t.computeBackend === 'CUDA',
+    )
+    expect(winCuda).toBeDefined()
+    expect(winCuda.validated).toBe(false)
+    expect(winCuda.validationStatus).toBe('experimental')
+
+    const cpuTarget = triposr.targets.find((t: { device: string }) => t.device === 'cpu')
+    expect(cpuTarget).toBeDefined()
+    expect(cpuTarget.validated).toBe(false)
+    expect(cpuTarget.validationStatus).toBe('unsupported')
+
+    const readme = readFileSync(join(REPO_ROOT, 'README.md'), 'utf8')
+    const winRow = readme
+      .split(/\r?\n/)
+      .find((line: string) => line.startsWith('| Windows x64 ('))
+    expect(winRow).toBeDefined()
+    expect(winRow).toContain('Experimental / unverified')
+    expect(winRow).not.toMatch(/\|\s*\*?\*?Supported\*?\*?\s*\|/i)
+
+    const winDoc = readFileSync(join(REPO_ROOT, 'docs/windows-shell.md'), 'utf8')
+    expect(winDoc).toContain('Experimental / unverified')
+    expect(winDoc).toContain('16 GB+ physical RAM')
+    expect(winDoc).toContain('6 GB+` dedicated VRAM')
+    expect(winDoc).toContain('torch==2.8.0+cu126')
+    expect(winDoc).toContain('nvcuda.dll')
+    expect(winDoc).toContain('Physical Windows x64 + NVIDIA GPU hardware')
+    expect(readme).not.toContain(PRIVATE_PLANNING_DIR)
+    expect(winDoc).not.toContain(PRIVATE_PLANNING_DIR)
+  })
+
+  it('verifies synthetic Windows x64 NSIS payloads and rejects foreign-arch helpers or deferred MSI', () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'sculpt-win-x64-bundle-'))
+    try {
+      const baseConf = JSON.parse(readFileSync(join(REPO_ROOT, 'src-tauri/tauri.conf.json'), 'utf8'))
+      const winConf = JSON.parse(readFileSync(join(REPO_ROOT, 'src-tauri/tauri.windows.conf.json'), 'utf8'))
+      mkdirSync(join(tempRoot, 'src-tauri'), { recursive: true })
+      writeFileSync(join(tempRoot, 'src-tauri/tauri.conf.json'), JSON.stringify(baseConf))
+      writeFileSync(join(tempRoot, 'src-tauri/tauri.windows.conf.json'), JSON.stringify(winConf))
+
+      const releaseDir = join(tempRoot, 'src-tauri/target/x86_64-pc-windows-msvc/release')
+      const nsisDir = join(releaseDir, 'bundle/nsis')
+      mkdirSync(nsisDir, { recursive: true })
+      writeFileSync(join(releaseDir, 'sculpt.exe'), makePeHeader(0x8664))
+      writeFileSync(
+        join(nsisDir, `${baseConf.productName}_${baseConf.version}_x64-setup.exe`),
+        makePeHeader(0x14c),
+      )
+
+      const resources = expectedResourceFiles(REPO_ROOT)
+      expect(resources).toContain('backend/requirements.windows-cuda.lock')
+      for (const rel of resources) {
+        const src = join(REPO_ROOT, rel)
+        const dstSrc = join(tempRoot, rel)
+        const dstPkg = join(releaseDir, rel)
+        mkdirSync(dirname(dstSrc), { recursive: true })
+        mkdirSync(dirname(dstPkg), { recursive: true })
+        cpSync(src, dstSrc)
+        cpSync(src, dstPkg)
+      }
+
+      const summary = verifyWindowsBundle(['--target', 'x86_64-pc-windows-msvc'], tempRoot)
+      expect(summary.architecture).toBe('x64')
+      expect(summary.installerMode).toBe('currentUser')
+      expect(summary.foreignArchHelpers).toEqual([])
+      expect(summary.verifiedResources).toBe(resources.length)
+
+      // Foreign ARM64 helper DLL next to x64 sculpt.exe must fail loudly.
+      writeFileSync(join(releaseDir, 'foreign-arm64.dll'), makePeHeader(0xaa64))
+      expect(() => verifyWindowsBundle(['--target', 'x86_64-pc-windows-msvc'], tempRoot)).toThrow(
+        /foreign-architecture binaries/,
+      )
+      rmSync(join(releaseDir, 'foreign-arm64.dll'))
+
+      // Deferred MSI bundle directory must fail loudly.
+      mkdirSync(join(releaseDir, 'bundle/msi'), { recursive: true })
+      expect(() => verifyWindowsBundle(['--target', 'x86_64-pc-windows-msvc'], tempRoot)).toThrow(
+        /Unexpected MSI bundle/,
+      )
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true })
     }
   })
 })

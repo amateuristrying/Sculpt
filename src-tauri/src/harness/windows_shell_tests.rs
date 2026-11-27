@@ -563,3 +563,182 @@ fn windows_library_reopen_and_glb_stl_export_with_spaces_and_unicode() {
     drop(reopened);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn windows_x64_support_profile_truth_gate() {
+    let manifest =
+        engines::EngineManifest::parse(include_str!("../../../backend/engines/triposr.json"))
+            .expect("valid TripoSR engine manifest");
+    let win_cuda_target = manifest
+        .targets
+        .iter()
+        .find(|t| {
+            t.platform == "windows"
+                && t.architecture == "x86_64"
+                && t.compute_backend == "CUDA"
+                && t.device == engines::ComputeDevice::Cuda
+        })
+        .expect("windows/x86_64/CUDA target");
+    assert!(
+        !win_cuda_target.validated && !win_cuda_target.is_target_validated(),
+        "Windows x64 CUDA must stay unvalidated until physical NVIDIA GPU inference proof passes"
+    );
+    assert_eq!(
+        win_cuda_target.validation_status,
+        Some(engines::TargetValidationStatus::Experimental)
+    );
+
+    let cpu_target = manifest
+        .targets
+        .iter()
+        .find(|t| t.device == engines::ComputeDevice::Cpu)
+        .expect("TripoSR CPU target");
+    assert!(!cpu_target.validated && !cpu_target.is_target_validated());
+    assert_eq!(
+        cpu_target.validation_status,
+        Some(engines::TargetValidationStatus::Unsupported)
+    );
+
+    let win_x64 = windows_x64_profile();
+    let catalog = catalog::engines(&win_x64);
+    let triposr = catalog
+        .iter()
+        .find(|e| e.id == "triposr")
+        .expect("triposr catalog profile");
+    assert_eq!(triposr.compatibility, "available");
+    assert_eq!(
+        triposr.compatibility_status,
+        engines::CompatibilityStatus::Experimental
+    );
+    assert!(!triposr.requires_cpu_confirmation);
+    assert!(triposr.resource_preflight.passed);
+
+    let demo = catalog
+        .iter()
+        .find(|e| e.id == "demo")
+        .expect("demo catalog profile");
+    assert_eq!(demo.compatibility, "recommended");
+    assert_eq!(
+        demo.compatibility_status,
+        engines::CompatibilityStatus::Supported
+    );
+
+    assert!(engines::resolve("triposr", &win_x64).is_err());
+    let opt_in = engines::resolve_for_request("triposr", &win_x64, true)
+        .expect("opt-in experimental Windows x64 CUDA");
+    assert_eq!(opt_in.device, engines::ComputeDevice::Cuda);
+}
+
+#[test]
+fn windows_x64_runtime_repair_and_uninstall_preserve_library() {
+    use sha2::{Digest, Sha256};
+
+    let root =
+        std::env::temp_dir().join(format!("sculpt-win-x64-lifecycle-{}", uuid::Uuid::new_v4()));
+    let runtime_root = root.join("runtime");
+    let lib_root = root.join("library");
+    std::fs::create_dir_all(lib_root.join("sources")).unwrap();
+    std::fs::write(lib_root.join("library.json"), b"{\"version\":2}").unwrap();
+    std::fs::write(lib_root.join("sources/study.png"), b"source-image").unwrap();
+
+    let spec: serde_json::Value =
+        serde_json::from_str(include_str!("../../../backend/runtime-spec.json")).unwrap();
+    let lock_sha = format!(
+        "{:x}",
+        Sha256::digest(include_bytes!(
+            "../../../backend/requirements.windows-cuda.lock"
+        ))
+    );
+
+    let mut files = serde_json::Map::new();
+    let mut keys: Vec<String> = spec["artifacts"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    keys.push("TripoSR/tsr/system.py".into());
+    keys.push("venv/Scripts/python.exe".into());
+
+    for rel in keys {
+        let path = runtime_root.join(&rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"windows-x64-cuda-fixture").unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let modified = meta
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+        files.insert(
+            rel,
+            serde_json::json!({ "size": meta.len(), "modifiedNs": modified }),
+        );
+    }
+
+    std::fs::create_dir_all(runtime_root.join("package-cache")).unwrap();
+    std::fs::write(
+        runtime_root.join("package-cache/torch-2.8.0+cu126.whl"),
+        b"wheel",
+    )
+    .unwrap();
+    std::fs::create_dir_all(runtime_root.join("tools")).unwrap();
+    std::fs::write(runtime_root.join("tools/uv.exe"), b"uv").unwrap();
+
+    let manifest = serde_json::json!({
+        "version": spec["version"],
+        "engine": "triposr",
+        "runtimeProfile": "windows-x64-cuda",
+        "dependencyLockFile": "requirements.windows-cuda.lock",
+        "dependencyLockSha256": lock_sha,
+        "modelRevision": spec["modelRevision"],
+        "sourceRevision": spec["sourceRevision"],
+        "torchVersion": "2.8.0+cu126",
+        "mpsAvailable": false,
+        "cudaAvailable": true,
+        "cudaVersion": "12.6",
+        "cudaDeviceName": "NVIDIA GeForce RTX 4080",
+        "pythonPlatform": "win-amd64",
+        "pythonArchitecture": "x86_64",
+        "files": files
+    });
+    std::fs::write(
+        runtime_root.join("ready.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let ready = python::inspect(&runtime_root);
+    assert!(ready.installed);
+    assert_eq!(ready.state, "ready");
+    assert_eq!(ready.runtime_profile.as_deref(), Some("windows-x64-cuda"));
+
+    // Repair keeps model weights and wheel cache while clearing venv/source/manifest.
+    setup::uninstall_runtime_files(&runtime_root, true).unwrap();
+    let repairing = python::inspect(&runtime_root);
+    assert!(!repairing.installed);
+    assert_eq!(repairing.state, "repair");
+    assert!(runtime_root.join("models/triposr/model.ckpt").is_file());
+    assert!(runtime_root
+        .join("package-cache/torch-2.8.0+cu126.whl")
+        .is_file());
+    assert_eq!(
+        std::fs::read(lib_root.join("library.json")).unwrap(),
+        b"{\"version\":2}"
+    );
+
+    // Full uninstall clears runtime models/tools/cache while preserving user library data.
+    setup::uninstall_runtime_files(&runtime_root, false).unwrap();
+    let missing = python::inspect(&runtime_root);
+    assert!(!missing.installed);
+    assert_eq!(missing.state, "missing");
+    assert!(!runtime_root.join("models").exists());
+    assert!(!runtime_root.join("tools").exists());
+    assert_eq!(
+        std::fs::read(lib_root.join("sources/study.png")).unwrap(),
+        b"source-image"
+    );
+
+    let _ = std::fs::remove_dir_all(root);
+}

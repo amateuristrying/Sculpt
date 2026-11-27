@@ -10,7 +10,7 @@ Sculpt explicitly separates **Desktop App Shell** validation (installer, native 
 
 | Platform / arch | Package format | Desktop App Shell | Local AI Inference |
 |---|---|---|---|
-| Windows x64 (`x86_64-pc-windows-msvc`) | NSIS per-user EXE (`*_x64-setup.exe`) | Verified (build/install/launch/uninstall tested under x64 emulation; native x64 CI/hardware run pending) | **Experimental / unverified** (TripoSR CUDA/CPU pending validation) |
+| Windows x64 (`x86_64-pc-windows-msvc`) | NSIS per-user EXE (`*_x64-setup.exe`) | Verified under x64 emulation (clean install, upgrade/re-install, launch, and uninstall tested; native x64 hardware/CI run pending) | **Experimental / unverified** (TripoSR CUDA opt-in experimental; physical Windows x64 + NVIDIA GPU inference pending; TripoSR CPU unsupported) |
 | Windows ARM64 (`aarch64-pc-windows-msvc`) | Conditional NSIS per-user EXE (`*_arm64-setup.exe`) — **Beta** | Verified natively on physical Snapdragon Windows 11 ARM64 (`mode=native-arm64`) | **Unsupported / unverified** (no native ARM64 AI inference claim) |
 | Ubuntu 22.04 LTS x64 (`x86_64-unknown-linux-gnu`) | `.deb` only (`*_amd64.deb`) — **Beta** | **Pending** clean Ubuntu 22.04 runner/VM `.deb` build, install, and launch | **Experimental / unverified** on CUDA; **Unsupported** on CPU-only |
 | macOS Apple Silicon (`aarch64-apple-darwin`) | `.app` / `.dmg` (`*_aarch64.dmg`) — **Beta** | **Beta** (ad-hoc signed; clean Mac `.dmg` retest and notarization pending) | **Beta** (Apple Silicon 16 GB+ Metal/MPS TripoSR prototype baseline) |
@@ -29,7 +29,7 @@ npm run desktop:build -- --target aarch64-pc-windows-msvc --bundles nsis
 npm run desktop:verify:windows-arm64
 ```
 
-Replace `aarch64-pc-windows-msvc` / `windows-arm64` with `x86_64-pc-windows-msvc` / `windows-x64` when targeting Windows x64. This produces a per-user NSIS installer (`Sculpt_<version>_arm64-setup.exe` or `Sculpt_<version>_x64-setup.exe`) and stores local library and shell log data under `%LOCALAPPDATA%\com.sculpt.desktop\` (`library\`, `library-development\`, `logs\`). On Windows, local AI reconstruction (TripoSR) remains unvalidated and is not yet claimed as supported; the desktop shells run native host execution, hardware detection, native image import, local library persistence, the Workspace Demo, and GLB/STL export. See [Windows desktop shell notes (x64 & ARM64)](docs/windows-shell.md).
+Replace `aarch64-pc-windows-msvc` / `windows-arm64` with `x86_64-pc-windows-msvc` / `windows-x64` when targeting Windows x64. This produces a per-user NSIS installer (`Sculpt_<version>_arm64-setup.exe` or `Sculpt_<version>_x64-setup.exe`) and stores local library and shell log data under `%LOCALAPPDATA%\com.sculpt.desktop\` (`library\`, `library-development\`, `logs\`). On Windows, local AI reconstruction (TripoSR) remains **Experimental / unverified** (Windows x64 + NVIDIA CUDA 12.6 opt-in experimental pending physical NVIDIA GPU validation; Windows ARM64 and TripoSR CPU unsupported); the desktop shells run native host execution, hardware detection, native image import, local library persistence, the Workspace Demo, and GLB/STL export. See [Windows desktop shell notes (x64 & ARM64)](docs/windows-shell.md).
 
 ## Run on Ubuntu 22.04 LTS x64 (desktop shell, `.deb`)
 
