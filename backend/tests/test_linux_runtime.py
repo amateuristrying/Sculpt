@@ -361,3 +361,67 @@ def test_linux_triposr_rejects_unavailable_cuda_and_unconfirmed_cpu(tmp_path, mo
             tmp_path,
             lambda *_a: None,
         )
+
+
+def test_linux_runtime_repair_detects_corrupt_weights_or_wrong_elf_and_recovers(tmp_path):
+    lockfile = lockfile_for_profile("linux-x64-cuda")
+    files = {}
+    for name in [*SPEC["artifacts"], "TripoSR/tsr/system.py", "venv/bin/python"]:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(_make_elf_header(0x3E) if name == "venv/bin/python" else b"linux fixture")
+        stat = path.stat()
+        files[name] = {"size": stat.st_size, "modifiedNs": stat.st_mtime_ns}
+
+    manifest = {
+        "version": SPEC["version"],
+        "engine": "triposr",
+        "runtimeProfile": "linux-x64-cuda",
+        "dependencyLockFile": "requirements.linux-cuda.lock",
+        "dependencyLockSha256": checksum(lockfile),
+        "modelRevision": SPEC["modelRevision"],
+        "sourceRevision": SPEC["sourceRevision"],
+        "pythonPlatform": "linux-x86_64",
+        "pythonArchitecture": "x86_64",
+        "files": files,
+    }
+    ready = tmp_path / "ready.json"
+    ready.write_text(json.dumps(manifest), encoding="utf-8")
+    assert validate_install(tmp_path)
+
+    # 1. Corrupt model weights -> repair needed
+    ckpt = tmp_path / "models/triposr/model.ckpt"
+    ckpt.write_bytes(b"corrupted weight bytes")
+    assert not validate_install(tmp_path)
+
+    # 2. Repair restores valid weights + manifest -> healthy again
+    ckpt.write_bytes(b"linux fixture")
+    st = ckpt.stat()
+    manifest["files"]["models/triposr/model.ckpt"] = {"size": st.st_size, "modifiedNs": st.st_mtime_ns}
+    ready.write_text(json.dumps(manifest))
+    assert validate_install(tmp_path)
+
+    # 3. Truncated/corrupt ready.json -> fails closed
+    ready.write_text("{broken json", encoding="utf-8")
+    assert not validate_install(tmp_path)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ancestor watchdog test")
+def test_setup_runtime_posix_ancestor_watchdog_detects_exit():
+    import subprocess
+    import time
+
+    # Live ancestor process (grandparent/ancestor via uv run): alive while running, dead after wait()
+    ancestor = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+    try:
+        assert setup_runtime._is_parent_alive(ancestor.pid) is True
+        ancestor.terminate()
+        ancestor.wait(timeout=5)
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline and setup_runtime._is_parent_alive(ancestor.pid):
+            time.sleep(0.05)
+        assert setup_runtime._is_parent_alive(ancestor.pid) is False
+    finally:
+        if ancestor.poll() is None:
+            ancestor.kill()
+            ancestor.wait(timeout=5)

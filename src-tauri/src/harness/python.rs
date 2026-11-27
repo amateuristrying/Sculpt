@@ -458,7 +458,9 @@ mod tests {
     fn setup_cuda_worker_fixture(root: &Path) -> bool {
         use sha2::{Digest, Sha256};
 
-        let Some(sys_python) = super::super::setup::find_executable("python") else {
+        let Some(sys_python) = super::super::setup::find_executable("python")
+            .or_else(|| super::super::setup::find_executable("python3"))
+        else {
             return false;
         };
         std::fs::create_dir_all(root).unwrap();
@@ -476,14 +478,38 @@ mod tests {
         } else {
             "venv/bin/python"
         };
+        let (runtime_profile, lock_file_name, lock_bytes, python_platform, mps_avail, cuda_avail) =
+            if cfg!(target_os = "windows") {
+                (
+                    "windows-x64-cuda",
+                    "requirements.windows-cuda.lock",
+                    include_bytes!("../../../backend/requirements.windows-cuda.lock").as_slice(),
+                    "win-amd64",
+                    false,
+                    true,
+                )
+            } else if cfg!(target_os = "linux") {
+                (
+                    "linux-x64-cuda",
+                    "requirements.linux-cuda.lock",
+                    include_bytes!("../../../backend/requirements.linux-cuda.lock").as_slice(),
+                    "linux-x86_64",
+                    false,
+                    true,
+                )
+            } else {
+                (
+                    "macos-arm64",
+                    "requirements.lock",
+                    include_bytes!("../../../backend/requirements.lock").as_slice(),
+                    "macosx-11.0-arm64",
+                    true,
+                    false,
+                )
+            };
         let spec: serde_json::Value =
             serde_json::from_str(include_str!("../../../backend/runtime-spec.json")).unwrap();
-        let lock_sha = format!(
-            "{:x}",
-            Sha256::digest(include_bytes!(
-                "../../../backend/requirements.windows-cuda.lock"
-            ))
-        );
+        let lock_sha = format!("{:x}", Sha256::digest(lock_bytes));
 
         let mut files = serde_json::Map::new();
         let mut keys: Vec<String> = spec["artifacts"]
@@ -520,17 +546,17 @@ mod tests {
         let manifest = serde_json::json!({
             "version": spec["version"],
             "engine": "triposr",
-            "runtimeProfile": "windows-x64-cuda",
-            "dependencyLockFile": "requirements.windows-cuda.lock",
+            "runtimeProfile": runtime_profile,
+            "dependencyLockFile": lock_file_name,
             "dependencyLockSha256": lock_sha,
             "modelRevision": spec["modelRevision"],
             "sourceRevision": spec["sourceRevision"],
             "torchVersion": "2.8.0+cu126",
-            "mpsAvailable": false,
-            "cudaAvailable": true,
+            "mpsAvailable": mps_avail,
+            "cudaAvailable": cuda_avail,
             "cudaVersion": "12.6",
             "cudaDeviceName": "NVIDIA GeForce RTX 4080",
-            "pythonPlatform": "win-amd64",
+            "pythonPlatform": python_platform,
             "pythonArchitecture": "x86_64",
             "files": files
         });
@@ -540,6 +566,14 @@ mod tests {
         )
         .unwrap();
         true
+    }
+
+    fn fixture_device() -> &'static str {
+        if cfg!(target_os = "macos") {
+            "mps"
+        } else {
+            "cuda"
+        }
     }
 
     #[test]
@@ -566,6 +600,7 @@ mod tests {
         let glb_bytes = super::super::assets::test_triangle_glb();
         let worker_script = root.join("test_worker.py");
         let glb_literal = format!("{:?}", glb_bytes);
+        let target_device = fixture_device();
         std::fs::write(
             &worker_script,
             format!(
@@ -576,11 +611,11 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--request', required=True)
 args = parser.parse_args()
 req = json.loads(Path(args.request).read_text())
-assert req['device'] == 'cuda'
+assert req['device'] == '{target_device}'
 Path(req['outputPath']).write_bytes(bytes({glb_literal}))
 print(json.dumps({{'protocol': 1, 'type': 'accepted', 'job_id': req['jobId']}}), flush=True)
-print(json.dumps({{'protocol': 1, 'type': 'progress', 'job_id': req['jobId'], 'stage': 'geometry', 'progress': 50.0, 'message': 'Running CUDA proof'}}), flush=True)
-print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': req['jobId'], 'artifacts': [req['outputPath']], 'metrics': {{'engine': 'triposr', 'device': 'cuda', 'cudaVersion': '12.6', 'torchVersion': '2.8.0+cu126', 'faces': 1, 'vertices': 3, 'totalSeconds': 0.1}}}}), flush=True)
+print(json.dumps({{'protocol': 1, 'type': 'progress', 'job_id': req['jobId'], 'stage': 'geometry', 'progress': 50.0, 'message': 'Running proof'}}), flush=True)
+print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': req['jobId'], 'artifacts': [req['outputPath']], 'metrics': {{'engine': 'triposr', 'device': '{target_device}', 'cudaVersion': '12.6', 'torchVersion': '2.8.0+cu126', 'faces': 1, 'vertices': 3, 'totalSeconds': 0.1}}}}), flush=True)
 "#
             ),
         )
@@ -615,14 +650,14 @@ print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': req['jobId'], 'art
             request,
             context,
             None,
-            "cuda",
+            target_device,
             None,
         )
         .expect("worker launch succeeds with valid GLB");
 
         assert!(!asset.simulated);
         let metrics = asset.metrics.expect("asset metrics");
-        assert_eq!(metrics["device"], "cuda");
+        assert_eq!(metrics["device"], target_device);
         assert_eq!(metrics["cudaVersion"], "12.6");
         assert_eq!(metrics["sourceSha256"], source_sha);
         assert!(job_dir.join("mesh.glb").is_file());
@@ -830,7 +865,7 @@ print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': jid, 'artifacts': 
             request,
             context,
             None,
-            "cuda",
+            fixture_device(),
             None,
         )
         .expect("streaming worker succeeds");
@@ -979,7 +1014,7 @@ time.sleep(20)
             request.clone(),
             context,
             None,
-            "cuda",
+            fixture_device(),
             None,
         )
         .unwrap_err();
@@ -990,6 +1025,29 @@ time.sleep(20)
             .unwrap()
             .iter()
             .any(|e| e.stage == "cancelled"));
+
+        #[cfg(unix)]
+        {
+            let pid: libc::pid_t = std::fs::read_to_string(&child_pid_file)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let mut exited = false;
+            for _ in 0..40 {
+                let res = unsafe { libc::kill(pid, 0) };
+                if res == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+                {
+                    exited = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            assert!(
+                exited,
+                "Worker child PID {pid} survived Unix process-group cancellation!"
+            );
+        }
 
         #[cfg(windows)]
         {
@@ -1103,12 +1161,88 @@ print(json.dumps({'protocol': 1, 'type': 'result', 'job_id': req['jobId'], 'arti
                 request,
                 context,
                 None,
-                "cuda",
+                fixture_device(),
                 None,
             )
             .unwrap_err();
             assert!(err.contains(expected), "{label}: {err}");
         }
+
+        let _ = std::fs::remove_dir_all(temp_root);
+    }
+
+    #[test]
+    fn worker_stderr_goes_to_log_without_polluting_stdout_protocol() {
+        use std::sync::{atomic::AtomicBool, Arc};
+
+        let temp_root =
+            std::env::temp_dir().join(format!("sculpt — stderr café {}", uuid::Uuid::new_v4()));
+        let runtime_root = temp_root.join("runtime");
+        if !setup_cuda_worker_fixture(&runtime_root) {
+            return;
+        }
+        let job_dir = temp_root.join("job — output");
+        let source_path = temp_root.join("source — café.png");
+        std::fs::write(&source_path, b"img").unwrap();
+        let source_sha = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(b"img"));
+        let glb_bytes = super::super::assets::test_triangle_glb();
+        let glb_literal = format!("{:?}", glb_bytes);
+        let worker_script = temp_root.join("stderr_worker.py");
+        std::fs::write(
+            &worker_script,
+            format!(
+                r#"import argparse, json, sys
+from pathlib import Path
+
+p = argparse.ArgumentParser()
+p.add_argument('--request', required=True)
+a = p.parse_args()
+req = json.loads(Path(a.request).read_text(encoding='utf-8'))
+print("diagnostic line on stderr 1", file=sys.stderr, flush=True)
+print(json.dumps({{'protocol': 1, 'type': 'accepted', 'job_id': req['jobId']}}), flush=True)
+print("diagnostic line on stderr 2", file=sys.stderr, flush=True)
+Path(req['outputPath']).write_bytes(bytes({glb_literal}))
+print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': req['jobId'], 'artifacts': [req['outputPath']], 'metrics': {{'engine': 'triposr', 'faces': 1, 'vertices': 3}}}}), flush=True)
+"#
+            ),
+        )
+        .unwrap();
+
+        let context = JobContext {
+            id: uuid::Uuid::new_v4().to_string(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new(|_| {}),
+        };
+        let request = GenerationRequest {
+            engine_id: "triposr".into(),
+            image_name: "source — café.png".into(),
+            source_id: Some("src-1".into()),
+            mask_sha256: None,
+            geometry: GeometryQuality::Draft,
+            background: BackgroundMode::Keep,
+            parent_asset_id: None,
+            refinement: None,
+            allow_experimental: true,
+            allow_cpu_fallback: false,
+        };
+        let asset = run_worker(
+            &runtime_root,
+            &worker_script,
+            &source_path,
+            &source_sha,
+            &job_dir,
+            request,
+            context,
+            None,
+            fixture_device(),
+            None,
+        )
+        .expect("worker succeeds with stderr diagnostics");
+        assert!(!asset.simulated);
+        let worker_log = std::fs::read_to_string(job_dir.join("worker.log")).unwrap();
+        assert!(worker_log.contains("diagnostic line on stderr 1"));
+        assert!(worker_log.contains("diagnostic line on stderr 2"));
+        assert!(job_dir.join("mesh.glb").is_file());
 
         let _ = std::fs::remove_dir_all(temp_root);
     }

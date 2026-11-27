@@ -1536,4 +1536,116 @@ mod tests {
         drop(library);
         assert!(Library::open(fixture.0.clone()).is_ok());
     }
+
+    #[test]
+    fn killed_owner_lock_recovers_on_next_open() {
+        const CHILD_HOLD_ROOT: &str = "SCULPT_LIBRARY_LOCK_HOLD_ROOT";
+        if let Some(root) = std::env::var_os(CHILD_HOLD_ROOT) {
+            let _library = Library::open(PathBuf::from(root)).expect("child opens library lock");
+            println!("LOCK_HELD");
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            return;
+        }
+
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+
+        let fixture = Fixture::new();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "harness::library::tests::killed_owner_lock_recovers_on_next_open",
+                "--nocapture",
+            ])
+            .env(CHILD_HOLD_ROOT, &fixture.0)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        let stdout = child.stdout.take().unwrap();
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let read = reader.read_line(&mut line).unwrap();
+            assert!(read > 0, "Child exited before acquiring library lock");
+            if line.contains("LOCK_HELD") {
+                break;
+            }
+        }
+
+        // While the child holds .library.lock, a second owner must be rejected.
+        assert!(Library::open(fixture.0.clone()).is_err());
+
+        // Abruptly kill the lock owner, leaving .library.lock on disk.
+        child.kill().unwrap();
+        let _ = child.wait();
+        assert!(fixture.0.join(".library.lock").is_file());
+
+        // OS releases flock/LockFileEx on process death; next open recovers cleanly.
+        let recovered = Library::open(fixture.0.clone()).expect("lock recovers after owner kill");
+        drop(recovered);
+    }
+
+    #[test]
+    fn library_atomic_save_and_recovery_with_spaces_unicode_and_xdg_style_paths() {
+        let base = std::env::temp_dir().join(format!("sculpt — café xdg {}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&base).unwrap();
+
+        #[cfg(unix)]
+        let lib_parent = {
+            let real_xdg = base.join("real xdg data");
+            fs::create_dir_all(&real_xdg).unwrap();
+            let xdg_link = base.join("xdg-link");
+            std::os::unix::fs::symlink(&real_xdg, &xdg_link).unwrap();
+            xdg_link
+        };
+        #[cfg(not(unix))]
+        let lib_parent = base.join("xdg data");
+
+        let lib_root = lib_parent.join("com.sculpt.desktop").join("library");
+        let mut library = Library::open(lib_root.clone()).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let lock_mode = fs::metadata(lib_root.join(".library.lock"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            let snap_mode = fs::metadata(lib_root.join("library.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(lock_mode, 0o600);
+            assert_eq!(snap_mode, 0o600);
+        }
+
+        let src = source(&mut library);
+        let interrupted = id();
+        library
+            .begin_job(&interrupted, request(Some(&src)))
+            .unwrap();
+        drop(library);
+
+        let mut recovered = Library::open(lib_root.clone()).unwrap();
+        assert_eq!(
+            recovered.job(&interrupted).unwrap().state,
+            JobState::Interrupted
+        );
+        let completed = completed_reconstruction(&mut recovered, &src);
+        assert!(recovered.asset_path(&completed).unwrap().is_file());
+        // No leftover .library-*.tmp files remain after atomic commit.
+        let leftover_tmps: Vec<_> = fs::read_dir(&lib_root)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftover_tmps.is_empty(), "{leftover_tmps:?}");
+
+        drop(recovered);
+        let _ = fs::remove_dir_all(&base);
+    }
 }

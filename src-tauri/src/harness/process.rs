@@ -633,4 +633,101 @@ time.sleep(20)
             }
         }
     }
+
+    #[cfg(unix)]
+    fn wait_for_unix_pid_exit(pid: libc::pid_t, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let res = unsafe { libc::kill(pid, 0) };
+            if res == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_process_group_terminates_descendant_tree() {
+        use std::sync::{atomic::AtomicU32, Arc};
+
+        let child_pid = Arc::new(AtomicU32::new(0));
+        let child_pid_clone = Arc::clone(&child_pid);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancelled_clone = Arc::clone(&cancelled);
+        let started = Instant::now();
+
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 20 & echo CHILD_PID:$!; wait"]);
+
+        let error = run(&mut cmd, &cancelled, Duration::from_secs(5), move |line| {
+            if let Some(pid_str) = line.strip_prefix("CHILD_PID:") {
+                if let Ok(pid) = pid_str.trim().parse::<u32>() {
+                    child_pid_clone.store(pid, Ordering::Relaxed);
+                    cancelled_clone.store(true, Ordering::Relaxed);
+                }
+            }
+            Ok(())
+        })
+        .unwrap_err();
+
+        assert!(error.contains("cancelled"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(3));
+
+        let pid = child_pid.load(Ordering::Relaxed);
+        assert_ne!(pid, 0, "Child PID should have been reported");
+        assert!(
+            wait_for_unix_pid_exit(pid as libc::pid_t, Duration::from_secs(1)),
+            "Descendant process {pid} survived Unix process-group cancellation!"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_process_group_terminates_multilevel_tree_on_timeout() {
+        use std::sync::{Arc, Mutex};
+
+        let pids = Arc::new(Mutex::new(Vec::<u32>::new()));
+        let pids_clone = Arc::clone(&pids);
+        let started = Instant::now();
+
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "/bin/sh -c 'sleep 20 & echo GRANDCHILD_PID:$!; wait' & echo CHILD_PID:$!; wait",
+        ]);
+
+        let error = run(
+            &mut cmd,
+            &AtomicBool::new(false),
+            Duration::from_millis(800),
+            move |line| {
+                if let Some(pid_str) = line
+                    .strip_prefix("CHILD_PID:")
+                    .or_else(|| line.strip_prefix("GRANDCHILD_PID:"))
+                {
+                    if let Ok(pid) = pid_str.trim().parse::<u32>() {
+                        pids_clone.lock().unwrap().push(pid);
+                    }
+                }
+                Ok(())
+            },
+        )
+        .unwrap_err();
+
+        assert!(error.contains("timed out"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let recorded = pids.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 2, "Expected child and grandchild PIDs");
+
+        for pid in recorded {
+            assert!(
+                wait_for_unix_pid_exit(pid as libc::pid_t, Duration::from_secs(1)),
+                "Descendant process {pid} survived Unix process-group timeout cleanup!"
+            );
+        }
+    }
 }

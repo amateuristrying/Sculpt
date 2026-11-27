@@ -609,3 +609,142 @@ fn wsl2_ubuntu_arm64_snapdragon_and_x64_cuda_passthrough_probes() {
         engines::CompatibilityStatus::Unsupported
     );
 }
+
+#[test]
+fn linux_runtime_repair_and_uninstall_preserve_library_and_xdg_paths() {
+    use sha2::{Digest, Sha256};
+    use std::time::UNIX_EPOCH;
+
+    let xdg_root =
+        std::env::temp_dir().join(format!("sculpt linux xdg — café {}", uuid::Uuid::new_v4()));
+    let app_data = xdg_root.join("com.sculpt.desktop");
+    let lib_root = app_data.join("library");
+    let runtime_root = app_data.join("runtime");
+
+    assert_eq!(
+        paths::python_executable_for_platform(&runtime_root, false),
+        runtime_root.join("venv").join("bin").join("python")
+    );
+    assert_eq!(
+        paths::log_dir_for_base(&app_data.join("logs"), false),
+        app_data.join("logs")
+    );
+    assert_eq!(
+        paths::log_dir_for_base(&app_data.join("logs"), true),
+        app_data.join("logs").join("development")
+    );
+
+    let mut library = Library::open(lib_root.clone()).unwrap();
+    let png_16x16 = {
+        use base64::Engine;
+        use image::{ImageBuffer, ImageFormat, Rgba};
+        let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
+            ImageBuffer::from_pixel(16, 16, Rgba([120, 170, 210, 255]));
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut cursor, ImageFormat::Png).unwrap();
+        format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(cursor.into_inner())
+        )
+    };
+    let source_dir = library.source_directory().unwrap();
+    let record = decode_source("café.png".into(), &png_16x16, &source_dir).unwrap();
+    let source_id = record.asset.id.clone();
+    library.register_source(record).unwrap();
+    drop(library);
+
+    let library_json_before = std::fs::read(lib_root.join("library.json")).unwrap();
+
+    let spec: serde_json::Value =
+        serde_json::from_str(include_str!("../../../backend/runtime-spec.json")).unwrap();
+    let linux_lock_sha = format!(
+        "{:x}",
+        Sha256::digest(include_bytes!(
+            "../../../backend/requirements.linux-cuda.lock"
+        ))
+    );
+    let mut files = serde_json::Map::new();
+    let mut keys: Vec<String> = spec["artifacts"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    keys.push("TripoSR/tsr/system.py".into());
+    keys.push("venv/bin/python".into());
+    for rel in keys {
+        let path = runtime_root.join(&rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"linux runtime fixture").unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let modified = meta
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+        files.insert(
+            rel,
+            serde_json::json!({ "size": meta.len(), "modifiedNs": modified }),
+        );
+    }
+    std::fs::create_dir_all(paths::cache_dir(&runtime_root)).unwrap();
+    std::fs::write(
+        paths::cache_dir(&runtime_root).join("torch-cu126.whl"),
+        b"cached wheel",
+    )
+    .unwrap();
+    let manifest = serde_json::json!({
+        "version": spec["version"],
+        "engine": "triposr",
+        "runtimeProfile": "linux-x64-cuda",
+        "dependencyLockFile": "requirements.linux-cuda.lock",
+        "dependencyLockSha256": linux_lock_sha,
+        "modelRevision": spec["modelRevision"],
+        "sourceRevision": spec["sourceRevision"],
+        "torchVersion": "2.8.0+cu126",
+        "mpsAvailable": false,
+        "cudaAvailable": true,
+        "pythonPlatform": "linux-x86_64",
+        "pythonArchitecture": "x86_64",
+        "files": files
+    });
+    std::fs::write(
+        runtime_root.join("ready.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(python::inspect(&runtime_root).state, "ready");
+
+    // Tamper with model weight -> state degrades to "repair"
+    std::fs::write(
+        runtime_root.join("models/triposr/model.ckpt"),
+        b"corrupted weight bytes",
+    )
+    .unwrap();
+    assert_eq!(python::inspect(&runtime_root).state, "repair");
+
+    // Repair keeps models & package-cache while cleaning venv/TripoSR/ready.json
+    setup::uninstall_runtime_files(&runtime_root, true).unwrap();
+    assert_eq!(python::inspect(&runtime_root).state, "repair");
+    assert!(!runtime_root.join("ready.json").exists());
+    assert!(!runtime_root.join("venv").exists());
+    assert!(!runtime_root.join("TripoSR").exists());
+    assert!(runtime_root.join("models/triposr/model.ckpt").is_file());
+    assert!(paths::cache_dir(&runtime_root)
+        .join("torch-cu126.whl")
+        .is_file());
+
+    // Full uninstall cleans models and package-cache without touching XDG library
+    setup::uninstall_runtime_files(&runtime_root, false).unwrap();
+    assert_eq!(python::inspect(&runtime_root).state, "missing");
+    assert_eq!(
+        std::fs::read(lib_root.join("library.json")).unwrap(),
+        library_json_before
+    );
+    let reopened = Library::open(lib_root).unwrap();
+    assert!(reopened.source(&source_id).is_ok());
+
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(xdg_root);
+}

@@ -52,8 +52,8 @@ mount | grep -E ' / | /mnt/c '
 Why Linux `ext4` vs `/mnt/c/` matters:
 
 - **Build & I/O performance:** Cargo (`src-tauri/target`), `node_modules`, Vite bundling, and Python venv creation are substantially slower over the 9p `/mnt/c/` bridge.
-- **POSIX permissions & symlinks:** `ext4` preserves POSIX executable bits (`chmod +x` on `venv/bin/python` and helper scripts) and symlinks reliably. Default `/mnt/c/` DrvFS mounts without `metadata` can flatten mode bits or interfere with executable checks.
-- **File locking & atomic writes:** Sculpt's library lock (`.library.lock`) and atomic manifest replacement rely on POSIX filesystem semantics that behave natively on `ext4`, not across Windows/9p DrvFS caching.
+- **POSIX permissions & symlinks:** `ext4` preserves POSIX executable bits (`chmod +x` on `venv/bin/python` and helper scripts), private `0600` file modes (`library.json`, `.library.lock`, `.library-*.tmp`), and symlinks reliably. Without an explicit WSL `/etc/wsl.conf` `metadata` mount option, default `/mnt/c/` DrvFS ignores `chmod 0600` (files remain `0777`) and can interfere with executable checks.
+- **File locking & atomic writes:** Sculpt's library lock (`.library.lock` via `flock(LOCK_EX | LOCK_NB)`) and atomic manifest replacement (`fs::rename` + `fs::File::sync_all` on the file and parent directory) rely on POSIX filesystem semantics that behave natively on `ext4`. While `flock` synchronizes Linux processes inside WSL2, POSIX `flock` on `/mnt/c/` DrvFS is **not** shared with Windows host `LockFileEx` processes (do not open the same library directory concurrently from Windows and WSL2).
 - **Line endings:** Shell scripts such as `scripts/verify-ubuntu-deb-install.sh` and `scripts/wsl2-smoke.sh` require LF (`\n`) line endings. Running across `/mnt/c/` with Windows CRLF checkout settings can break `bash` execution.
 - **Read-only cross-mount smoke exception:** Lightweight pure-Python smoke checks (`PYTHONDONTWRITEBYTECODE=1`, writing scratch outputs only to `/tmp`) can safely inspect a checkout mounted at `/mnt/c/...` without modifying Windows host files.
 
@@ -138,7 +138,13 @@ What `scripts/wsl2-smoke.sh` checks:
 1. Verifies Linux `Ubuntu 22.04` (`/etc/os-release`), reports `uname -m` (`x86_64` vs `aarch64`), root filesystem mount (`ext4` vs `9p` DrvFS warning), user UID/permissions, WSLg variables (`DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`), `/dev/dxg`, `/usr/lib/wsl/lib/libcuda.so.1`, and `nvidia-smi`.
 2. Syntax-checks `scripts/verify-ubuntu-deb-install.sh` (`bash -n`) and `scripts/wsl2-smoke.sh` (`bash -n`) and compiles all Python backend modules (`python3 -B` into a `/tmp` directory so no `__pycache__` is created).
 3. Verifies ELF header inspection (`read_elf_machine`), `runtime_profile_name()`, `has_linux_cuda_driver()`, and strict `arm64` rejection for `linux-x64-cuda`.
-4. Executes live `backend/worker.py` smoke checks in `/tmp` (missing-runtime NDJSON `accepted` + `error` protocol sequence with zero `.glb` output, and `SCULPT_PARENT_PID=0` exit `130` parent-death guard) without downloading weights or using CUDA.
+4. Executes live `backend/worker.py` and recovery smoke checks in `/tmp` (`ext4`) without downloading weights or using CUDA:
+   - Missing-runtime NDJSON `accepted` + `error` protocol sequence with zero `.glb` output, and `SCULPT_PARENT_PID=0` exit `130` parent-death guard.
+   - Live parent-death watchdog (`start_parent_watchdog`) and POSIX process-group `killpg(SIGTERM)` cleanup of worker + descendant processes with zero orphans.
+   - `stdout` vs `stderr` stream isolation (`print()` redirected to `stderr`, NDJSON-only `stdout`) using spaces and Unicode paths.
+   - `atomic_write_bytes` atomic commit and interrupted `os.replace` rollback on `ext4` with zero leftover `.tmp` files.
+   - POSIX `flock(LOCK_EX | LOCK_NB)` `.library.lock` (`0o600`) contention and `SIGKILL` crash lock recovery on `ext4`.
+   - `validate_install` runtime corruption and repair detection.
 5. If `pytest` is installed in the WSL2 environment, runs the non-ML contract test suite (`test_protocol.py`, `test_linux_runtime.py`, `test_worker.py`, `test_health.py`, `test_files.py`, `test_memory.py`).
 
 ### B. Full `x86_64` WSL2 shell, UI, and `.deb` smoke checks (on `x86_64` WSL2 inside `ext4` `~/sculpt`)

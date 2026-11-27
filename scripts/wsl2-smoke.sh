@@ -150,6 +150,244 @@ with tempfile.TemporaryDirectory(prefix="sculpt-wsl2-smoke-") as td:
     )
     assert dead_res.returncode == 130, f"Expected exit 130 when parent PID is dead, got {dead_res.returncode}"
     print("worker_protocol_smoke: ok (missing-runtime + parent-death)")
+
+    # --- v0.6.3 Linux/POSIX process-group, stdout/stderr, atomic save, flock recovery & repair smoke ---
+    import fcntl
+    import selectors
+    import signal
+    import time
+    from sculpt_backend.config import SPEC, lockfile_for_profile
+    from sculpt_backend.files import atomic_write_bytes
+    from sculpt_backend.health import checksum, validate_install
+
+    # 1. Parent-death watchdog kills worker session group + descendant (EOF on inherited pipe)
+    child_code = """
+import os, subprocess, sys, time
+from worker import start_parent_watchdog
+start_parent_watchdog()
+subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+print(os.getpid(), flush=True)
+time.sleep(30)
+"""
+    parent_code = f"""
+import os, subprocess, sys, time
+subprocess.Popen([sys.executable, '-c', {child_code!r}],
+                 start_new_session=True,
+                 env={{**os.environ, 'SCULPT_PARENT_PID': str(os.getpid())}})
+time.sleep(30)
+"""
+    parent_proc = subprocess.Popen(
+        [sys.executable, "-c", parent_code],
+        cwd=backend_dir,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    worker_pid = None
+    try:
+        with selectors.DefaultSelector() as sel:
+            sel.register(parent_proc.stdout, selectors.EVENT_READ)
+            assert sel.select(timeout=5), "Watchdog worker did not start"
+        worker_pid = int(parent_proc.stdout.readline().strip())
+        parent_proc.terminate()
+        parent_proc.wait(timeout=5)
+        out_p, err_p = parent_proc.communicate(timeout=5)
+        assert out_p == "" and err_p == "", f"Unexpected output after parent death: {out_p!r} {err_p!r}"
+    finally:
+        if parent_proc.poll() is None:
+            parent_proc.kill()
+            parent_proc.wait(timeout=5)
+        if worker_pid is not None:
+            try:
+                os.killpg(worker_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    # 2. Explicit process-group SIGTERM cleans up descendant process without orphans
+    desc_pid_file = td_path / "descendant.pid"
+    pg_code = f"""
+import subprocess, sys, time
+from pathlib import Path
+proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+Path({str(desc_pid_file)!r}).write_text(str(proc.pid), encoding='utf-8')
+print('READY', flush=True)
+time.sleep(30)
+"""
+    leader = subprocess.Popen(
+        [sys.executable, "-c", pg_code],
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    desc_pid = None
+    try:
+        assert leader.stdout.readline().strip() == "READY"
+        desc_pid = int(desc_pid_file.read_text(encoding="utf-8").strip())
+        os.killpg(leader.pid, signal.SIGTERM)
+        leader.wait(timeout=5)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            try:
+                os.kill(desc_pid, 0)
+                time.sleep(0.05)
+            except ProcessLookupError:
+                break
+        else:
+            raise AssertionError(f"Descendant PID {desc_pid} survived killpg(SIGTERM)")
+    finally:
+        if leader.poll() is None:
+            os.killpg(leader.pid, signal.SIGKILL)
+            leader.wait(timeout=5)
+        if desc_pid is not None:
+            try:
+                os.kill(desc_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    print("process_group_cleanup_smoke: ok (parent-death + killpg)")
+
+    # 3. Worker stdout vs stderr isolation with spaces + Unicode paths
+    unicode_dir = td_path / "sculpt — café workspace"
+    unicode_dir.mkdir(parents=True, exist_ok=True)
+    stub_pkg = td_path / "stub_mods" / "sculpt_backend"
+    stub_pkg.mkdir(parents=True, exist_ok=True)
+    (stub_pkg / "__init__.py").write_text(
+        f"import pathlib\n__path__.append({str(backend_dir / 'sculpt_backend')!r})\n",
+        encoding="utf-8",
+    )
+    (stub_pkg / "triposr.py").write_text(
+        "def generate(req, root, emit):\n"
+        "    print('STDERR_REDIRECT_CHECK')\n"
+        "    emit('geometry', 50.0, 'WSL2 stubbed step')\n"
+        "    out = __import__('pathlib').Path(req['outputPath'])\n"
+        "    out.parent.mkdir(parents=True, exist_ok=True)\n"
+        "    out.write_bytes(b'glTF\\x02\\x00\\x00\\x00\\x14\\x00\\x00\\x00')\n"
+        "    return {'engine': 'triposr', 'faces': 1, 'vertices': 3}\n",
+        encoding="utf-8",
+    )
+    rt_unicode = unicode_dir / "runtime"
+    rt_files = {}
+    for rel in [*SPEC["artifacts"], "TripoSR/tsr/system.py", "venv/bin/python"]:
+        f = rt_unicode / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"fixture")
+        st = f.stat()
+        rt_files[rel] = {"size": st.st_size, "modifiedNs": st.st_mtime_ns}
+    default_lock = lockfile_for_profile("default")
+    (rt_unicode / "ready.json").write_text(
+        json.dumps(
+            {
+                "version": SPEC["version"],
+                "engine": "triposr",
+                "runtimeProfile": "default",
+                "dependencyLockFile": default_lock.name,
+                "dependencyLockSha256": checksum(default_lock),
+                "modelRevision": SPEC["modelRevision"],
+                "sourceRevision": SPEC["sourceRevision"],
+                "files": rt_files,
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_glb = unicode_dir / "job out" / "mesh.glb"
+    uni_req = unicode_dir / "request.json"
+    uni_req.write_text(json.dumps({"jobId": "wsl2-uni-1", "outputPath": str(out_glb)}), encoding="utf-8")
+    uni_res = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; "
+                f"sys.path[:0] = [{str(td_path / 'stub_mods')!r}, {str(backend_dir)!r}]; "
+                "import worker; "
+                f"sys.argv = ['worker.py', '--request', {str(uni_req)!r}]; "
+                "raise SystemExit(worker.main())"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "SCULPT_RUNTIME_DIR": str(rt_unicode),
+            "SCULPT_RUNTIME_PROFILE": "default",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        },
+        timeout=10,
+    )
+    assert uni_res.returncode == 0, uni_res.stderr
+    assert "STDERR_REDIRECT_CHECK" in uni_res.stderr
+    assert "STDERR_REDIRECT_CHECK" not in uni_res.stdout
+    uni_events = [json.loads(line) for line in uni_res.stdout.strip().splitlines() if line.strip()]
+    assert [e["type"] for e in uni_events] == ["accepted", "progress", "result"]
+    assert out_glb.is_file()
+    print("worker_stdout_stderr_unicode_smoke: ok")
+
+    # 4. Atomic save + interrupted write preservation on ext4
+    atomic_target = unicode_dir / "atomic — café.glb"
+    atomic_write_bytes(atomic_target, b"complete-v1")
+    assert atomic_target.read_bytes() == b"complete-v1"
+    orig_replace = os.replace
+    try:
+        def fail_replace(*_args):
+            raise OSError("simulated interruption")
+        os.replace = fail_replace
+        try:
+            atomic_write_bytes(atomic_target, b"partial-v2")
+            raise AssertionError("Expected simulated replace failure")
+        except OSError:
+            pass
+    finally:
+        os.replace = orig_replace
+    assert atomic_target.read_bytes() == b"complete-v1"
+    assert not [p for p in unicode_dir.iterdir() if p.name.endswith(".tmp")]
+    print("atomic_save_ext4_smoke: ok")
+
+    # 5. POSIX flock .library.lock contention + SIGKILL lock recovery on ext4
+    lock_path = unicode_dir / ".library.lock"
+    holder_code = f"""
+import fcntl, os, time
+fd = os.open({str(lock_path)!r}, os.O_CREAT | os.O_RDWR, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+print('LOCKED', flush=True)
+time.sleep(30)
+"""
+    holder = subprocess.Popen(
+        [sys.executable, "-c", holder_code],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "LOCKED"
+        if td_path.as_posix().startswith("/tmp"):
+            assert (lock_path.stat().st_mode & 0o777) == 0o600
+        fd2 = os.open(lock_path, os.O_RDWR)
+        try:
+            try:
+                fcntl.flock(fd2, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                raise AssertionError("Second process unexpectedly acquired active flock")
+            except BlockingIOError:
+                pass
+        finally:
+            os.close(fd2)
+        holder.kill()
+        holder.wait(timeout=5)
+        fd3 = os.open(lock_path, os.O_RDWR)
+        try:
+            fcntl.flock(fd3, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd3)
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+            holder.wait(timeout=5)
+    print("posix_flock_recovery_smoke: ok")
+
+    # 6. Runtime corruption/repair detection
+    assert validate_install(rt_unicode)
+    (rt_unicode / "models/triposr/model.ckpt").write_bytes(b"tampered")
+    assert not validate_install(rt_unicode)
+    print("runtime_repair_detection_smoke: ok")
 PYEOF
 
 if python3 -m pytest --version >/dev/null 2>&1; then

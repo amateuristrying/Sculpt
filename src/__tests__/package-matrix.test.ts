@@ -234,6 +234,9 @@ describe('Minimal package matrix verifiers (Windows NSIS & macOS Apple Silicon D
     expect(smokeScript).toContain('/usr/lib/wsl/lib/libcuda.so.1')
     expect(smokeScript).toContain('WEBKIT_DISABLE_DMABUF_RENDERER=1')
     expect(smokeScript).toContain('aarch64')
+    expect(smokeScript).toContain('process_group_cleanup_smoke')
+    expect(smokeScript).toContain('posix_flock_recovery_smoke')
+    expect(smokeScript).toContain('atomic_save_ext4_smoke')
     expect(smokeScript).not.toContain(PRIVATE_PLANNING_DIR)
 
     const readme = readFileSync(join(REPO_ROOT, 'README.md'), 'utf8')

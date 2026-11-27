@@ -284,7 +284,7 @@ jobs:
         run: |
           python -B -c "import pathlib, py_compile, tempfile; td = tempfile.TemporaryDirectory(); [py_compile.compile(str(p), cfile=str(pathlib.Path(td.name) / (p.name + 'c')), doraise=True) for p in [pathlib.Path('backend/setup_runtime.py'), pathlib.Path('backend/download_models.py'), pathlib.Path('backend/worker.py'), *pathlib.Path('backend/sculpt_backend').glob('*.py')]]"
           python -m pip install pytest
-          python -m pytest backend/tests/test_protocol.py backend/tests/test_linux_runtime.py backend/tests/test_health.py backend/tests/test_files.py backend/tests/test_memory.py -q
+          python -m pytest backend/tests/test_protocol.py backend/tests/test_linux_runtime.py backend/tests/test_worker.py backend/tests/test_health.py backend/tests/test_files.py backend/tests/test_memory.py -q
       - name: Build, verify, and audit Ubuntu 22.04 x64 candidate .deb
         run: |
           npm run desktop:build -- --target x86_64-unknown-linux-gnu --bundles deb

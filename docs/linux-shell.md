@@ -109,7 +109,7 @@ sudo apt-get remove -y sculpt
 - `dpkg-deb -f` reports matching version, `amd64` architecture, `graphics` section, `optional` priority, and WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`) + GTK 3 (`libgtk-3-0`) dependencies (rejecting legacy WebKitGTK 4.0).
 - `dpkg-deb -c` confirms `/usr/bin/sculpt`, the `.desktop` entry under `/usr/share/applications/`, PNG hicolor icons under `/usr/share/icons/hicolor/`, and all 23 `LICENSE` and `backend/` resources.
 
-## Linux storage and logs
+## Linux storage, locking, and worker recovery
 
 Packaged Linux builds follow XDG user directories (`$XDG_DATA_HOME/com.sculpt.desktop/`, defaulting to `~/.local/share/com.sculpt.desktop/`):
 
@@ -117,3 +117,9 @@ Packaged Linux builds follow XDG user directories (`$XDG_DATA_HOME/com.sculpt.de
 - `library-development/` — separate library directory used by debug/dev builds
 - `logs/sculpt.log` — bounded privacy-safe desktop shell lifecycle log (rotates to `sculpt.prev.log` at 2 MB; excludes user images, masks, prompts, and personal file names)
 - `runtime/` — reserved for local inference runtime files (`~/.local/share/com.sculpt.desktop/runtime/` in packaged builds, `.sculpt-runtime/` in debug builds, or `SCULPT_RUNTIME_DIR`)
+
+Linux process supervision and library recovery guarantees:
+
+- **Worker process-group cleanup:** Rust spawns workers and runtime installers in their own POSIX process group (`process_group(0)`), redirects library `stdout` to `stderr` (`worker.log` / `setup.log`), bounds `stdout` NDJSON lines, and sends `SIGTERM` followed by `SIGKILL` to `-pgid` on cancellation, timeout, or drop so child and grandchild processes cannot remain orphaned. `worker.py` and `setup_runtime.py` also run parent-death watchdogs (`SCULPT_PARENT_PID`) that terminate their group if the host exits abruptly.
+- **Atomic writes & `.library.lock` recovery:** `library.json` and generated artifacts write to temporary files with `0600` permissions (`O_NOFOLLOW`), flush file and directory descriptors (`sync_all`), and commit via POSIX `rename` (`atomic_replace`). `.library.lock` uses non-blocking `flock(LOCK_EX | LOCK_NB)` with `O_NOFOLLOW`; if a previous app process crashes or is killed (`SIGKILL`), the Linux kernel releases the `flock` immediately and the next `Library::open` marks leftover `Running` jobs as `Interrupted` without manual lock deletion.
+- **Symlink & repair boundaries:** Symlinked library roots, `.library.lock`, `library.json`, `sources/`, `jobs/`, `mesh.glb`, or `scene-cache.npz` are rejected (`O_NOFOLLOW`), while symlinked ancestor directories outside the library (such as a symlinked `XDG_DATA_HOME`) resolve cleanly. Tampered/missing weights, `TripoSR` files, or wrong-architecture `venv/bin/python` trigger `repair` state (`uninstall_runtime_files(..., keep_models=true)` preserves `models/` and `package-cache/`).
