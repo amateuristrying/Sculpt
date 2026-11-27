@@ -19,8 +19,21 @@ Ubuntu 22.04 x64 Local AI Inference remains **Experimental / unverified** until 
   - Isolated x86_64 ELF Python 3.11 (`linux-x86_64`) virtual environment with `torch==2.8.0+cu126` (`backend/requirements.linux-cuda.lock`, 74 hash-pinned packages)
 - **TripoSR CPU fallback:** Explicitly `Unsupported` (`validationStatus: "unsupported"`); Sculpt never silently falls back from CUDA to CPU.
 - **Current blockers preventing promotion to `Supported`:**
-  1. **Clean Ubuntu 22.04 x64 VM / CI `.deb` validation:** Building, installing (`apt-get install`), launching, and uninstalling the `.deb` on Ubuntu 22.04 x64 remain pending an Ubuntu 22.04 x64 host or CI runner.
+  1. **Clean Ubuntu 22.04 x64 VM / CI `.deb` validation:** Building, installing (`apt-get install`), launching, and uninstalling the `.deb` on Ubuntu 22.04 x64 (plus native `x86_64-unknown-linux-gnu` Rust `#[cfg(unix)]` test execution) remain pending an Ubuntu 22.04 x64 host or `ubuntu-22.04` CI runner.
   2. **Physical Ubuntu 22.04 x64 + NVIDIA GPU inference proof:** Downloading `requirements.linux-cuda.lock` CUDA 12.6 wheels and running real TripoSR weight generation, cancellation, library persistence, and GLB/STL export remain pending physical Ubuntu x64 + NVIDIA GPU hardware.
+
+## Ubuntu 22.04 Beta acceptance matrix
+
+| Target / configuration | Expected status | Evidence & limits |
+|---|---|---|
+| Ubuntu 22.04 LTS x64 Desktop App Shell (`.deb`) | **Beta** (pending clean VM/CI run) | `.deb`-only config, ELF64/`dpkg-deb` verifier, `scripts/verify-ubuntu-deb-install.sh`, XDG storage/locking/process-group recovery tests, and `ubuntu-22.04` CI wiring verified locally; clean VM/CI `.deb` build, install, and launch pending |
+| Ubuntu 22.04 x64 + NVIDIA GPU (`>= 6 GB` VRAM, CUDA driver, `>= 16 GB` RAM) | **Experimental / unverified** (opt-in) | `requirements.linux-cuda.lock` (`torch==2.8.0+cu126`), ELF64 `x86_64` / `linux-x86_64` ABI checks, `nvidia-smi` VRAM probe, supervision, and XDG reopen/refine/GLB/STL tests pass; live GPU inference pending physical hardware |
+| Ubuntu 22.04 x64 + NVIDIA GPU missing CUDA driver (`libcuda.so.1` / `nvidia-smi` absent) | **Unsupported** (`DriverMissing`) | Surfaced with explicit CUDA driver remediation; setup and inference remain blocked |
+| Ubuntu 22.04 x64 + NVIDIA GPU `< 6 GB` VRAM or low RAM/disk headroom | **Insufficient resources** | Preflight blocks setup and generation with detected vs required resource details |
+| Ubuntu 22.04 x64 + AMD / Intel / Mesa `llvmpipe` Vulkan only | **Unsupported** | Hardware detection stays separate from TripoSR support; Workspace Demo remains recommended |
+| Ubuntu 22.04 CPU-only & Linux ARM64 (`aarch64`) | **Unsupported** | Zero silent CPU fallback; `linux-x64-cuda` rejects `arm64` ELF Python executables |
+| Other Linux distros & deferred packages | **Unsupported / deferred** | No support claimed for Ubuntu 20.04/24.04, Debian, Fedora, Arch, AppImage, RPM, Snap, or Flatpak |
+| WSL2 (`Ubuntu-22.04`) | **Developer/Beta** | Pure-Python/POSIX smoke checks (`scripts/wsl2-smoke.sh`) verified on `Ubuntu-22.04` `aarch64`; no standalone package or bare-metal parity |
 
 ## System prerequisites (Ubuntu 22.04 LTS x64)
 

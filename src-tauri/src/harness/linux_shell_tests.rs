@@ -264,6 +264,264 @@ fn linux_shell_import_demo_library_and_logging_smoke() {
 }
 
 #[test]
+fn ubuntu_2204_hardware_matrix_and_non_nvidia_exclusions() {
+    let triposr = engines::manifests()
+        .iter()
+        .find(|m| m.id == "triposr")
+        .expect("triposr manifest");
+
+    // 1. Ubuntu 22.04 x64 + AMD Radeon RX 7900 XTX (Vulkan + CPU, no NVIDIA/CUDA) -> Unsupported
+    let amd_ubuntu = hardware::profile_from_linux_probes(&hardware::LinuxProbes {
+        os_release: Some(ubuntu_2204_os_release()),
+        cpuinfo: Some("model name\t: AMD Ryzen 9 7950X 16-Core Processor\n".into()),
+        meminfo: Some("MemTotal:       65536000 kB\nMemAvailable:   49152000 kB\n".into()),
+        storage_total_bytes: Some(500 * 1024 * 1024 * 1024),
+        storage_free_bytes: Some(200 * 1024 * 1024 * 1024),
+        cpu_cores: Some(16),
+        architecture: Some("x86_64".into()),
+        gpu_name: Some("AMD Radeon RX 7900 XTX".into()),
+        vulkan_icd: Some("radeon_icd.x86_64.json".into()),
+        has_nvidia: false,
+        has_cuda_driver: Some(false),
+        has_vulkan: true,
+        ..Default::default()
+    });
+    let amd_eval = engines::evaluate_manifest(&amd_ubuntu, triposr);
+    assert_eq!(
+        amd_eval.compatibility_status,
+        engines::CompatibilityStatus::Unsupported
+    );
+    assert!(engines::resolve("triposr", &amd_ubuntu).is_err());
+    assert!(engines::resolve_with_options("triposr", &amd_ubuntu, true, true).is_err());
+    assert!(setup::validate_setup_target(&amd_ubuntu).is_err());
+    let amd_demo = catalog::engines(&amd_ubuntu)
+        .into_iter()
+        .find(|e| e.id == "demo")
+        .expect("demo engine");
+    assert_eq!(amd_demo.compatibility, "recommended");
+
+    // 2. Ubuntu 22.04 x64 + Mesa llvmpipe/lavapipe software Vulkan -> flagged software & Unsupported
+    let software_ubuntu = hardware::profile_from_linux_probes(&hardware::LinuxProbes {
+        os_release: Some(ubuntu_2204_os_release()),
+        cpuinfo: Some("model name\t: Intel Core i7-13700\n".into()),
+        meminfo: Some("MemTotal:       32645120 kB\nMemAvailable:   24576000 kB\n".into()),
+        storage_total_bytes: Some(256 * 1024 * 1024 * 1024),
+        storage_free_bytes: Some(120 * 1024 * 1024 * 1024),
+        cpu_cores: Some(16),
+        architecture: Some("x86_64".into()),
+        gpu_name: Some("llvmpipe (LLVM 15.0.7, 256 bits)".into()),
+        vulkan_icd: Some("lvp_icd.x86_64.json".into()),
+        has_nvidia: false,
+        has_cuda_driver: Some(false),
+        has_vulkan: true,
+        ..Default::default()
+    });
+    assert!(software_ubuntu
+        .gpu_adapters
+        .first()
+        .is_some_and(|adapter| adapter.is_software));
+    assert_eq!(
+        engines::evaluate_manifest(&software_ubuntu, triposr).compatibility_status,
+        engines::CompatibilityStatus::Unsupported
+    );
+
+    // 3. Ubuntu 22.04 x64 + RTX 4080 but insufficient RAM / free disk -> InsufficientResources
+    let low_headroom_ubuntu = hardware::profile_from_linux_probes(&hardware::LinuxProbes {
+        os_release: Some(ubuntu_2204_os_release()),
+        cpuinfo: Some("model name\t: AMD Ryzen 5 7600\n".into()),
+        meminfo: Some("MemTotal:       12288000 kB\nMemAvailable:   2048000 kB\n".into()),
+        storage_total_bytes: Some(256 * 1024 * 1024 * 1024),
+        storage_free_bytes: Some(2_500_000_000),
+        cpu_cores: Some(12),
+        architecture: Some("x86_64".into()),
+        gpu_name: Some("NVIDIA GeForce RTX 4080".into()),
+        nvidia_driver_version: Some("560.35.03".into()),
+        nvidia_vram_bytes: Some(16 * 1024 * 1024 * 1024),
+        has_nvidia: true,
+        has_cuda_driver: Some(true),
+        has_vulkan: true,
+        ..Default::default()
+    });
+    let low_eval = engines::evaluate_manifest(&low_headroom_ubuntu, triposr);
+    assert_eq!(
+        low_eval.compatibility_status,
+        engines::CompatibilityStatus::InsufficientResources
+    );
+    assert!(!low_eval.resource_preflight.passed);
+    assert!(engines::resolve_with_options("triposr", &low_headroom_ubuntu, true, true).is_err());
+    assert!(setup::validate_setup_target(&low_headroom_ubuntu).is_err());
+
+    // 4. Non-Ubuntu 22.04 Linux distributions never receive Supported resolution for TripoSR
+    for other_os_release in [
+        "PRETTY_NAME=\"Fedora Linux 40 (Workstation Edition)\"\nNAME=\"Fedora Linux\"\nVERSION_ID=\"40\"\nID=fedora",
+        "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"12\"\nID=debian",
+        "PRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nID=ubuntu",
+    ] {
+        let other = hardware::profile_from_linux_probes(&hardware::LinuxProbes {
+            os_release: Some(other_os_release.into()),
+            cpuinfo: Some("model name\t: AMD Ryzen 9 7950X\n".into()),
+            meminfo: Some("MemTotal:       32645120 kB\nMemAvailable:   24576000 kB\n".into()),
+            storage_total_bytes: Some(500 * 1024 * 1024 * 1024),
+            storage_free_bytes: Some(120 * 1024 * 1024 * 1024),
+            cpu_cores: Some(16),
+            architecture: Some("x86_64".into()),
+            gpu_name: Some("NVIDIA GeForce RTX 4080".into()),
+            nvidia_driver_version: Some("560.35.03".into()),
+            nvidia_vram_bytes: Some(16 * 1024 * 1024 * 1024),
+            has_nvidia: true,
+            has_cuda_driver: Some(true),
+            ..Default::default()
+        });
+        assert!(engines::resolve("triposr", &other).is_err());
+    }
+}
+
+#[test]
+fn ubuntu_xdg_library_reopen_refine_and_glb_stl_export() {
+    use base64::Engine;
+
+    let xdg_root =
+        std::env::temp_dir().join(format!("sculpt linux — café {}", uuid::Uuid::new_v4()));
+    let lib_root = xdg_root.join("com.sculpt.desktop").join("library");
+    let export_dir = xdg_root.join("exports folder");
+    std::fs::create_dir_all(&export_dir).unwrap();
+
+    let mut library = Library::open(lib_root.clone()).expect("open Ubuntu XDG library");
+    let png_16x16 = {
+        use image::{ImageBuffer, ImageFormat, Rgba};
+        let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
+            ImageBuffer::from_pixel(16, 16, Rgba([130, 175, 205, 255]));
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut cursor, ImageFormat::Png).unwrap();
+        format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(cursor.into_inner())
+        )
+    };
+    let source_dir = library.source_directory().unwrap();
+    let record = decode_source("Study — 01.png".into(), &png_16x16, &source_dir).unwrap();
+    let source_id = record.asset.id.clone();
+    library.register_source(record).unwrap();
+
+    let parent_id = uuid::Uuid::new_v4().to_string();
+    let parent_request = GenerationRequest {
+        engine_id: "triposr".into(),
+        image_name: "Study — 01.png".into(),
+        source_id: Some(source_id.clone()),
+        mask_sha256: None,
+        geometry: GeometryQuality::Balanced,
+        background: BackgroundMode::Auto,
+        parent_asset_id: None,
+        refinement: None,
+        allow_experimental: true,
+        allow_cpu_fallback: false,
+    };
+    library.begin_job(&parent_id, parent_request).unwrap();
+    let parent_dir = library.job_directory(&parent_id).unwrap();
+    std::fs::create_dir_all(&parent_dir).unwrap();
+    let glb_bytes = assets::test_triangle_glb();
+    std::fs::write(parent_dir.join("mesh.glb"), &glb_bytes).unwrap();
+    library
+        .finish_job(
+            &parent_id,
+            Ok(runtime::GeneratedAsset {
+                id: parent_id.clone(),
+                seed: 0,
+                generated_at: "1700000000000".into(),
+                simulated: false,
+                metrics: Some(serde_json::json!({
+                    "engine": "triposr",
+                    "device": "cuda",
+                    "faces": 1,
+                    "vertices": 3,
+                    "totalSeconds": 1.1
+                })),
+            }),
+            false,
+        )
+        .unwrap();
+
+    // Save non-destructive refined child version referencing parent_id
+    let refined_id = uuid::Uuid::new_v4().to_string();
+    let refined_request = GenerationRequest {
+        engine_id: "triposr".into(),
+        image_name: "Study — 01.png".into(),
+        source_id: Some(source_id),
+        mask_sha256: None,
+        geometry: GeometryQuality::Balanced,
+        background: BackgroundMode::Auto,
+        parent_asset_id: Some(parent_id.clone()),
+        refinement: Some(runtime::RefinementSettings {
+            resolution: 160,
+            density_threshold: 25.0,
+            remove_small_components: true,
+            smoothing_iterations: 2,
+            texture_resolution: runtime::TextureResolution::Vertex,
+            target_face_count: None,
+        }),
+        allow_experimental: true,
+        allow_cpu_fallback: false,
+    };
+    library.begin_job(&refined_id, refined_request).unwrap();
+    let refined_dir = library.job_directory(&refined_id).unwrap();
+    std::fs::create_dir_all(&refined_dir).unwrap();
+    std::fs::write(refined_dir.join("mesh.glb"), &glb_bytes).unwrap();
+    library
+        .finish_job(
+            &refined_id,
+            Ok(runtime::GeneratedAsset {
+                id: refined_id.clone(),
+                seed: 0,
+                generated_at: "1700000001000".into(),
+                simulated: false,
+                metrics: Some(serde_json::json!({
+                    "engine": "triposr",
+                    "device": "cuda",
+                    "operation": "refine",
+                    "faces": 1,
+                    "vertices": 3
+                })),
+            }),
+            false,
+        )
+        .unwrap();
+    drop(library);
+
+    // Reopen XDG library after restart; both versions must persist and export cleanly
+    let reopened = Library::open(lib_root).expect("reopen Ubuntu XDG library");
+    let jobs = reopened.list_jobs(10);
+    assert_eq!(jobs.len(), 2);
+    assert!(jobs.iter().any(|j| j.id == parent_id));
+    let refined_job = jobs
+        .iter()
+        .find(|j| j.id == refined_id)
+        .expect("refined job");
+    assert_eq!(
+        refined_job.request.parent_asset_id.as_deref(),
+        Some(parent_id.as_str())
+    );
+
+    let saved_glb = assets::read_valid_glb(&reopened.asset_path(&refined_id).unwrap())
+        .expect("valid refined GLB");
+    assert_eq!(saved_glb, glb_bytes);
+
+    let glb_out = export_dir.join("Ubuntu — Study 01.glb");
+    std::fs::write(&glb_out, &saved_glb).unwrap();
+    assert!(assets::read_valid_glb(&glb_out).is_ok());
+
+    let stl_bytes = exports::binary_stl(&saved_glb, 100.0).expect("export Linux binary STL");
+    let stl_out = export_dir.join("Ubuntu — Study 01.stl");
+    std::fs::write(&stl_out, &stl_bytes).unwrap();
+    let read_stl = std::fs::read(&stl_out).unwrap();
+    assert_eq!(read_stl.len(), 134);
+    assert!(read_stl[..80].starts_with(b"Sculpt binary STL"));
+    assert_eq!(u32::from_le_bytes(read_stl[80..84].try_into().unwrap()), 1);
+
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(xdg_root);
+}
+
+#[test]
 fn ubuntu_2204_nvidia_vram_driver_missing_and_cpu_rejection_probes() {
     let cuda_profile = ubuntu_2204_cuda_profile();
     let triposr = engines::manifests()

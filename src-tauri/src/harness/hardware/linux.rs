@@ -191,7 +191,11 @@ pub fn profile_from_linux_probes(probes: &LinuxProbes) -> HardwareProfile {
                 },
                 shared_ram_gb: None,
                 vulkan_icd: probes.vulkan_icd.clone(),
-                is_software: is_software_adapter(name, None, None),
+                is_software: is_software_adapter(name, None, None)
+                    || probes
+                        .vulkan_icd
+                        .as_deref()
+                        .is_some_and(|icd| icd.to_ascii_lowercase().starts_with("lvp_icd")),
             }]
         })
         .unwrap_or_default();

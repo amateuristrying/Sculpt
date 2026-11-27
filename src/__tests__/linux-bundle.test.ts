@@ -92,6 +92,14 @@ describe('Linux .deb bundle verifier helpers', () => {
         expectedDebArchitecture: 'amd64',
       }),
     ).toThrow(/libwebkit2gtk-4\.1-0/)
+
+    const wrongArch = control.replace('Architecture: amd64', 'Architecture: arm64')
+    expect(() =>
+      verifyDebControlMetadata(parseDebControlMetadata(wrongArch), {
+        expectedVersion: '0.1.0',
+        expectedDebArchitecture: 'amd64',
+      }),
+    ).toThrow(/Architecture amd64, found arm64/)
   })
 
   it('validates live tauri.linux.conf.json for deb-only packaging and auto-computed dependencies', () => {

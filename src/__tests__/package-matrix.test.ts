@@ -167,7 +167,7 @@ describe('Minimal package matrix verifiers (Windows NSIS & macOS Apple Silicon D
     expect(winDoc).not.toContain(PRIVATE_PLANNING_DIR)
   })
 
-  it('enforces Ubuntu 22.04 x64 dependency & .deb baseline truth gate without overclaiming', () => {
+  it('enforces Ubuntu 22.04 x64 dependency, Beta acceptance & .deb baseline truth gate without overclaiming', () => {
     const triposr = JSON.parse(readFileSync(join(REPO_ROOT, 'backend/engines/triposr.json'), 'utf8'))
     const linuxCuda = triposr.targets.find(
       (t: { platform: string; architecture: string; computeBackend: string }) =>
@@ -176,6 +176,11 @@ describe('Minimal package matrix verifiers (Windows NSIS & macOS Apple Silicon D
     expect(linuxCuda).toBeDefined()
     expect(linuxCuda.validated).toBe(false)
     expect(linuxCuda.validationStatus).toBe('experimental')
+
+    const cpuTarget = triposr.targets.find((t: { device: string }) => t.device === 'cpu')
+    expect(cpuTarget).toBeDefined()
+    expect(cpuTarget.validated).toBe(false)
+    expect(cpuTarget.validationStatus).toBe('unsupported')
 
     const readme = readFileSync(join(REPO_ROOT, 'README.md'), 'utf8')
     const ubuntuRow = readme
@@ -187,6 +192,7 @@ describe('Minimal package matrix verifiers (Windows NSIS & macOS Apple Silicon D
     expect(ubuntuRow).not.toMatch(/\|\s*\*?\*?Supported\*?\*?\s*\|/i)
 
     const linuxDoc = readFileSync(join(REPO_ROOT, 'docs/linux-shell.md'), 'utf8')
+    expect(linuxDoc).toContain('Ubuntu 22.04 Beta acceptance matrix')
     expect(linuxDoc).toContain('libwebkit2gtk-4.1-dev')
     expect(linuxDoc).toContain('libwebkit2gtk-4.1-0')
     expect(linuxDoc).toContain('libgtk-3-0')
@@ -195,7 +201,10 @@ describe('Minimal package matrix verifiers (Windows NSIS & macOS Apple Silicon D
     expect(linuxDoc).toContain('requirements.linux-cuda.lock')
     expect(linuxDoc).toContain('linux-x64-cuda')
     expect(linuxDoc).toContain('Experimental / unverified')
+    expect(linuxDoc).toContain('Ubuntu 20.04/24.04, Debian, Fedora, Arch')
+    expect(linuxDoc).toContain('AppImage, RPM, Snap, or Flatpak')
     expect(linuxDoc).toContain('pending')
+    expect(linuxDoc).not.toMatch(/Ubuntu 22\.04[^.\n]*\*\*Supported\*\*/i)
     expect(linuxDoc).not.toContain(PRIVATE_PLANNING_DIR)
 
     const resources = expectedResourceFiles(REPO_ROOT)

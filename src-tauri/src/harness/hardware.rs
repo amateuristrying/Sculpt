@@ -109,6 +109,11 @@ pub fn is_software_adapter(name: &str, provider: Option<&str>, device_id: Option
         || name_lower.contains("remote display adapter")
         || name_lower.contains("basic render driver")
         || name_lower.contains("warp")
+        || name_lower.contains("llvmpipe")
+        || name_lower.contains("lavapipe")
+        || name_lower.contains("softpipe")
+        || name_lower.contains("swrast")
+        || name_lower.contains("swiftshader")
         || dev_lower.contains("ven_1414")
         || dev_lower.contains("basicdisplay")
         || classify_vendor(name, provider, device_id) == AdapterVendor::Microsoft
