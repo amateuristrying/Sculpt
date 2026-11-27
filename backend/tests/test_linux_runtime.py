@@ -137,6 +137,31 @@ def test_has_linux_cuda_driver_detection(monkeypatch):
     )
     assert setup_runtime.has_linux_cuda_driver() is True
 
+    # WSL2 x64 host-driver passthrough exposes /usr/lib/wsl/lib/libcuda.so.1
+    monkeypatch.setattr(setup_runtime.shutil, "which", lambda _cmd: None)
+    monkeypatch.setattr(
+        setup_runtime.Path,
+        "is_file",
+        lambda self: self.as_posix() == "/usr/lib/wsl/lib/libcuda.so.1",
+    )
+    assert setup_runtime.has_linux_cuda_driver() is True
+
+
+def test_wsl2_arm64_snapdragon_never_selects_linux_cuda_profile(tmp_path, monkeypatch):
+    arm64_py = tmp_path / "python-wsl-arm64"
+    arm64_py.write_bytes(_make_elf_header(0xB7))
+
+    monkeypatch.delenv("SCULPT_RUNTIME_PROFILE", raising=False)
+    monkeypatch.setattr("sculpt_backend.config.os.name", "posix")
+    monkeypatch.setattr("sculpt_backend.config.sys.platform", "linux")
+    monkeypatch.setattr("sculpt_backend.config.sys.executable", str(arm64_py))
+    monkeypatch.setattr("sculpt_backend.config.platform.machine", lambda: "aarch64")
+    monkeypatch.setattr("sculpt_backend.config.sysconfig.get_platform", lambda: "linux-aarch64")
+    assert runtime_profile_name() == "default"
+
+    with pytest.raises(ValueError, match="x86_64 ELF Python"):
+        setup_runtime.verify_python_architecture(arm64_py, "linux-x64-cuda")
+
 
 def test_linux_cuda_manifest_validation_and_rejection(tmp_path):
     lockfile = lockfile_for_profile("linux-x64-cuda")

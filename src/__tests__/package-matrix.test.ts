@@ -208,6 +208,41 @@ describe('Minimal package matrix verifiers (Windows NSIS & macOS Apple Silicon D
     expect(installScript).not.toContain(PRIVATE_PLANNING_DIR)
   })
 
+  it('enforces WSL2 Ubuntu 22.04 developer guide truth gate without bare-metal or Snapdragon CUDA claims', () => {
+    const wslDoc = readFileSync(join(REPO_ROOT, 'docs/wsl2-ubuntu.md'), 'utf8')
+    expect(wslDoc).toContain('Ubuntu-22.04')
+    expect(wslDoc).toContain('Developer/WSL2')
+    expect(wslDoc).toContain('ext4')
+    expect(wslDoc).toContain('/mnt/c/')
+    expect(wslDoc).toContain('DISPLAY')
+    expect(wslDoc).toContain('WAYLAND_DISPLAY')
+    expect(wslDoc).toContain('WEBKIT_DISABLE_DMABUF_RENDERER=1')
+    expect(wslDoc).toContain('/dev/dxg')
+    expect(wslDoc).toContain('/usr/lib/wsl/lib/libcuda.so.1')
+    expect(wslDoc).toContain('nvidia-smi')
+    expect(wslDoc).toContain('NVIDIA Windows host driver')
+    expect(wslDoc).toContain('Snapdragon')
+    expect(wslDoc).toContain('aarch64')
+    expect(wslDoc).toContain('NO CUDA support or promise on Snapdragon')
+    expect(wslDoc).toContain('scripts/wsl2-smoke.sh')
+    expect(wslDoc).not.toContain(PRIVATE_PLANNING_DIR)
+
+    const smokeScript = readFileSync(join(REPO_ROOT, 'scripts/wsl2-smoke.sh'), 'utf8')
+    expect(smokeScript).not.toContain('\r\n')
+    expect(smokeScript).toContain('VERSION_ID:-}" != "22.04"')
+    expect(smokeScript).toContain('/dev/dxg')
+    expect(smokeScript).toContain('/usr/lib/wsl/lib/libcuda.so.1')
+    expect(smokeScript).toContain('WEBKIT_DISABLE_DMABUF_RENDERER=1')
+    expect(smokeScript).toContain('aarch64')
+    expect(smokeScript).not.toContain(PRIVATE_PLANNING_DIR)
+
+    const readme = readFileSync(join(REPO_ROOT, 'README.md'), 'utf8')
+    const linuxDoc = readFileSync(join(REPO_ROOT, 'docs/linux-shell.md'), 'utf8')
+    expect(readme).toContain('docs/wsl2-ubuntu.md')
+    expect(linuxDoc).toContain('wsl2-ubuntu.md')
+    expect(linuxDoc).toContain('bare-metal parity')
+  })
+
   it('verifies synthetic Windows x64 NSIS payloads and rejects foreign-arch helpers or deferred MSI', () => {
     const tempRoot = mkdtempSync(join(tmpdir(), 'sculpt-win-x64-bundle-'))
     try {

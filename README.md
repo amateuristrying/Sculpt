@@ -15,7 +15,7 @@ Sculpt explicitly separates **Desktop App Shell** validation (installer, native 
 | Ubuntu 22.04 LTS x64 (`x86_64-unknown-linux-gnu`) | `.deb` only (`*_amd64.deb`) — **Beta** | **Pending** clean Ubuntu 22.04 runner/VM `.deb` build, install, and launch | **Experimental / unverified** on CUDA; **Unsupported** on CPU-only |
 | macOS Apple Silicon (`aarch64-apple-darwin`) | `.app` / `.dmg` (`*_aarch64.dmg`) — **Beta** | **Beta** (ad-hoc signed; clean Mac `.dmg` retest and notarization pending) | **Beta** (Apple Silicon 16 GB+ Metal/MPS TripoSR prototype baseline) |
 
-Deferred / unsupported packages: Windows MSI, system-wide installer, Store/MSIX, and portable ZIP; Linux AppImage, RPM, Snap, Flatpak, Arch, and non-Ubuntu distributions; macOS Intel (`x86_64`), Universal, `.pkg`, and `.zip`. WSL2 Ubuntu is a developer environment only with no standalone desktop package.
+Deferred / unsupported packages: Windows MSI, system-wide installer, Store/MSIX, and portable ZIP; Linux AppImage, RPM, Snap, Flatpak, Arch, and non-Ubuntu distributions; macOS Intel (`x86_64`), Universal, `.pkg`, and `.zip`. WSL2 Ubuntu is a developer environment only with no standalone desktop package (see [WSL2 Ubuntu developer guide](docs/wsl2-ubuntu.md)).
 
 ## Run on Windows (desktop shell, x64 & ARM64)
 

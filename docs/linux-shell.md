@@ -64,7 +64,7 @@ sudo apt-get install -y ./src-tauri/target/x86_64-unknown-linux-gnu/release/bund
 - **Desktop display & WebGL viewport:** Requires an X11 or Wayland desktop session with working OpenGL/EGL (`libgl1`, `libegl1`, and Mesa DRI or vendor GPU drivers) so WebKitGTK 4.1 and the Three.js viewport can initialize.
 - **NVIDIA proprietary driver notes:** For CUDA hardware visibility (`nvidia-smi` / `/proc/driver/nvidia/version` and `libcuda.so.1`), install the Ubuntu-supported NVIDIA proprietary driver for your GPU. If WebKitGTK 4.1 (`2.42+`/`2.50+`) encounters blank window rendering or GBM/DMABUF errors on certain NVIDIA driver or headless Xvfb setups, launch with `WEBKIT_DISABLE_DMABUF_RENDERER=1 sculpt`.
 - **Vulkan loader / ICD:** Sculpt's Linux hardware probe checks `/usr/share/vulkan/icd.d` and `libvulkan.so.1` (`libvulkan1` package). Vulkan/NVIDIA driver visibility alone never promotes TripoSR to Supported.
-- **Scope boundary:** Only **Ubuntu 22.04 LTS x64 (`.deb`)** is targeted. No support is claimed for Ubuntu 20.04/24.04, Debian, Fedora, Arch, AppImage, RPM, Snap, or Flatpak. WSL2 Ubuntu is a developer/Beta environment only.
+- **Scope boundary:** Only **Ubuntu 22.04 LTS x64 (`.deb`)** is targeted. No support is claimed for Ubuntu 20.04/24.04, Debian, Fedora, Arch, AppImage, RPM, Snap, or Flatpak. WSL2 Ubuntu (`Ubuntu-22.04`) is a developer/Beta environment only with no standalone package or bare-metal parity; see [WSL2 Ubuntu developer guide](wsl2-ubuntu.md).
 
 ## Build, verify, and install on Ubuntu 22.04
 

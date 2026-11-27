@@ -508,3 +508,104 @@ fn ubuntu_2204_triposr_support_profile_truth_gate() {
         Some(engines::TargetValidationStatus::Unsupported)
     );
 }
+
+#[test]
+fn wsl2_ubuntu_arm64_snapdragon_and_x64_cuda_passthrough_probes() {
+    let triposr = engines::manifests()
+        .iter()
+        .find(|m| m.id == "triposr")
+        .expect("triposr manifest");
+
+    // 1. WSL2 Ubuntu 22.04 on ARM64 / Snapdragon: /dev/dxg and Mesa lvp ICD may exist,
+    //    but there is no NVIDIA GPU or CUDA driver -> TripoSR is Unsupported (no CUDA promise).
+    let wsl2_snapdragon = hardware::profile_from_linux_probes(&hardware::LinuxProbes {
+        os_release: Some(ubuntu_2204_os_release()),
+        cpuinfo: Some("Hardware\t: Qualcomm Snapdragon X Plus\n".into()),
+        meminfo: Some("MemTotal:       16384000 kB\nMemAvailable:   12288000 kB\n".into()),
+        storage_total_bytes: Some(250 * 1024 * 1024 * 1024),
+        storage_free_bytes: Some(80 * 1024 * 1024 * 1024),
+        cpu_cores: Some(8),
+        architecture: Some("aarch64".into()),
+        gpu_name: None,
+        has_nvidia: false,
+        has_cuda_driver: Some(false),
+        vulkan_icd: Some("lvp_icd.aarch64.json".into()),
+        has_vulkan: true,
+        is_unified_memory: true,
+        ..Default::default()
+    });
+    assert_eq!(wsl2_snapdragon.os, "Ubuntu");
+    assert_eq!(wsl2_snapdragon.architecture, "arm64");
+    assert!(!wsl2_snapdragon.compute_backends.iter().any(|b| b == "CUDA"));
+    let snap_cuda_probe = wsl2_snapdragon
+        .backend_probes
+        .iter()
+        .find(|p| p.backend == "CUDA")
+        .expect("CUDA probe");
+    assert_eq!(
+        snap_cuda_probe.status,
+        hardware::BackendProbeStatus::Unavailable
+    );
+    assert_eq!(
+        engines::evaluate_manifest(&wsl2_snapdragon, triposr).compatibility_status,
+        engines::CompatibilityStatus::Unsupported
+    );
+    assert!(engines::resolve_with_options("triposr", &wsl2_snapdragon, true, true).is_err());
+    let snap_demo = catalog::engines(&wsl2_snapdragon)
+        .into_iter()
+        .find(|e| e.id == "demo")
+        .expect("demo engine");
+    assert_eq!(snap_demo.compatibility, "recommended");
+
+    // 2. WSL2 Ubuntu 22.04 x64 with Windows NVIDIA host driver passthrough (/usr/lib/wsl/lib/libcuda.so.1):
+    //    Remains Experimental / unverified (never Supported on WSL2).
+    let wsl2_x64_cuda = hardware::profile_from_linux_probes(&hardware::LinuxProbes {
+        os_release: Some(ubuntu_2204_os_release()),
+        cpuinfo: Some("model name\t: AMD Ryzen 7 7800X3D\n".into()),
+        meminfo: Some("MemTotal:       32645120 kB\nMemAvailable:   24576000 kB\n".into()),
+        storage_total_bytes: Some(500 * 1024 * 1024 * 1024),
+        storage_free_bytes: Some(120 * 1024 * 1024 * 1024),
+        cpu_cores: Some(16),
+        architecture: Some("x86_64".into()),
+        gpu_name: Some("NVIDIA GeForce RTX 4070".into()),
+        nvidia_driver_version: Some("560.94".into()),
+        nvidia_vram_bytes: Some(12 * 1024 * 1024 * 1024),
+        has_nvidia: true,
+        has_cuda_driver: Some(true),
+        has_vulkan: false,
+        is_unified_memory: false,
+        ..Default::default()
+    });
+    let x64_eval = engines::evaluate_manifest(&wsl2_x64_cuda, triposr);
+    assert_eq!(
+        x64_eval.compatibility_status,
+        engines::CompatibilityStatus::Experimental
+    );
+    assert!(engines::resolve("triposr", &wsl2_x64_cuda).is_err());
+    assert_eq!(
+        engines::resolve_with_options("triposr", &wsl2_x64_cuda, true, false)
+            .expect("opt-in experimental WSL2 x64 CUDA")
+            .device,
+        engines::ComputeDevice::Cuda
+    );
+
+    // 3. WSL2 Ubuntu 22.04 x64 without Windows NVIDIA host driver (/dev/dxg only, no libcuda.so.1):
+    let wsl2_x64_no_cuda = hardware::profile_from_linux_probes(&hardware::LinuxProbes {
+        os_release: Some(ubuntu_2204_os_release()),
+        cpuinfo: Some("model name\t: Intel Core i7\n".into()),
+        meminfo: Some("MemTotal:       32645120 kB\nMemAvailable:   24576000 kB\n".into()),
+        storage_total_bytes: Some(500 * 1024 * 1024 * 1024),
+        storage_free_bytes: Some(120 * 1024 * 1024 * 1024),
+        cpu_cores: Some(8),
+        architecture: Some("x86_64".into()),
+        has_nvidia: false,
+        has_cuda_driver: Some(false),
+        has_vulkan: false,
+        is_unified_memory: false,
+        ..Default::default()
+    });
+    assert_eq!(
+        engines::evaluate_manifest(&wsl2_x64_no_cuda, triposr).compatibility_status,
+        engines::CompatibilityStatus::Unsupported
+    );
+}
