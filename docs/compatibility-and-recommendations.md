@@ -177,6 +177,28 @@ pub struct ResourcePreflight {
     pub details: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineInstallState {
+    Installed,
+    #[default]
+    NotInstalled,
+    RepairRequired,
+    NotRequired,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineBackendTarget {
+    pub platform: String,
+    pub architecture: String,
+    pub compute_backend: String,
+    pub device: ComputeDevice,
+    pub validation_status: TargetValidationStatus,
+    pub validated: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineProfile {
@@ -200,6 +222,25 @@ pub struct EngineProfile {
     pub matched_adapter: Option<String>,
     pub driver_version: Option<String>,
     pub backend_probe_status: Option<BackendProbeStatus>,
+    #[serde(default)]
+    pub install_state: EngineInstallState,
+    pub publisher: Option<String>,
+    pub upstream_url: Option<String>,
+    #[serde(default)]
+    pub license_identifier: String,
+    pub engine_revision: Option<String>,
+    #[serde(default)]
+    pub supported_inputs: Vec<InputModality>,
+    #[serde(default)]
+    pub material_capabilities: MaterialCapabilities,
+    #[serde(default)]
+    pub capabilities: EngineCapabilities,
+    pub resource_thresholds: Option<ResourceThresholds>,
+    #[serde(default)]
+    pub target_backends: Vec<EngineBackendTarget>,
+    #[serde(default)]
+    pub known_limits: Vec<String>,
+    pub notes: Option<String>,
 }
 ```
 
@@ -240,6 +281,22 @@ export interface ResourcePreflight {
   details: string[]
 }
 
+export type EngineInstallState =
+  | 'installed'
+  | 'not_installed'
+  | 'repair_required'
+  | 'not_required'
+  | 'unavailable'
+
+export interface EngineBackendTarget {
+  platform: string
+  architecture: string
+  computeBackend: string
+  device: ComputeDevice
+  validationStatus: TargetValidationStatus
+  validated: boolean
+}
+
 export interface EngineProfile {
   id: string
   name: string
@@ -256,5 +313,21 @@ export interface EngineProfile {
   requiresCpuConfirmation?: boolean
   resourcePreflight: ResourcePreflight
   implemented: boolean
+  matchedBackend?: string | null
+  matchedAdapter?: string | null
+  driverVersion?: string | null
+  backendProbeStatus?: BackendProbeStatus | null
+  installState?: EngineInstallState
+  publisher?: string | null
+  upstreamUrl?: string | null
+  licenseIdentifier?: string
+  engineRevision?: string | null
+  supportedInputs?: InputModality[]
+  materialCapabilities?: MaterialCapabilities
+  capabilities?: EngineCapabilities
+  resourceThresholds?: ResourceThresholds | null
+  targetBackends?: EngineBackendTarget[]
+  knownLimits?: string[]
+  notes?: string | null
 }
 ```

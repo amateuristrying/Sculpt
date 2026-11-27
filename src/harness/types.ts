@@ -80,6 +80,22 @@ export interface ResourcePreflight {
   details: string[]
 }
 
+export type EngineInstallState =
+  | 'installed'
+  | 'not_installed'
+  | 'repair_required'
+  | 'not_required'
+  | 'unavailable'
+
+export interface EngineBackendTarget {
+  platform: string
+  architecture: string
+  computeBackend: string
+  device: ComputeDevice
+  validationStatus: TargetValidationStatus
+  validated: boolean
+}
+
 export interface EngineProfile {
   id: string
   name: string
@@ -102,6 +118,18 @@ export interface EngineProfile {
   matchedAdapter?: string | null
   driverVersion?: string | null
   backendProbeStatus?: BackendProbeStatus | null
+  installState?: EngineInstallState
+  publisher?: string | null
+  upstreamUrl?: string | null
+  licenseIdentifier?: string
+  engineRevision?: string | null
+  supportedInputs?: InputModality[]
+  materialCapabilities?: MaterialCapabilities
+  capabilities?: EngineCapabilities
+  resourceThresholds?: ResourceThresholds | null
+  targetBackends?: EngineBackendTarget[]
+  knownLimits?: string[]
+  notes?: string | null
 }
 
 export type RuntimeKind = 'mock' | 'pytorch' | 'mlx' | 'cuda-pytorch' | 'onnx' | 'webgpu' | 'native'

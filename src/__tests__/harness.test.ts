@@ -26,10 +26,11 @@ describe('hardware-aware engine catalog', () => {
     expect((await detectHardware()).computeBackends).toContain('Metal')
   })
 
-  it('offers only explicit demo generation in a browser', async () => {
+  it('offers only explicit demo generation in a browser without fake future entries', async () => {
     const catalog = await getEngines(previewHardware)
+    expect(catalog.every(engine => engine.implemented)).toBe(true)
+    expect(catalog.find(engine => engine.id === 'trellis-2')).toBeUndefined()
     expect(catalog.find(engine => engine.id === 'triposr')?.compatibility).toBe('unsupported')
-    expect(catalog.find(engine => engine.id === 'trellis-2')?.compatibility).toBe('unsupported')
     expect(catalog.find(engine => engine.id === 'demo')?.implemented).toBe(true)
     expect(catalog.find(engine => engine.id === 'triposr')?.reason).toMatch(/desktop app/)
   })
@@ -102,7 +103,7 @@ describe('mock generation job lifecycle', () => {
   it.each([
     [{ ...request, imageName: '  ' }, /source image/],
     [{ ...request, engineId: 'unknown-engine' }, /Unknown engine/],
-    [{ ...request, engineId: 'trellis-2' }, /not been integrated/],
+    [{ ...request, engineId: 'triposr' }, /desktop app/],
   ] as const)('rejects unavailable input before emitting progress', async (invalid, message) => {
     const onProgress = vi.fn()
     await expect(generate(invalid, onProgress)).rejects.toThrow(message)
@@ -387,11 +388,25 @@ describe('engine descriptor and capability contract', () => {
 })
 
 describe('compatibility and recommendation state machine contract', () => {
-  it('exposes fine-grained compatibility status and resource preflight', async () => {
+  it('wires full descriptor metadata and omits fake future model entries', async () => {
     const catalog = await getEngines(previewHardware)
+    expect(catalog).toHaveLength(2)
+    expect(catalog.every(engine => engine.implemented)).toBe(true)
+
     const triposr = catalog.find(engine => engine.id === 'triposr')
     expect(triposr).toBeDefined()
     expect(triposr?.compatibilityStatus).toBe('unsupported')
+    expect(triposr?.installState).toBe('unavailable')
+    expect(triposr?.licenseIdentifier).toBe('MIT')
+    expect(triposr?.engineRevision).toBe('107cefdc244c39106fa830359024f6a2f1c78871')
+    expect(triposr?.upstreamUrl).toBe('https://github.com/VAST-AI-Research/TripoSR')
+    expect(triposr?.supportedInputs).toEqual(['single_image'])
+    expect(triposr?.materialCapabilities).toEqual({
+      channels: ['vertex_color', 'diffuse_color'],
+      claimsPbr: false,
+    })
+    expect(triposr?.targetBackends?.length).toBe(4)
+    expect(triposr?.knownLimits?.length).toBeGreaterThan(0)
     expect(triposr?.requiresConfirmation).toBe(false)
     expect(triposr?.requiresCpuConfirmation).toBe(false)
     expect(triposr?.resourcePreflight).toBeDefined()
@@ -403,15 +418,15 @@ describe('compatibility and recommendation state machine contract', () => {
     expect(demo).toBeDefined()
     expect(demo?.compatibilityStatus).toBe('supported')
     expect(demo?.compatibility).toBe('recommended')
+    expect(demo?.installState).toBe('not_required')
+    expect(demo?.licenseIdentifier).toBe('MIT')
+    expect(demo?.supportedInputs).toEqual(['single_image'])
+    expect(demo?.materialCapabilities).toEqual({
+      channels: ['vertex_color'],
+      claimsPbr: false,
+    })
     expect(demo?.requiresConfirmation).toBe(false)
     expect(demo?.resourcePreflight.passed).toBe(true)
-
-    const trellis = catalog.find(engine => engine.id === 'trellis-2')
-    expect(trellis).toBeDefined()
-    expect(trellis?.compatibilityStatus).toBe('unsupported')
-    expect(trellis?.compatibility).toBe('unsupported')
-    expect(trellis?.implemented).toBe(false)
-    expect(trellis?.resourcePreflight.passed).toBe(false)
   })
 
   it('fails resource preflight when memory is below minimum', async () => {
@@ -644,5 +659,73 @@ describe('compatibility and recommendation state machine contract', () => {
     await rejected
     expect(progress).not.toHaveBeenCalled()
     expect(unlisten).toHaveBeenCalledOnce()
+  })
+})
+
+describe('engine catalogue formatting and status rules', () => {
+  it('renders every compatibility and install state and gates PBR/prompt support per engine', async () => {
+    const {
+      engineStatusBadges,
+      formatMaterialSummary,
+      hasFullPbrSupport,
+      supportsTextPrompt,
+    } = await import('../harness/engineCatalog')
+
+    const base: import('../harness/types').EngineProfile = {
+      id: 'test-engine',
+      name: 'Test Engine',
+      subtitle: 'Local reconstruction',
+      description: 'Desc',
+      modelSizeGb: 2.0,
+      runtime: 'PyTorch',
+      compatibility: 'available',
+      compatibilityStatus: 'supported',
+      reason: 'Ready',
+      requiresConfirmation: false,
+      resourcePreflight: {
+        passed: true,
+        ramPassed: true,
+        storagePassed: true,
+        ramDetectedGb: 32,
+        details: [],
+      },
+      implemented: true,
+      supportedInputs: ['single_image'],
+      materialCapabilities: { channels: ['vertex_color', 'diffuse_color'], claimsPbr: false },
+    }
+
+    expect(engineStatusBadges({ ...base, compatibility: 'recommended' }, null)).toMatchObject({
+      primary: { label: 'RECOMMENDED' },
+      secondary: { label: 'Install to use' },
+    })
+    expect(engineStatusBadges({ ...base, installState: 'installed' }, null)).toMatchObject({
+      primary: { label: 'AVAILABLE' },
+      secondary: { label: 'Installed' },
+    })
+    expect(engineStatusBadges({ ...base, compatibilityStatus: 'experimental', installState: 'repair_required' }, null)).toMatchObject({
+      primary: { label: 'EXPERIMENTAL' },
+      secondary: { label: 'Runtime missing / damaged' },
+    })
+    expect(engineStatusBadges({ ...base, compatibilityStatus: 'compatible_unverified' }, null).primary.label).toBe('UNVERIFIED')
+    expect(engineStatusBadges({ ...base, compatibilityStatus: 'insufficient_resources', compatibility: 'unsupported' }, null).primary.label).toBe('INSUFFICIENT RESOURCES')
+    expect(engineStatusBadges({ ...base, compatibilityStatus: 'runtime_missing' }, null)).toMatchObject({
+      primary: { label: 'RUNTIME MISSING' },
+      secondary: { label: 'Runtime missing / damaged' },
+    })
+    expect(engineStatusBadges({ ...base, compatibilityStatus: 'unsupported', compatibility: 'unsupported' }, null).primary.label).toBe('UNSUPPORTED')
+    expect(engineStatusBadges({ ...base, id: 'demo', installState: 'not_required' }, null)).toMatchObject({
+      primary: { label: 'DEMO' },
+      secondary: { label: 'Built-in' },
+    })
+
+    // PBR is only claimed when claimsPbr is true AND color+normal+roughness+metallic exist
+    expect(hasFullPbrSupport(base.materialCapabilities)).toBe(false)
+    expect(formatMaterialSummary(base.materialCapabilities).label).toContain('Not full PBR')
+    expect(hasFullPbrSupport({ channels: ['diffuse_color', 'normal'], claimsPbr: true })).toBe(false)
+    expect(hasFullPbrSupport({ channels: ['diffuse_color', 'normal', 'roughness', 'metallic'], claimsPbr: true })).toBe(true)
+    expect(formatMaterialSummary({ channels: ['diffuse_color', 'normal', 'roughness', 'metallic'], claimsPbr: true }).label).toBe('Full PBR')
+
+    expect(supportsTextPrompt(base)).toBe(false)
+    expect(supportsTextPrompt({ ...base, supportedInputs: ['single_image', 'text_prompt'] })).toBe(true)
   })
 })

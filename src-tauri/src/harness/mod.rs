@@ -162,8 +162,20 @@ pub async fn detect_hardware(app: AppHandle) -> Result<hardware::HardwareProfile
 }
 
 #[tauri::command]
-pub fn get_engines(profile: hardware::HardwareProfile) -> Vec<catalog::EngineProfile> {
-    catalog::engines(&profile)
+pub async fn get_engines(
+    app: AppHandle,
+    profile: hardware::HardwareProfile,
+) -> Result<Vec<catalog::EngineProfile>, String> {
+    let runtime_dir = paths::runtime_dir(&app).ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        let runtime_status = runtime_dir.map(|root| python::inspect(&root));
+        Ok(catalog::engines_with_runtime(
+            &profile,
+            runtime_status.as_ref(),
+        ))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

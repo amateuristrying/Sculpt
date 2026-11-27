@@ -926,61 +926,7 @@ pub fn manifests() -> &'static [EngineManifest] {
         }"#,
         )
         .expect("Valid bundled demo descriptor");
-        let trellis = EngineManifest::parse(
-            r#"{
-            "schemaVersion": 1,
-            "id": "trellis-2",
-            "name": "TRELLIS.2",
-            "description": "A demanding engine profile reserved for a future supported runtime.",
-            "publisher": "Microsoft",
-            "upstreamUrl": "https://github.com/microsoft/TRELLIS.2",
-            "licenseIdentifier": "MIT",
-            "engineRevision": null,
-            "runtimeSpecPath": null,
-            "adapter": null,
-            "implemented": false,
-            "nativeHardwareRequired": true,
-            "supportedInputs": ["single_image", "text_prompt"],
-            "materialCapabilities": {
-                "channels": ["diffuse_color", "normal", "roughness", "metallic"],
-                "claimsPbr": true
-            },
-            "resourceThresholds": {
-                "ramMinGb": 32.0,
-                "ramRecommendedGb": 64.0,
-                "vramMinGb": 24.0,
-                "vramRecommendedGb": 24.0,
-                "diskDownloadBytes": 15000000000,
-                "installedFootprintBytes": 30000000000
-            },
-            "capabilities": {
-                "progressReporting": true,
-                "cancellation": true,
-                "refinement": true,
-                "supportedOutputFormats": ["glb", "stl", "obj"]
-            },
-            "targets": [
-                {
-                    "platform": "linux",
-                    "architecture": "x86_64",
-                    "computeBackend": "CUDA",
-                    "device": "cuda",
-                    "minimumRamGb": 32.0,
-                    "recommendedRamGb": 64.0,
-                    "minimumVramGb": 24.0,
-                    "requiresAppleSilicon": false,
-                    "validated": false,
-                    "validationStatus": "experimental"
-                }
-            ],
-            "knownLimits": [
-                "Requires minimum 24GB VRAM GPU."
-            ],
-            "notes": "No validated runtime or model adapter is included. Not recommended for this Mac; installation and generation are unavailable."
-        }"#,
-        )
-        .expect("Valid bundled TRELLIS.2 descriptor");
-        vec![triposr, demo, trellis]
+        vec![triposr, demo]
     })
 }
 
@@ -1391,31 +1337,6 @@ pub fn evaluate_manifest(
             recommendation_reason: Some(format!(
                 "Detected memory ({:.1} GB) is below minimum admission threshold ({:.1} GB).",
                 hardware.memory_gb, min_gb
-            )),
-            requires_confirmation: false,
-            requires_cpu_confirmation: false,
-            confirmation_reason: None,
-            resource_preflight: preflight,
-            candidate_target: Some(best_target.clone()),
-            matched_backend,
-            matched_adapter,
-            driver_version,
-            backend_probe_status,
-        };
-    }
-
-    if !preflight.ram_headroom_passed {
-        let avail = preflight.ram_available_gb.unwrap_or(0.0);
-        let min_avail = preflight.ram_minimum_available_gb.unwrap_or(0.0);
-        return EngineEvaluation {
-            engine_id: manifest.id.clone(),
-            compatibility: "unsupported".into(),
-            compatibility_status: CompatibilityStatus::InsufficientResources,
-            reason: format!(
-                "Available RAM ({avail:.1} GB) is below minimum runtime headroom ({min_avail:.1} GB). Close other apps and retry."
-            ),
-            recommendation_reason: Some(format!(
-                "Free memory headroom ({avail:.1} GB) is below minimum safe runtime threshold ({min_avail:.1} GB)."
             )),
             requires_confirmation: false,
             requires_cpu_confirmation: false,

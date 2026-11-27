@@ -1,6 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import type { MaskPreview, RefinementSettings, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, HardwareProfile, SculptHarness } from './types'
+import triposrDescriptor from '../../backend/engines/triposr.json'
+import type { MaskPreview, RefinementSettings, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus } from './types'
 
 export type * from './types'
 
@@ -19,15 +20,46 @@ export async function detectHardware(): Promise<HardwareProfile> {
 function previewEngines(profile: HardwareProfile): EngineProfile[] {
   return [
     {
-      id: 'triposr', name: 'TripoSR', subtitle: 'Local reconstruction · Desktop required',
-      description: 'Real geometry and vertex colors from a single image.',
-      modelSizeGb: 1.8, runtime: 'PyTorch / Metal', compatibility: 'unsupported',
+      id: triposrDescriptor.id,
+      name: triposrDescriptor.name,
+      subtitle: 'Local reconstruction · Desktop required',
+      description: triposrDescriptor.description,
+      modelSizeGb: triposrDescriptor.resourceThresholds.diskDownloadBytes / 1_000_000_000,
+      runtime: 'PyTorch / Metal',
+      compatibility: 'unsupported',
       compatibilityStatus: 'unsupported',
       reason: 'Open the Tauri desktop app for local inference. Browser previews cannot launch the Python worker.',
       recommendationReason: 'Desktop application required for local hardware acceleration.',
       requiresConfirmation: false,
       confirmationReason: null,
       requiresCpuConfirmation: false,
+      installState: 'unavailable',
+      publisher: triposrDescriptor.publisher,
+      upstreamUrl: triposrDescriptor.upstreamUrl,
+      licenseIdentifier: triposrDescriptor.licenseIdentifier,
+      engineRevision: triposrDescriptor.engineRevision,
+      supportedInputs: triposrDescriptor.supportedInputs as InputModality[],
+      materialCapabilities: {
+        channels: triposrDescriptor.materialCapabilities.channels as MaterialChannel[],
+        claimsPbr: triposrDescriptor.materialCapabilities.claimsPbr,
+      },
+      capabilities: {
+        progressReporting: triposrDescriptor.capabilities.progressReporting,
+        cancellation: triposrDescriptor.capabilities.cancellation,
+        refinement: triposrDescriptor.capabilities.refinement,
+        supportedOutputFormats: triposrDescriptor.capabilities.supportedOutputFormats as OutputFormat[],
+      },
+      resourceThresholds: triposrDescriptor.resourceThresholds,
+      targetBackends: triposrDescriptor.targets.map((target) => ({
+        platform: target.platform,
+        architecture: target.architecture,
+        computeBackend: target.computeBackend,
+        device: target.device as ComputeDevice,
+        validationStatus: target.validationStatus as TargetValidationStatus,
+        validated: target.validated,
+      })),
+      knownLimits: triposrDescriptor.knownLimits,
+      notes: triposrDescriptor.notes,
       resourcePreflight: {
         passed: profile.memoryGb >= 16,
         ramPassed: profile.memoryGb >= 16,
@@ -35,22 +67,24 @@ function previewEngines(profile: HardwareProfile): EngineProfile[] {
         storagePassed: (profile.freeStorageGb ?? profile.storageGb ?? 10) >= 5,
         ramDetectedGb: profile.memoryGb,
         ramAvailableGb: profile.availableMemoryGb ?? null,
-        ramMinimumGb: 16,
-        ramRecommendedGb: 16,
-        ramWorkingGb: 4.5,
-        ramMinimumAvailableGb: 3,
-        diskDownloadGb: 1.8,
+        ramMinimumGb: triposrDescriptor.resourceThresholds.ramMinGb,
+        ramRecommendedGb: triposrDescriptor.resourceThresholds.ramRecommendedGb,
+        ramWorkingGb: triposrDescriptor.resourceThresholds.workingRamGb,
+        ramMinimumAvailableGb: triposrDescriptor.resourceThresholds.minimumAvailableRamGb,
+        vramMinimumGb: triposrDescriptor.resourceThresholds.vramMinGb,
+        vramRecommendedGb: triposrDescriptor.resourceThresholds.vramRecommendedGb,
+        diskDownloadGb: triposrDescriptor.resourceThresholds.diskDownloadBytes / 1_000_000_000,
         storageDetectedGb: profile.storageGb ?? null,
         storageFreeGb: profile.freeStorageGb ?? null,
-        storageRequiredGb: 5,
+        storageRequiredGb: triposrDescriptor.resourceThresholds.installedFootprintBytes / 1_000_000_000,
         headroomStatus: profile.memoryGb >= 16 ? 'sufficient' : 'insufficient',
         details: [
           profile.memoryGb >= 16
             ? 'Detected RAM satisfies minimum requirements.'
-            : `Detected RAM (${profile.memoryGb} GB) is below required minimum (16.0 GB).`
+            : `Detected RAM (${profile.memoryGb} GB) is below required minimum (16.0 GB).`,
         ],
       },
-      implemented: true,
+      implemented: triposrDescriptor.implemented,
     },
     {
       id: 'demo', name: 'Workspace Demo', subtitle: 'Procedural sample · No AI',
@@ -62,6 +96,32 @@ function previewEngines(profile: HardwareProfile): EngineProfile[] {
       requiresConfirmation: false,
       confirmationReason: null,
       requiresCpuConfirmation: false,
+      installState: 'not_required',
+      publisher: 'Sculpt Project',
+      upstreamUrl: null,
+      licenseIdentifier: 'MIT',
+      engineRevision: null,
+      supportedInputs: ['single_image'],
+      materialCapabilities: { channels: ['vertex_color'], claimsPbr: false },
+      capabilities: {
+        progressReporting: true,
+        cancellation: true,
+        refinement: false,
+        supportedOutputFormats: ['glb', 'stl'],
+      },
+      resourceThresholds: null,
+      targetBackends: [
+        {
+          platform: 'any',
+          architecture: 'any',
+          computeBackend: 'CPU',
+          device: 'cpu',
+          validationStatus: 'validated',
+          validated: true,
+        },
+      ],
+      knownLimits: ['Generates a static procedural knot rather than reconstructing input images.'],
+      notes: 'Zero-dependency fallback demo for UI testing and navigation.',
       resourcePreflight: {
         passed: true,
         ramPassed: true,
@@ -74,29 +134,6 @@ function previewEngines(profile: HardwareProfile): EngineProfile[] {
         details: ['Procedural sample demo does not require model weights.'],
       },
       implemented: true,
-    },
-    {
-      id: 'trellis-2', name: 'TRELLIS.2', subtitle: 'Future adapter',
-      description: 'No validated adapter is included.', modelSizeGb: null,
-      runtime: 'CUDA / PyTorch · planned', compatibility: 'unsupported',
-      compatibilityStatus: 'unsupported',
-      reason: 'This engine has not been integrated.',
-      recommendationReason: null,
-      requiresConfirmation: false,
-      confirmationReason: null,
-      requiresCpuConfirmation: false,
-      resourcePreflight: {
-        passed: false,
-        ramPassed: profile.memoryGb >= 32,
-        storagePassed: true,
-        ramDetectedGb: profile.memoryGb,
-        ramMinimumGb: 32,
-        ramRecommendedGb: 64,
-        storageDetectedGb: profile.storageGb ?? null,
-        storageRequiredGb: 30,
-        details: ['Unimplemented future engine descriptor.'],
-      },
-      implemented: false,
     },
   ]
 }

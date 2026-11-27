@@ -1068,3 +1068,178 @@ test('windows x64 job lifecycle streams progress, supports cancel and retry, reo
   await page.getByRole('button', { name: 'Export STL', exact: true }).click()
   await expect(page.getByText('STL exported · C:\\Users\\Test\\Exports\\win-study.stl')).toBeVisible()
 })
+
+test('engine catalogue renders all status states, descriptor details, and per-engine prompt/material support', async ({ page }) => {
+  await page.addInitScript(() => {
+    const host = window as any
+    host.isTauri = true
+    const callbacks = new Map<number, (event: any) => void>(), events = new Map<string, number>()
+    let next = 1
+    host.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_: string, id: number) => callbacks.delete(id) }
+    host.__TAURI_INTERNALS__ = {
+      transformCallback(callback: any) { const id = next++; callbacks.set(id, callback); return id },
+      async invoke(command: string, args: any) {
+        switch (command) {
+          case 'plugin:event|listen': events.set(args.event, args.handler); return args.handler
+          case 'plugin:event|unlisten': return
+          case 'detect_hardware':
+            return {
+              os: 'Linux', osVersion: 'Ubuntu 22.04.5 LTS', chip: 'AMD Ryzen 9 7950X',
+              gpu: 'NVIDIA RTX 6000 Ada', memoryGb: 64, availableMemoryGb: 48,
+              architecture: 'x86_64', isAppleSilicon: false, unifiedMemory: false,
+              detectionSource: 'native', storageGb: 1000, freeStorageGb: 500,
+              computeBackends: ['CUDA', 'CPU'],
+            }
+          case 'get_engines':
+            return [
+              {
+                id: 'triposr', name: 'TripoSR', subtitle: 'Local reconstruction · Validated',
+                description: 'Feedforward single-image reconstruction.', modelSizeGb: 1.8, runtime: 'PyTorch / CUDA',
+                compatibility: 'recommended', compatibilityStatus: 'supported', installState: 'installed',
+                reason: 'Validated local baseline.', implemented: true,
+                requiresConfirmation: false, requiresCpuConfirmation: false,
+                publisher: 'VAST AI Research / Stability AI',
+                upstreamUrl: 'https://github.com/VAST-AI-Research/TripoSR',
+                licenseIdentifier: 'MIT',
+                engineRevision: '107cefdc244c39106fa830359024f6a2f1c78871',
+                supportedInputs: ['single_image'],
+                materialCapabilities: { channels: ['vertex_color', 'diffuse_color'], claimsPbr: false },
+                capabilities: { progressReporting: true, cancellation: true, refinement: true, supportedOutputFormats: ['glb', 'stl'] },
+                resourceThresholds: { ramMinGb: 16, ramRecommendedGb: 16, vramMinGb: 6, vramRecommendedGb: 8, workingRamGb: 4.5, diskDownloadBytes: 1800000000, installedFootprintBytes: 5000000000 },
+                targetBackends: [{ platform: 'linux', architecture: 'x86_64', computeBackend: 'CUDA', device: 'cuda', validationStatus: 'validated', validated: true }],
+                knownLimits: ['Single-object reconstruction only; outputs vertex or diffuse colour without full PBR.'],
+                matchedBackend: 'CUDA', matchedAdapter: 'NVIDIA RTX 6000 Ada', driverVersion: '550.54',
+                resourcePreflight: { passed: true, ramPassed: true, ramHeadroomPassed: true, vramPassed: true, storagePassed: true, ramDetectedGb: 64, ramMinimumGb: 16, vramDetectedGb: 48, vramMinimumGb: 6, ramWorkingGb: 4.5, storageRequiredGb: 5, headroomStatus: 'sufficient', details: [] },
+              },
+              {
+                id: 'prompt-pbr-engine', name: 'Prompt PBR Candidate', subtitle: 'Opt-in · Experimental',
+                description: 'Prompt and image reconstruction with PBR maps.', modelSizeGb: 8.5, runtime: 'PyTorch / CUDA',
+                compatibility: 'available', compatibilityStatus: 'experimental', installState: 'not_installed',
+                reason: 'Experimental opt-in engine.', implemented: true,
+                requiresConfirmation: false, requiresCpuConfirmation: false,
+                publisher: 'Sculpt Research',
+                upstreamUrl: 'https://example.invalid/prompt-pbr',
+                licenseIdentifier: 'Apache-2.0',
+                engineRevision: 'abcdef0123456789abcdef0123456789abcdef01',
+                supportedInputs: ['single_image', 'text_prompt'],
+                materialCapabilities: { channels: ['diffuse_color', 'normal', 'roughness', 'metallic'], claimsPbr: true },
+                capabilities: { progressReporting: true, cancellation: true, refinement: true, supportedOutputFormats: ['glb', 'obj', 'stl'] },
+                resourceThresholds: { ramMinGb: 32, vramMinGb: 24, diskDownloadBytes: 8500000000, installedFootprintBytes: 16000000000 },
+                targetBackends: [{ platform: 'linux', architecture: 'x86_64', computeBackend: 'CUDA', device: 'cuda', validationStatus: 'experimental', validated: false }],
+                knownLimits: ['Requires 24 GB+ VRAM for PBR generation.'],
+                resourcePreflight: { passed: true, ramPassed: true, vramPassed: true, storagePassed: true, ramDetectedGb: 64, ramMinimumGb: 32, vramDetectedGb: 48, vramMinimumGb: 24, storageRequiredGb: 16, headroomStatus: 'sufficient', details: [] },
+              },
+              {
+                id: 'unverified-candidate', name: 'Unverified Candidate', subtitle: 'Compatible · Unverified',
+                description: 'Awaiting end-to-end validation.', modelSizeGb: 2.2, runtime: 'Vulkan',
+                compatibility: 'available', compatibilityStatus: 'compatible_unverified', installState: 'repair_required',
+                reason: 'Hardware appears compatible, but runtime needs repair.', implemented: true,
+                requiresConfirmation: false, requiresCpuConfirmation: false,
+                licenseIdentifier: 'BSD-3-Clause',
+                supportedInputs: ['single_image'],
+                materialCapabilities: { channels: ['vertex_color'], claimsPbr: false },
+                knownLimits: ['End-to-end test not yet completed.'],
+                resourcePreflight: { passed: true, ramPassed: true, storagePassed: true, ramDetectedGb: 64, details: [] },
+              },
+              {
+                id: 'missing-runtime-engine', name: 'Damaged Runtime Engine', subtitle: 'Repair needed',
+                description: 'Runtime manifest corrupt.', modelSizeGb: 1.5, runtime: 'PyTorch',
+                compatibility: 'available', compatibilityStatus: 'runtime_missing', installState: 'repair_required',
+                reason: 'Runtime files missing or damaged.', implemented: true,
+                requiresConfirmation: false, requiresCpuConfirmation: false,
+                licenseIdentifier: 'MIT',
+                supportedInputs: ['single_image'],
+                materialCapabilities: { channels: ['vertex_color'], claimsPbr: false },
+                resourcePreflight: { passed: true, ramPassed: true, storagePassed: true, ramDetectedGb: 64, details: [] },
+              },
+              {
+                id: 'low-vram-engine', name: 'Heavy Model', subtitle: 'Insufficient resources',
+                description: 'Exceeds device limits.', modelSizeGb: 20, runtime: 'PyTorch / CUDA',
+                compatibility: 'unsupported', compatibilityStatus: 'insufficient_resources', installState: 'unavailable',
+                reason: 'Insufficient GPU memory.', implemented: true,
+                requiresConfirmation: false, requiresCpuConfirmation: false,
+                licenseIdentifier: 'MIT',
+                supportedInputs: ['single_image'],
+                materialCapabilities: { channels: ['diffuse_color'], claimsPbr: false },
+                resourcePreflight: { passed: false, ramPassed: true, vramPassed: false, storagePassed: true, ramDetectedGb: 64, vramDetectedGb: 8, vramMinimumGb: 24, headroomStatus: 'insufficient', details: [] },
+              },
+              {
+                id: 'unsupported-arm-engine', name: 'Metal Only Engine', subtitle: 'Unavailable',
+                description: 'Not supported on this OS.', modelSizeGb: 1.0, runtime: 'Metal',
+                compatibility: 'unsupported', compatibilityStatus: 'unsupported', installState: 'unavailable',
+                reason: 'Requires macOS Apple Silicon.', implemented: true,
+                requiresConfirmation: false, requiresCpuConfirmation: false,
+                licenseIdentifier: 'MIT',
+                supportedInputs: ['single_image'],
+                materialCapabilities: { channels: ['vertex_color'], claimsPbr: false },
+                resourcePreflight: { passed: true, ramPassed: true, storagePassed: true, ramDetectedGb: 64, details: [] },
+              },
+              {
+                id: 'demo', name: 'Workspace Demo', subtitle: 'Procedural sample · No AI',
+                description: 'Explore the viewport', modelSizeGb: null, runtime: 'Local simulator',
+                compatibility: 'available', compatibilityStatus: 'supported', installState: 'not_required',
+                reason: 'Procedural sample.', implemented: true,
+                requiresConfirmation: false, requiresCpuConfirmation: false,
+                licenseIdentifier: 'MIT',
+                supportedInputs: ['single_image'],
+                materialCapabilities: { channels: ['vertex_color'], claimsPbr: false },
+                knownLimits: ['Generates a static procedural knot.'],
+                resourcePreflight: { passed: true, ramPassed: true, storagePassed: true, ramDetectedGb: 64, details: [] },
+              },
+            ]
+          case 'backend_status':
+            return {
+              installed: true, state: 'ready', engine: 'TripoSR',
+              runtimePath: '/home/tester/.local/share/com.sculpt.desktop/runtime',
+              message: 'Verified local model files are ready.', mpsAvailable: false, cudaAvailable: true,
+              downloadCacheBytes: 0, recommendedQuality: 'high', qualities: [],
+            }
+          case 'list_generation_jobs': return []
+          default: throw new Error(`Unexpected IPC command: ${command}`)
+        }
+      },
+    }
+  })
+
+  await page.goto('/')
+
+  // Every status state renders accurately with text + install state
+  for (const label of ['RECOMMENDED', 'EXPERIMENTAL', 'UNVERIFIED', 'RUNTIME MISSING', 'INSUFFICIENT RESOURCES', 'UNSUPPORTED', 'DEMO']) {
+    await expect(page.locator('.engine-tag', { hasText: label }).first()).toBeVisible()
+  }
+  await expect(page.locator('.install-pill', { hasText: 'Installed' }).first()).toBeVisible()
+  await expect(page.locator('.install-pill', { hasText: 'Install to use' }).first()).toBeVisible()
+  await expect(page.locator('.install-pill', { hasText: 'Runtime missing / damaged' }).first()).toBeVisible()
+  await expect(page.locator('.install-pill', { hasText: 'Built-in' }).first()).toBeVisible()
+
+  // Expanding TripoSR descriptor details exposes modes, resources, licence, revision, backends, materials, limits
+  const firstDetails = page.locator('.engine-catalogue-item').first().locator('details.engine-details')
+  await firstDetails.locator('summary').click()
+  await expect(firstDetails).toContainText('Single image (No text prompt)')
+  await expect(firstDetails).toContainText('Colour texture & vertex colour · Not full PBR')
+  await expect(firstDetails).toContainText('107cefdc244c39106fa830359024f6a2f1c78871')
+  await expect(firstDetails).toContainText('https://github.com/VAST-AI-Research/TripoSR')
+  await expect(firstDetails).toContainText('Linux · x86_64 · CUDA (Validated)')
+  await expect(firstDetails).toContainText('Single-object reconstruction only')
+
+  // Workspace starts on TripoSR (single_image only -> no prompt input)
+  await page.getByRole('button', { name: 'Open Sculpt', exact: true }).click()
+  await expect(page.locator('#workspace-prompt')).toHaveCount(0)
+  await expect(page.locator('.engine-workspace-caps')).toContainText('Single image · Colour texture & vertex colour · Not full PBR')
+
+  // Switch to prompt+PBR engine inside Workspace Environment modal -> prompt input and Full PBR appear
+  await page.locator('.selected-engine').click()
+  await expect(page.locator('.dialog')).toContainText('107cefdc244c39106fa830359024f6a2f1c78871')
+  await page.locator('#engine-profile').selectOption('prompt-pbr-engine')
+  await expect(page.locator('.dialog')).toContainText('Full PBR (Diffuse colour, Normal, Roughness, Metallic)')
+  await page.getByRole('button', { name: 'Close dialog' }).click()
+  await expect(page.locator('#workspace-prompt')).toBeVisible()
+  await expect(page.locator('.engine-workspace-caps')).toContainText('Single image, Text prompt · Full PBR')
+
+  // Switch to Demo -> prompt input disappears again
+  await page.locator('.selected-engine').click()
+  await page.locator('#engine-profile').selectOption('demo')
+  await page.getByRole('button', { name: 'Close dialog' }).click()
+  await expect(page.locator('#workspace-prompt')).toHaveCount(0)
+  await expect(page.locator('.engine-workspace-caps')).toContainText('Vertex colour only · Not full PBR')
+})

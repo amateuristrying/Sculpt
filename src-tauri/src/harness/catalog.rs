@@ -1,6 +1,33 @@
-use super::engines::{evaluate_manifest, manifests, CompatibilityStatus, ResourcePreflight};
+use super::engines::{
+    evaluate_manifest, manifests, CompatibilityStatus, ComputeDevice, EngineCapabilities,
+    EngineManifest, InputModality, MaterialCapabilities, ResourcePreflight, ResourceThresholds,
+    TargetValidationStatus,
+};
 use super::hardware::{BackendProbeStatus, HardwareProfile};
+use super::python::BackendStatus;
 use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineInstallState {
+    Installed,
+    #[default]
+    NotInstalled,
+    RepairRequired,
+    NotRequired,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineBackendTarget {
+    pub platform: String,
+    pub architecture: String,
+    pub compute_backend: String,
+    pub device: ComputeDevice,
+    pub validation_status: TargetValidationStatus,
+    pub validated: bool,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +56,30 @@ pub struct EngineProfile {
     pub driver_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend_probe_status: Option<BackendProbeStatus>,
+    #[serde(default)]
+    pub install_state: EngineInstallState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_url: Option<String>,
+    #[serde(default)]
+    pub license_identifier: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_revision: Option<String>,
+    #[serde(default)]
+    pub supported_inputs: Vec<InputModality>,
+    #[serde(default)]
+    pub material_capabilities: MaterialCapabilities,
+    #[serde(default)]
+    pub capabilities: EngineCapabilities,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_thresholds: Option<ResourceThresholds>,
+    #[serde(default)]
+    pub target_backends: Vec<EngineBackendTarget>,
+    #[serde(default)]
+    pub known_limits: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
 }
 
 fn engine_metadata(id: &str) -> (&'static str, &'static str, &'static str) {
@@ -42,11 +93,6 @@ fn engine_metadata(id: &str) -> (&'static str, &'static str, &'static str) {
             "Procedural sample · No AI",
             "Explore the viewport with a sample sculpture. Does not reconstruct your image.",
             "Local simulator",
-        ),
-        "trellis-2" => (
-            "High quality",
-            "A demanding engine profile reserved for a future supported runtime.",
-            "CUDA / PyTorch · planned",
         ),
         _ => (
             "Community adapter",
@@ -79,8 +125,64 @@ fn triposr_runtime_label(
     }
 }
 
+fn resolve_install_state(
+    manifest: &EngineManifest,
+    compatibility_status: CompatibilityStatus,
+    candidate_target: Option<&super::engines::EngineTarget>,
+    runtime: Option<&BackendStatus>,
+) -> EngineInstallState {
+    if !manifest.implemented {
+        return EngineInstallState::Unavailable;
+    }
+    if !manifest.native_hardware_required {
+        return EngineInstallState::NotRequired;
+    }
+    if matches!(
+        compatibility_status,
+        CompatibilityStatus::Unsupported | CompatibilityStatus::InsufficientResources
+    ) {
+        return EngineInstallState::Unavailable;
+    }
+    if compatibility_status == CompatibilityStatus::RuntimeMissing {
+        return EngineInstallState::RepairRequired;
+    }
+    let Some(status) = runtime else {
+        return EngineInstallState::NotInstalled;
+    };
+    if status.state == "repair" {
+        return EngineInstallState::RepairRequired;
+    }
+    if status.state == "ready" && status.installed {
+        let accelerator_ready = match candidate_target.map(|t| t.device) {
+            Some(ComputeDevice::Mps) => status.mps_available,
+            Some(ComputeDevice::Cuda) => status.cuda_available,
+            _ => true,
+        };
+        if accelerator_ready {
+            return EngineInstallState::Installed;
+        }
+        return EngineInstallState::RepairRequired;
+    }
+    EngineInstallState::NotInstalled
+}
+
+#[cfg(test)]
 pub fn engines(profile: &HardwareProfile) -> Vec<EngineProfile> {
-    let all_manifests = manifests();
+    engines_with_runtime(profile, None)
+}
+
+pub fn engines_with_runtime(
+    profile: &HardwareProfile,
+    runtime: Option<&BackendStatus>,
+) -> Vec<EngineProfile> {
+    build_profiles(profile, manifests(), runtime)
+}
+
+fn build_profiles(
+    profile: &HardwareProfile,
+    all_manifests: &[EngineManifest],
+    runtime: Option<&BackendStatus>,
+) -> Vec<EngineProfile> {
     let evaluations: Vec<super::engines::EngineEvaluation> = all_manifests
         .iter()
         .map(|manifest| evaluate_manifest(profile, manifest))
@@ -103,7 +205,8 @@ pub fn engines(profile: &HardwareProfile) -> Vec<EngineProfile> {
             if manifest.id == "demo" {
                 if triposr_supported {
                     compatibility = "available".into();
-                    recommendation_reason = Some("Procedural sample available for exploration.".into());
+                    recommendation_reason =
+                        Some("Procedural sample available for exploration.".into());
                 } else {
                     compatibility = "recommended".into();
                     recommendation_reason =
@@ -125,7 +228,9 @@ pub fn engines(profile: &HardwareProfile) -> Vec<EngineProfile> {
                 match eval.compatibility_status {
                     CompatibilityStatus::Supported => "Local reconstruction · Validated",
                     CompatibilityStatus::Experimental
-                    | CompatibilityStatus::CompatibleUnverified => "Local reconstruction · Experimental",
+                    | CompatibilityStatus::CompatibleUnverified => {
+                        "Local reconstruction · Experimental"
+                    }
                     CompatibilityStatus::InsufficientResources
                     | CompatibilityStatus::RuntimeMissing
                     | CompatibilityStatus::Unsupported => "Local reconstruction · Unavailable",
@@ -134,11 +239,18 @@ pub fn engines(profile: &HardwareProfile) -> Vec<EngineProfile> {
                 default_subtitle
             };
 
-            let runtime = if manifest.id == "triposr" {
+            let runtime_label = if manifest.id == "triposr" {
                 triposr_runtime_label(eval.matched_backend.as_deref(), profile, default_runtime)
             } else {
                 default_runtime.into()
             };
+
+            let install_state = resolve_install_state(
+                manifest,
+                eval.compatibility_status,
+                eval.candidate_target.as_ref(),
+                runtime,
+            );
 
             let reason = if manifest.id == "demo" {
                 "An explicit demonstration of the workspace. Output is a procedural sculpture, not an AI reconstruction.".into()
@@ -154,7 +266,27 @@ pub fn engines(profile: &HardwareProfile) -> Vec<EngineProfile> {
                 .and_then(|r| r.disk_download_bytes)
                 .map(|b| (b as f64) / 1_000_000_000.0);
 
-            let description = manifest.description.clone().unwrap_or_else(|| default_desc.into());
+            let description = manifest
+                .description
+                .clone()
+                .unwrap_or_else(|| default_desc.into());
+
+            let target_backends = manifest
+                .targets
+                .iter()
+                .map(|target| EngineBackendTarget {
+                    platform: target.platform.clone(),
+                    architecture: target.architecture.clone(),
+                    compute_backend: target.compute_backend.clone(),
+                    device: target.device,
+                    validation_status: target.validation_status.unwrap_or(if target.validated {
+                        TargetValidationStatus::Validated
+                    } else {
+                        TargetValidationStatus::Experimental
+                    }),
+                    validated: target.is_target_validated(),
+                })
+                .collect();
 
             EngineProfile {
                 id: manifest.id.clone(),
@@ -162,7 +294,7 @@ pub fn engines(profile: &HardwareProfile) -> Vec<EngineProfile> {
                 subtitle: subtitle.into(),
                 description,
                 model_size_gb,
-                runtime,
+                runtime: runtime_label,
                 compatibility,
                 compatibility_status: eval.compatibility_status,
                 reason,
@@ -176,6 +308,18 @@ pub fn engines(profile: &HardwareProfile) -> Vec<EngineProfile> {
                 matched_adapter: eval.matched_adapter,
                 driver_version: eval.driver_version,
                 backend_probe_status: eval.backend_probe_status,
+                install_state,
+                publisher: manifest.publisher.clone(),
+                upstream_url: manifest.upstream_url.clone(),
+                license_identifier: manifest.license_identifier.clone(),
+                engine_revision: manifest.engine_revision.clone(),
+                supported_inputs: manifest.supported_inputs.clone(),
+                material_capabilities: manifest.material_capabilities.clone(),
+                capabilities: manifest.capabilities.clone(),
+                resource_thresholds: manifest.resource_thresholds.clone(),
+                target_backends,
+                known_limits: manifest.known_limits.clone(),
+                notes: manifest.notes.clone(),
             }
         })
         .collect()
@@ -208,14 +352,35 @@ mod tests {
     }
 
     #[test]
-    fn m4_recommends_implemented_adapter_and_keeps_future_engines_disabled() {
+    fn m4_recommends_implemented_adapter_without_fake_future_entries() {
         let profiles = engines(&m4());
+        assert_eq!(profiles.len(), 2);
+        assert!(profiles.iter().all(|p| p.implemented));
+        assert!(profiles.iter().all(|p| p.id != "trellis-2"));
+
         assert_eq!(profiles[0].compatibility, "recommended");
         assert_eq!(
             profiles[0].compatibility_status,
             CompatibilityStatus::Supported
         );
         assert_eq!(profiles[0].id, "triposr");
+        assert_eq!(profiles[0].install_state, EngineInstallState::NotInstalled);
+        assert_eq!(profiles[0].license_identifier, "MIT");
+        assert_eq!(
+            profiles[0].engine_revision.as_deref(),
+            Some("107cefdc244c39106fa830359024f6a2f1c78871")
+        );
+        assert_eq!(
+            profiles[0].upstream_url.as_deref(),
+            Some("https://github.com/VAST-AI-Research/TripoSR")
+        );
+        assert_eq!(
+            profiles[0].supported_inputs,
+            vec![InputModality::SingleImage]
+        );
+        assert!(!profiles[0].material_capabilities.claims_pbr);
+        assert!(!profiles[0].known_limits.is_empty());
+        assert_eq!(profiles[0].target_backends.len(), 4);
         assert!(profiles[0].implemented);
         assert!(!profiles[0].requires_confirmation);
         assert!(!profiles[0].requires_cpu_confirmation);
@@ -229,14 +394,9 @@ mod tests {
             profiles[1].compatibility_status,
             CompatibilityStatus::Supported
         );
-
-        assert_eq!(profiles[2].id, "trellis-2");
-        assert!(!profiles[2].implemented);
-        assert_eq!(profiles[2].compatibility, "unsupported");
-        assert_eq!(
-            profiles[2].compatibility_status,
-            CompatibilityStatus::Unsupported
-        );
+        assert_eq!(profiles[1].install_state, EngineInstallState::NotRequired);
+        assert_eq!(profiles[1].license_identifier, "MIT");
+        assert_eq!(profiles[1].engine_revision, None);
     }
 
     #[test]
@@ -552,5 +712,126 @@ mod tests {
 
         let roundtrip: EngineProfile = serde_json::from_str(&json).unwrap();
         assert_eq!(roundtrip, profiles[0]);
+    }
+
+    #[test]
+    fn engines_with_runtime_reports_accurate_install_and_descriptor_states() {
+        let mut status = BackendStatus {
+            installed: false,
+            engine: "TripoSR".into(),
+            runtime_path: "/runtime".into(),
+            message: "Missing".into(),
+            mps_available: false,
+            cuda_available: false,
+            torch_version: None,
+            cuda_version: None,
+            cuda_device_name: None,
+            runtime_profile: None,
+            python_platform: None,
+            recommended_quality: "balanced".into(),
+            qualities: serde_json::json!([]),
+            state: "missing".into(),
+            download_cache_bytes: 0,
+        };
+
+        let missing = engines_with_runtime(&m4(), Some(&status));
+        assert_eq!(missing[0].install_state, EngineInstallState::NotInstalled);
+        assert_eq!(missing[1].install_state, EngineInstallState::NotRequired);
+
+        status.state = "repair".into();
+        let repair = engines_with_runtime(&m4(), Some(&status));
+        assert_eq!(repair[0].install_state, EngineInstallState::RepairRequired);
+
+        // Ready manifest without MPS enabled still requires repair on Apple Silicon Metal target
+        status.state = "ready".into();
+        status.installed = true;
+        status.mps_available = false;
+        let mps_mismatch = engines_with_runtime(&m4(), Some(&status));
+        assert_eq!(
+            mps_mismatch[0].install_state,
+            EngineInstallState::RepairRequired
+        );
+
+        status.mps_available = true;
+        let ready = engines_with_runtime(&m4(), Some(&status));
+        assert_eq!(ready[0].install_state, EngineInstallState::Installed);
+        assert_eq!(
+            ready[0].capabilities.supported_output_formats,
+            vec![
+                super::super::engines::OutputFormat::Glb,
+                super::super::engines::OutputFormat::Stl
+            ]
+        );
+        assert!(ready[0].resource_thresholds.is_some());
+
+        // Unsupported hardware reports Unavailable even if runtime files exist
+        let mut unsupported_hw = m4();
+        unsupported_hw.compute_backends = vec!["CPU".into()];
+        let unsupported = engines_with_runtime(&unsupported_hw, Some(&status));
+        assert_eq!(
+            unsupported[0].install_state,
+            EngineInstallState::Unavailable
+        );
+    }
+
+    #[test]
+    fn build_profiles_exposes_per_engine_prompt_and_pbr_capabilities() {
+        use crate::harness::engines::{MaterialChannel, RuntimeAdapter};
+
+        let pbr_prompt_manifest = EngineManifest {
+            schema_version: 1,
+            id: "prompt-pbr-test".into(),
+            name: "Prompt PBR Test".into(),
+            description: Some("Test prompt + PBR descriptor".into()),
+            publisher: Some("Sculpt Test".into()),
+            upstream_url: Some("https://example.invalid/model".into()),
+            license_identifier: "Apache-2.0".into(),
+            engine_revision: Some("0123456789abcdef0123456789abcdef01234567".into()),
+            runtime_spec_path: None,
+            adapter: Some(RuntimeAdapter::TripoSr),
+            implemented: true,
+            native_hardware_required: true,
+            supported_inputs: vec![InputModality::SingleImage, InputModality::TextPrompt],
+            material_capabilities: MaterialCapabilities {
+                channels: vec![
+                    MaterialChannel::DiffuseColor,
+                    MaterialChannel::Normal,
+                    MaterialChannel::Roughness,
+                    MaterialChannel::Metallic,
+                ],
+                claims_pbr: true,
+            },
+            resource_thresholds: None,
+            capabilities: EngineCapabilities::default(),
+            targets: vec![EngineTarget {
+                platform: "macos".into(),
+                architecture: "arm64".into(),
+                compute_backend: "Metal".into(),
+                device: ComputeDevice::Mps,
+                minimum_ram_gb: Some(16.0),
+                recommended_ram_gb: None,
+                minimum_vram_gb: None,
+                estimated_working_ram_gb: None,
+                minimum_available_ram_gb: None,
+                minimum_cpu_cores: None,
+                requires_apple_silicon: true,
+                validated: true,
+                validation_status: Some(TargetValidationStatus::Validated),
+            }],
+            known_limits: vec!["Test limit".into()],
+            notes: Some("Test note".into()),
+        };
+
+        let profiles = build_profiles(&m4(), &[pbr_prompt_manifest], None);
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(
+            profiles[0].supported_inputs,
+            vec![InputModality::SingleImage, InputModality::TextPrompt]
+        );
+        assert!(profiles[0].material_capabilities.claims_pbr);
+        assert!(profiles[0].material_capabilities.has_full_pbr());
+        assert_eq!(profiles[0].license_identifier, "Apache-2.0");
+        assert_eq!(profiles[0].known_limits, vec!["Test limit"]);
+        assert_eq!(profiles[0].notes.as_deref(), Some("Test note"));
     }
 }

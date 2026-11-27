@@ -94,3 +94,43 @@
 .cpu-confirm-label { display: flex; align-items: flex-start; gap: 8px; color: #dce3d6; cursor: pointer; }
 .cpu-confirm-label input { width: auto; margin-top: 2px; accent-color: var(--accent); }
 .preflight-summary { color: #8fa186; }
+.engine-catalogue-item { display: flex; flex-direction: column; gap: 5px; }
+.engine-title { flex-wrap: wrap; }
+.engine-tag { display: inline-flex; align-items: center; gap: 4px; }
+.engine-tag.warning { color: #dfc292; background: #2d271d; border: 1px solid #6a583b; }
+.engine-tag.insufficient { color: #e2b49d; background: #2c211d; border: 1px solid #775546; }
+.engine-tag.muted { color: #9ea69c; background: #242925; }
+.install-pill { display: inline-flex; align-items: center; gap: 4px; font: 10px var(--mono); letter-spacing: .3px; padding: 2px 6px; border-radius: 3px; border: 1px solid #354132; background: #1e251e; color: #9eb094; white-space: nowrap; }
+.install-pill.ready { border-color: #466039; background: #24341e; color: #c0d8ae; }
+.install-pill.action { border-color: #4e6343; background: #273322; color: #cbe0bb; }
+.install-pill.warning { border-color: #6d5c3e; background: #2b261d; color: #dfc292; }
+.install-pill.neutral { border-color: #353d35; background: #1d221e; color: #8c9886; }
+.engine-capabilities-line { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11px; color: #95a58c; }
+.engine-details { border: 1px solid #2b3329; border-radius: 6px; background: #161a17; font-size: 11px; }
+.engine-details summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; cursor: pointer; color: #a7b69d; user-select: none; list-style: none; }
+.engine-details summary::-webkit-details-marker { display: none; }
+.engine-details summary:hover { color: #cedcc3; }
+.engine-details summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 5px; }
+.engine-details-meta { font: 10px var(--mono); color: #7e8d76; white-space: nowrap; }
+.engine-details-body { border-top: 1px solid #293127; padding: 11px 12px 12px; display: flex; flex-direction: column; gap: 11px; }
+.engine-spec-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 14px; margin: 0; }
+.engine-spec-grid > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.engine-spec-grid dt { font-size: 10px; text-transform: uppercase; letter-spacing: .7px; color: #788870; }
+.engine-spec-grid dd { margin: 0; font-size: 11px; line-height: 1.45; color: #c7d4be; overflow-wrap: anywhere; }
+.engine-spec-inline { display: flex; align-items: flex-start; gap: 5px; }
+.engine-spec-inline svg { margin-top: 2px; color: #8da281; }
+.mono-value { font: 10px var(--mono); color: #aebca5; }
+.engine-details-section { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid #252c23; padding-top: 9px; }
+.engine-details-section > strong { font-size: 10px; text-transform: uppercase; letter-spacing: .7px; color: #819278; font-weight: 550; }
+.engine-target-list { display: flex; flex-wrap: wrap; gap: 5px; }
+.engine-target-pill { font: 10px var(--mono); padding: 3px 6px; border-radius: 3px; border: 1px solid #313a2f; background: #1b201b; color: #95a38d; }
+.engine-target-pill.validated, .engine-target-pill.supported { border-color: #455e39; background: #22301d; color: #bdd6aa; }
+.engine-target-pill.experimental, .engine-target-pill.compatible_unverified { border-color: #66563b; background: #272219; color: #dbc091; }
+.engine-target-pill.unsupported { border-color: #363b36; color: #7d867a; }
+.engine-limits-list { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 4px; color: #9caa93; line-height: 1.45; }
+.engine-workspace-caps { margin-top: 7px; color: #87987e; }
+.engine-modal-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.dialog.dialog-wide { width: min(580px, calc(100vw - 48px)); }
+.prompt-control textarea { width: 100%; resize: vertical; min-height: 54px; color: var(--soft); background: #131616; border: 1px solid #323735; border-radius: 6px; padding: 8px 10px; font: inherit; line-height: 1.45; }
+.prompt-control textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 640px) { .engine-spec-grid { grid-template-columns: 1fr; } }

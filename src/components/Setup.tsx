@@ -1,17 +1,37 @@
-import { ArrowRight, Check, ChevronRight, Cpu, HardDrive, LoaderCircle, LockKeyhole, Monitor, ShieldCheck, Zap } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Check, ChevronRight, Cpu, Download, FlaskConical, HardDrive, LoaderCircle, LockKeyhole, Monitor, ShieldCheck, Wrench, XCircle, Zap } from 'lucide-react';
 import type { BackendProbeStatus, BackendStatus, EngineProfile, HardwareProfile } from '../harness/types';
+import {
+  engineStatusBadges,
+  formatInputModes,
+  formatMaterialSummary,
+  shortRevision,
+  type StatusBadge,
+} from '../harness/engineCatalog';
 import { Brand, SculptMark } from './Brand';
+import EngineDetails from './EngineDetails';
 import RuntimeSetup, { type RuntimeSetupProps } from './RuntimeSetup';
 
-function engineStatusTag(engine: EngineProfile): { label: string; className: string } {
-  if (engine.compatibility === 'recommended') return { label: 'RECOMMENDED', className: 'recommended' };
-  if (engine.compatibilityStatus === 'insufficient_resources') return { label: 'INSUFFICIENT RESOURCES', className: '' };
-  if (engine.compatibilityStatus === 'runtime_missing') return { label: 'SETUP NEEDED', className: '' };
-  if (engine.compatibility === 'unsupported') return { label: 'UNSUPPORTED', className: '' };
-  if (engine.id === 'demo') return { label: 'DEMO', className: '' };
-  if (engine.compatibilityStatus === 'experimental') return { label: 'EXPERIMENTAL', className: '' };
-  if (engine.compatibilityStatus === 'compatible_unverified') return { label: 'UNVERIFIED', className: '' };
-  return { label: 'AVAILABLE', className: '' };
+function BadgeIcon({ kind }: { kind: StatusBadge['kind'] }) {
+  switch (kind) {
+    case 'recommended':
+    case 'installed':
+    case 'available':
+      return <Check size={11} />;
+    case 'install_to_use':
+      return <Download size={11} />;
+    case 'experimental':
+    case 'unverified':
+      return <FlaskConical size={11} />;
+    case 'insufficient':
+    case 'runtime_missing':
+    case 'repair':
+      return <AlertTriangle size={11} />;
+    case 'unsupported':
+      return <XCircle size={11} />;
+    case 'demo':
+    case 'built_in':
+      return <Cpu size={11} />;
+  }
 }
 
 function probeStatusLabel(status: BackendProbeStatus): string {
@@ -81,7 +101,7 @@ export default function Setup({ hardware, engines, selectedEngine, onSelect, onC
           <div className="hardware-checks">
             <Capability label={hardware?.isAppleSilicon ? 'Apple Silicon' : 'Processor detected'} value={hardware?.architecture || 'Checking'} ready={!!hardware} />
             <Capability label={metal ? 'Metal GPU' : 'Compute backend'} value={metal ? 'Supported' : hardware?.computeBackends.join(', ') || 'Checking'} ready={metal ? true : gpuBackendDetected} />
-            <Capability label="Local generation" value={backend?.installed ? 'Model installed' : 'Setup required'} ready={!!backend?.installed} />
+            <Capability label="Local generation" value={backend?.installed ? 'Model installed' : backend?.state === 'repair' ? 'Repair needed' : 'Setup required'} ready={!!backend?.installed} />
             <Capability label="Engine profile" value={engines.length ? (isMac ? 'Matched to your Mac' : 'Matched to your device') : 'Checking'} ready={engines.length > 0} />
           </div>
           <div className="device-details"><span><Monitor size={13} /> {hardware ? `${hardware.os} ${hardware.osVersion}` : 'Detecting OS'}</span><span><HardDrive size={13} /> {hardware?.freeStorageGb != null ? `${Math.round(hardware.freeStorageGb)} GB free${hardware.storageGb ? ` / ${Math.round(hardware.storageGb)} GB` : ''}` : hardware?.storageGb ? `${Math.round(hardware.storageGb)} GB storage` : 'Local storage'}</span></div>
@@ -105,16 +125,41 @@ export default function Setup({ hardware, engines, selectedEngine, onSelect, onC
         </section>
         <section className="engine-setup">
           <div className="card-heading"><span>02</span> YOUR ENGINE</div><h2>The right fit for your hardware.</h2><p className="engine-intro">One thoughtful starting point. Room to grow.</p>
-          <div className="engine-options">{engines.map((engine, index) => {
-            const tag = engineStatusTag(engine);
+          <div className="engine-options">{engines.map((engine) => {
+            const badges = engineStatusBadges(engine, backend);
             const headroom = headroomLabel(engine);
             const summary = resourceSummary(engine);
-            return <button key={engine.id} className={`engine-option ${selectedEngine === engine.id ? 'selected' : ''} ${engine.compatibility === 'unsupported' ? 'unsupported' : ''}`} aria-pressed={selectedEngine === engine.id} disabled={engine.compatibility === 'unsupported'} onClick={() => onSelect(engine.id)} title={engine.reason}>
-              <span className="engine-symbol">{index === 0 ? <Zap size={19} /> : index === 1 ? <Cpu size={19} /> : <SculptMark size={19} />}</span><span className="engine-copy"><span className="engine-title">{engine.name}<span className={`engine-tag ${tag.className}`}>{tag.label}</span></span><span className="engine-subtitle">{engine.subtitle}</span><span className="engine-description">{engine.description}</span>{(engine.id !== 'demo' || engine.compatibility === 'unsupported') && <span className="engine-reason">{engine.reason}</span>}{(summary || headroom) && <span className="engine-resources">{headroom && <span className={`headroom-pill ${headroom.tone}`}>{headroom.text}</span>}{summary && <span>{summary}</span>}</span>}<span className="engine-footnote">{engine.modelSizeGb ? `~${engine.modelSizeGb} GB estimated model` : 'No model download'}<span>·</span>{engine.implemented ? engine.id === 'demo' ? 'No AI' : backend?.installed ? 'Installed' : 'Setup required' : 'Planned adapter'}{engine.matchedBackend ? <><span>·</span>{engine.matchedBackend}{engine.matchedAdapter ? ` (${engine.matchedAdapter})` : ''}</> : null}</span></span><span className="radio-check">{selectedEngine === engine.id && <Check size={12} />}</span>
-            </button>;
+            const inputs = formatInputModes(engine.supportedInputs);
+            const material = formatMaterialSummary(engine.materialCapabilities);
+            const rev = shortRevision(engine.engineRevision);
+            return <div key={engine.id} className="engine-catalogue-item">
+              <button className={`engine-option ${selectedEngine === engine.id ? 'selected' : ''} ${engine.compatibility === 'unsupported' ? 'unsupported' : ''}`} aria-pressed={selectedEngine === engine.id} disabled={engine.compatibility === 'unsupported'} onClick={() => onSelect(engine.id)} title={engine.reason}>
+                <span className="engine-symbol">{engine.id === 'triposr' ? <Zap size={19} /> : engine.id === 'demo' ? <Cpu size={19} /> : <SculptMark size={19} />}</span>
+                <span className="engine-copy">
+                  <span className="engine-title">
+                    <span>{engine.name}</span>
+                    <span className={`engine-tag ${badges.primary.tone}`}><BadgeIcon kind={badges.primary.kind} /> {badges.primary.label}</span>
+                    {badges.secondary && <span className={`install-pill ${badges.secondary.tone}`}><BadgeIcon kind={badges.secondary.kind} /> {badges.secondary.label}</span>}
+                  </span>
+                  <span className="engine-subtitle">{engine.subtitle}</span>
+                  <span className="engine-description">{engine.description}</span>
+                  {(engine.id !== 'demo' || engine.compatibility === 'unsupported') && <span className="engine-reason">{engine.reason}</span>}
+                  <span className="engine-capabilities-line">{inputs.join(' + ')} <span>·</span> {material.label}</span>
+                  {(summary || headroom) && <span className="engine-resources">{headroom && <span className={`headroom-pill ${headroom.tone}`}>{headroom.text}</span>}{summary && <span>{summary}</span>}</span>}
+                  <span className="engine-footnote">
+                    {engine.modelSizeGb ? `~${engine.modelSizeGb} GB download` : 'No model download'}
+                    {engine.licenseIdentifier ? <><span>·</span>{engine.licenseIdentifier}</> : null}
+                    {rev ? <><span>·</span>rev {rev}</> : null}
+                    {engine.matchedBackend ? <><span>·</span>{engine.matchedBackend}{engine.matchedAdapter ? ` (${engine.matchedAdapter})` : ''}</> : null}
+                  </span>
+                </span>
+                <span className="radio-check">{selectedEngine === engine.id && <Check size={12} />}</span>
+              </button>
+              <EngineDetails engine={engine} backend={backend} />
+            </div>;
           })}</div>
           {needsCpuConfirm && activeEngine && <div className="cpu-confirmation-box" role="region" aria-label="CPU fallback confirmation">
-            <strong>CPU fallback confirmation required</strong>
+            <strong><Wrench size={12} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />CPU fallback confirmation required</strong>
             <p>{activeEngine.confirmationReason || 'CPU execution is significantly slower than GPU acceleration and may cause high CPU and thermal load.'}</p>
             <label className="cpu-confirm-label"><input type="checkbox" checked={cpuConfirmed} onChange={(event) => onConfirmCpu?.(event.target.checked)} /><span>I understand CPU execution is slower and want to allow CPU fallback</span></label>
           </div>}

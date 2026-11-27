@@ -54,7 +54,18 @@ commercial distribution.
    durable jobs, asset validation, and progress shared in the harness.
 
 This registry is an incremental boundary, not a completed multi-engine runtime
-system. The current Python installer and health checker still implement the
+system. The bundled catalogue exposes only implemented adapters (`triposr` and
+`demo`, with no placeholder future model entries) and wires descriptor metadata—
+supported input modes, material/PBR channels, resource thresholds, licence,
+pinned revision, upstream URL, declared target backends, known limits, and live
+installation state (`installed`, `not_installed`, `repair_required`,
+`not_required`, `unavailable`)—into both the Setup chooser and the Workspace
+environment dialog. Prompt inputs are rendered only when the selected engine's
+descriptor declares `text_prompt`, and full PBR is labelled only when
+`claimsPbr` and required channels (`diffuse_color`/`vertex_color`, `normal`,
+`roughness`, `metallic`) are present.
+
+The current Python installer and health checker still implement the
 TripoSR layout with profile-selected dependency locks (`requirements.lock` on
 macOS Apple Silicon, `requirements.windows-cuda.lock` for opt-in Windows x64
 CUDA, and `requirements.linux-cuda.lock` for opt-in Ubuntu x64 CUDA). Per-engine environment directories, separate install manifests, and

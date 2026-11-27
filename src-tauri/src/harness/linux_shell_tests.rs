@@ -91,11 +91,11 @@ fn ubuntu_2204_cuda_shell_marks_triposr_experimental_and_recommends_demo() {
     );
     assert!(engines::resolve("triposr", &profile).is_err());
 
-    let trellis = catalog
-        .iter()
-        .find(|e| e.id == "trellis-2")
-        .expect("trellis-2 engine");
-    assert_eq!(trellis.compatibility, "unsupported");
+    assert!(
+        catalog.iter().all(|e| e.implemented),
+        "Engine catalogue must not expose fake unimplemented future model entries"
+    );
+    assert!(catalog.iter().all(|e| e.id != "trellis-2"));
 }
 
 #[test]
