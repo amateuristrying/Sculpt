@@ -72,3 +72,32 @@ CUDA, and `requirements.linux-cuda.lock` for opt-in Ubuntu x64 CUDA). Per-engine
 full multi-backend process supervision remain future work. The procedural demo
 remains registered solely for the existing workspace preview and is explicitly
 not reconstruction.
+
+## Upstream model download policy
+
+Model and weight metadata live on each engine descriptor under `modelDownload`
+(`optIn`, `upstreamHost`, `upstreamRepository`, `modelRevision`,
+`weightDownloadBytes`, `weightLicenseIdentifier`, `licenseNotes`, and pinned
+`artifacts`). The Rust model manager (`src-tauri/src/harness/models.rs`)
+enforces:
+
+- **Opt-in acquisition:** Optional engines (`optIn: true`) are never downloaded
+  automatically on startup; `install_engine_models` requires explicit
+  user-initiated action (`userInitiated: true`) and hardware/resource preflight.
+- **Direct upstream HTTPS without mirrors:** Downloads only target allowlisted
+  official upstream HTTPS hosts (`huggingface.co`, `github.com`, and their
+  official release/LFS hosts). Non-HTTPS URLs, mirror hosts (including
+  `HF_ENDPOINT` overrides), credentials in URLs, and user-content query
+  parameters are rejected.
+- **Cancel, resume, repair, and remove:** Active downloads stream into
+  `<artifact>.part` and preserve partial bytes on cancellation so subsequent
+  attempts resume from the saved byte offset. `repair_engine_models` and
+  `repair_runtime` re-verify intact weights and re-download missing or damaged
+  artifacts; `remove_engine_models` and `uninstall_runtime` delete weights and
+  runtime files without altering the user's local asset library.
+- **Honest SHA-256 verification:** When an upstream artifact publishes a
+  SHA-256 digest, downloaded files and archives are verified before atomic
+  placement, and corrupt downloads are discarded immediately. When an optional
+  upstream artifact does not provide a hash, Sculpt records `hashVerified: false`
+  rather than inventing a digest. Archives are validated against path traversal
+  and symlinks in a staging directory prior to extraction.

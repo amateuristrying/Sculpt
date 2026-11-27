@@ -9,7 +9,7 @@ import RefinePanel from './components/RefinePanel';
 import ExportPanel, { type ExportFormat } from './components/ExportPanel';
 import MaskEditor from './components/MaskEditor';
 import Viewport, { type AssetMetadata, type ViewportApi, type ViewportMode } from './components/Viewport';
-import { readMask, backendStatus, installRuntime, clearDownloadCache, importSource, readGeneratedAsset, readSource, listGenerationJobs, detectHardware, generate, refine, getEngines, saveGlb, saveGeneratedGlb, saveGeneratedStl } from './harness';
+import { readMask, backendStatus, installRuntime, repairRuntime, uninstallRuntime, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, readSource, listGenerationJobs, detectHardware, generate, refine, getEngines, saveGlb, saveGeneratedGlb, saveGeneratedStl } from './harness';
 import { parseGeneratedGlb, type ImportedAsset } from './geometry/importedAsset';
 import { canResumeWorkspace, readPreferredEngine, rememberEngine } from './harness/startup';
 import { engineStatusBadges, formatBytesGb, formatInputModes, formatMaterialSummary, supportsTextPrompt } from './harness/engineCatalog';
@@ -125,20 +125,50 @@ export default function App() {
   useEffect(() => { if (!toast) return; const timeout = setTimeout(() => setToast(null), 5500); return () => clearTimeout(timeout); }, [toast]);
   useEffect(() => () => { abortRef.current?.abort(); installAbort.current?.abort(); }, []);
 
+  const setupTargetEngine = selectedEngine?.modelDownload?.optIn ? selectedEngine : engines.find((engine) => engine.id === 'triposr');
   const setupRuntime = async () => {
     if (installAbort.current || abortRef.current) return;
     const controller = new AbortController(); installAbort.current = controller;
     setInstalling(true); setInstallError(null); setInstallProgress(null);
-    try { const status = await installRuntime(setInstallProgress, controller.signal); setBackend(status); }
+    try {
+      if (setupTargetEngine?.modelDownload?.optIn) {
+        await installEngineModels(setupTargetEngine.id, setInstallProgress, controller.signal);
+      } else {
+        const status = await installRuntime(setInstallProgress, controller.signal);
+        setBackend(status);
+      }
+    }
     catch (error) { setInstallError(controller.signal.aborted ? 'Setup cancelled. You can retry and reuse downloaded files.' : error instanceof Error ? error.message : String(error)); }
     finally { installAbort.current = null; setInstalling(false); void loadHardware(); }
   };
-  const triposrEngine = engines.find((engine) => engine.id === 'triposr');
-  const triposrDownload = formatBytesGb(triposrEngine?.resourceThresholds?.diskDownloadBytes) ?? (triposrEngine?.modelSizeGb != null ? `${triposrEngine.modelSizeGb.toFixed(1)} GB` : null);
-  const triposrFootprint = formatBytesGb(triposrEngine?.resourceThresholds?.installedFootprintBytes) ?? (triposrEngine?.resourcePreflight?.storageRequiredGb != null ? `${triposrEngine.resourcePreflight.storageRequiredGb.toFixed(1)} GB` : null);
-  const downloadEstimate = triposrDownload ? `First setup downloads ~${triposrDownload}${triposrFootprint ? ` (${triposrFootprint} on disk)` : ''}` : null;
-  const canInstallRuntime = !generating && !clearingCache && hardware?.detectionSource === 'native' && !!triposrEngine && triposrEngine.implemented && triposrEngine.compatibility !== 'unsupported' && !triposrEngine.requiresCpuConfirmation && triposrEngine.resourcePreflight?.passed !== false;
-  const runtimeSetup = { backend, progress: installProgress, busy: installing, error: installError, canInstall: canInstallRuntime, downloadEstimate, onInstall: () => void setupRuntime(), onCancel: () => installAbort.current?.abort(), onClearCache: () => {
+  const repairTargetRuntime = async () => {
+    if (installAbort.current || abortRef.current) return;
+    const controller = new AbortController(); installAbort.current = controller;
+    setInstalling(true); setInstallError(null); setInstallProgress(null);
+    try {
+      if (setupTargetEngine?.modelDownload?.optIn) {
+        await repairEngineModels(setupTargetEngine.id, setInstallProgress, controller.signal);
+      } else {
+        const status = await repairRuntime(setInstallProgress, controller.signal);
+        setBackend(status);
+      }
+    }
+    catch (error) { setInstallError(controller.signal.aborted ? 'Repair cancelled. Partial downloads remain available to resume.' : error instanceof Error ? error.message : String(error)); }
+    finally { installAbort.current = null; setInstalling(false); void loadHardware(); }
+  };
+  const removeTargetRuntime = () => {
+    if (installing || clearingCache || abortRef.current) return;
+    setClearingCache(true); setInstallError(null);
+    const op = setupTargetEngine?.modelDownload?.optIn
+      ? removeEngineModels(setupTargetEngine.id).then(() => notify('Optional model weights removed. Saved assets remain in your local library.'))
+      : uninstallRuntime().then((status) => { setBackend(status); notify('Local runtime and model weights removed. Saved assets remain in your local library.'); });
+    void op.catch((error) => setInstallError(error instanceof Error ? error.message : String(error))).finally(() => { setClearingCache(false); void loadHardware(); });
+  };
+  const targetDownload = formatBytesGb(setupTargetEngine?.resourceThresholds?.diskDownloadBytes) ?? (setupTargetEngine?.modelSizeGb != null ? `${setupTargetEngine.modelSizeGb.toFixed(1)} GB` : null);
+  const targetFootprint = formatBytesGb(setupTargetEngine?.resourceThresholds?.installedFootprintBytes) ?? (setupTargetEngine?.resourcePreflight?.storageRequiredGb != null ? `${setupTargetEngine.resourcePreflight.storageRequiredGb.toFixed(1)} GB` : null);
+  const downloadEstimate = targetDownload ? `First setup downloads ~${targetDownload}${targetFootprint ? ` (${targetFootprint} on disk)` : ''}` : null;
+  const canInstallRuntime = !generating && !clearingCache && hardware?.detectionSource === 'native' && !!setupTargetEngine && setupTargetEngine.implemented && setupTargetEngine.compatibility !== 'unsupported' && !setupTargetEngine.requiresCpuConfirmation && setupTargetEngine.resourcePreflight?.passed !== false;
+  const runtimeSetup = { backend, progress: installProgress, busy: installing, error: installError, canInstall: canInstallRuntime, selectedEngine: setupTargetEngine, downloadEstimate, onInstall: () => void setupRuntime(), onRepair: () => void repairTargetRuntime(), onRemove: () => removeTargetRuntime(), onCancel: () => installAbort.current?.abort(), onClearCache: () => {
     setClearingCache(true);
     void clearDownloadCache().then(setBackend).catch(error => notify(String(error))).finally(() => setClearingCache(false));
   } };

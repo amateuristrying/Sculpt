@@ -1,7 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import triposrDescriptor from '../../backend/engines/triposr.json'
-import type { MaskPreview, RefinementSettings, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus } from './types'
+import type { MaskPreview, RefinementSettings, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus, ModelInstallStatus } from './types'
 
 export type * from './types'
 
@@ -50,6 +50,7 @@ function previewEngines(profile: HardwareProfile): EngineProfile[] {
         supportedOutputFormats: triposrDescriptor.capabilities.supportedOutputFormats as OutputFormat[],
       },
       resourceThresholds: triposrDescriptor.resourceThresholds,
+      modelDownload: triposrDescriptor.modelDownload,
       targetBackends: triposrDescriptor.targets.map((target) => ({
         platform: target.platform,
         architecture: target.architecture,
@@ -145,7 +146,12 @@ export async function backendStatus(): Promise<BackendStatus> {
     message: 'Open Sculpt desktop to use local AI reconstruction.' }
 }
 
-export async function installRuntime(onProgress: (progress: SetupProgress) => void, signal?: AbortSignal): Promise<BackendStatus> {
+async function runSetupOperation<T>(
+  command: string,
+  args: Record<string, unknown>,
+  onProgress: (progress: SetupProgress) => void,
+  signal?: AbortSignal,
+): Promise<T> {
   if (!isTauri()) throw new Error('Runtime installation requires the Sculpt desktop app')
   if (signal?.aborted) throw abortError()
   const jobId = crypto.randomUUID()
@@ -160,9 +166,9 @@ export async function installRuntime(onProgress: (progress: SetupProgress) => vo
   signal?.addEventListener('abort', cancel, { once: true })
   try {
     if (signal?.aborted) throw abortError()
-    const status = await invoke<BackendStatus>('install_runtime', { jobId })
+    const result = await invoke<T>(command, { ...args, jobId })
     if (signal?.aborted) throw abortError()
-    return status
+    return result
   } catch (error) {
     if (signal?.aborted) throw abortError()
     throw error instanceof Error ? error : new Error(String(error))
@@ -170,6 +176,59 @@ export async function installRuntime(onProgress: (progress: SetupProgress) => vo
     signal?.removeEventListener('abort', cancel)
     unlisten()
   }
+}
+
+export async function installRuntime(onProgress: (progress: SetupProgress) => void, signal?: AbortSignal): Promise<BackendStatus> {
+  return runSetupOperation<BackendStatus>('install_runtime', {}, onProgress, signal)
+}
+
+export async function repairRuntime(onProgress: (progress: SetupProgress) => void, signal?: AbortSignal): Promise<BackendStatus> {
+  return runSetupOperation<BackendStatus>('repair_runtime', {}, onProgress, signal)
+}
+
+export async function uninstallRuntime(): Promise<BackendStatus> {
+  if (!isTauri()) throw new Error('Runtime storage requires the Sculpt desktop app')
+  return invoke<BackendStatus>('uninstall_runtime')
+}
+
+export async function modelStatus(engineId: string): Promise<ModelInstallStatus> {
+  if (!isTauri()) {
+    const preview = previewEngines(previewHardware).find(engine => engine.id === engineId)
+    return {
+      engineId,
+      optIn: !!preview?.modelDownload?.optIn,
+      state: preview?.modelDownload ? 'unavailable' : 'not_required',
+      upstreamHost: preview?.modelDownload?.upstreamHost ?? null,
+      upstreamRepository: preview?.modelDownload?.upstreamRepository ?? null,
+      modelRevision: preview?.modelDownload?.modelRevision ?? preview?.engineRevision ?? null,
+      weightDownloadBytes: preview?.modelDownload?.weightDownloadBytes ?? null,
+      licenseIdentifier: preview?.licenseIdentifier ?? 'MIT',
+      weightLicenseIdentifier: preview?.modelDownload?.weightLicenseIdentifier ?? null,
+      installedBytes: 0,
+      partialBytes: 0,
+      canResume: false,
+      hashVerified: false,
+      verifiedArtifacts: [],
+      missingArtifacts: preview?.modelDownload?.artifacts.map(a => a.filename) ?? [],
+      damagedArtifacts: [],
+      unverifiedArtifacts: [],
+      message: 'Open Sculpt desktop to install and verify model weights.',
+    }
+  }
+  return invoke<ModelInstallStatus>('model_status', { engineId })
+}
+
+export async function installEngineModels(engineId: string, onProgress: (progress: SetupProgress) => void, signal?: AbortSignal): Promise<ModelInstallStatus> {
+  return runSetupOperation<ModelInstallStatus>('install_engine_models', { engineId, userInitiated: true }, onProgress, signal)
+}
+
+export async function repairEngineModels(engineId: string, onProgress: (progress: SetupProgress) => void, signal?: AbortSignal): Promise<ModelInstallStatus> {
+  return runSetupOperation<ModelInstallStatus>('repair_engine_models', { engineId }, onProgress, signal)
+}
+
+export async function removeEngineModels(engineId: string): Promise<ModelInstallStatus> {
+  if (!isTauri()) throw new Error('Model management requires the Sculpt desktop app')
+  return invoke<ModelInstallStatus>('remove_engine_models', { engineId })
 }
 
 export async function importSource(name: string, dataUrl: string): Promise<SourceAsset | null> {
@@ -346,4 +405,4 @@ export async function readMask(sourceId: string, sha256: string): Promise<MaskPr
   return invoke<MaskPreview>('read_mask', { sourceId, sha256 })
 }
 
-export const sculptHarness: SculptHarness = { prepareMask, saveMask, readMask, detectHardware, getEngines, backendStatus, installRuntime, clearDownloadCache, importSource, readGeneratedAsset, readSource, listGenerationJobs, generate, refine, saveGeneratedGlb, saveGeneratedStl, saveGlb }
+export const sculptHarness: SculptHarness = { prepareMask, saveMask, readMask, detectHardware, getEngines, backendStatus, installRuntime, repairRuntime, uninstallRuntime, modelStatus, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, readSource, listGenerationJobs, generate, refine, saveGeneratedGlb, saveGeneratedStl, saveGlb }

@@ -1243,3 +1243,145 @@ test('engine catalogue renders all status states, descriptor details, and per-en
   await expect(page.locator('#workspace-prompt')).toHaveCount(0)
   await expect(page.locator('.engine-workspace-caps')).toContainText('Vertex colour only · Not full PBR')
 })
+
+test('optional upstream model download displays host/revision/size/licence and supports cancel, resume, repair, and remove', async ({ page }) => {
+  await page.addInitScript(() => {
+    const host = window as any
+    host.isTauri = true
+    const callbacks = new Map<number, (event: any) => void>(), events = new Map<string, number>()
+    let next = 1, optState: 'not_installed' | 'installed' | 'repair_required' = 'not_installed', cancel = false
+    const emit = (name: string, payload: any) => callbacks.get(events.get(name)!)?.({ event: name, payload })
+    host.__sculptOptCalls = [] as string[]
+    host.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_: string, id: number) => callbacks.delete(id) }
+    host.__TAURI_INTERNALS__ = {
+      transformCallback(callback: any) { const id = next++; callbacks.set(id, callback); return id },
+      async invoke(command: string, args: any) {
+        host.__sculptOptCalls.push(command)
+        switch (command) {
+          case 'plugin:event|listen': events.set(args.event, args.handler); return args.handler
+          case 'plugin:event|unlisten': return
+          case 'detect_hardware':
+            return {
+              os: 'Linux', osVersion: 'Ubuntu 22.04.5 LTS', chip: 'AMD Ryzen 9 7950X',
+              gpu: 'NVIDIA RTX 6000 Ada', memoryGb: 64, availableMemoryGb: 48,
+              architecture: 'x86_64', isAppleSilicon: false, unifiedMemory: false,
+              detectionSource: 'native', storageGb: 1000, freeStorageGb: 500,
+              computeBackends: ['CUDA', 'CPU'],
+            }
+          case 'get_engines':
+            return [
+              {
+                id: 'opt-hf-engine', name: 'Optional HF Candidate', subtitle: 'Opt-in · Experimental',
+                description: 'Optional upstream Hugging Face model.', modelSizeGb: 4.2, runtime: 'PyTorch / CUDA',
+                compatibility: 'available', compatibilityStatus: 'experimental', installState: optState,
+                reason: 'Experimental opt-in engine.', implemented: true,
+                requiresConfirmation: false, requiresCpuConfirmation: false,
+                publisher: 'Upstream Lab',
+                upstreamUrl: 'https://huggingface.co/upstream-lab/opt-3d',
+                licenseIdentifier: 'Apache-2.0',
+                engineRevision: '1234567890abcdef1234567890abcdef12345678',
+                supportedInputs: ['single_image'],
+                materialCapabilities: { channels: ['diffuse_color'], claimsPbr: false },
+                resourceThresholds: { ramMinGb: 32, vramMinGb: 16, diskDownloadBytes: 4200000000, installedFootprintBytes: 8000000000 },
+                modelDownload: {
+                  optIn: true,
+                  upstreamHost: 'huggingface.co',
+                  upstreamRepository: 'upstream-lab/opt-3d',
+                  modelRevision: 'fedcba9876543210fedcba9876543210fedcba98',
+                  weightDownloadBytes: 4200000000,
+                  weightLicenseIdentifier: 'Apache-2.0',
+                  licenseNotes: 'Apache-2.0 code and weights.',
+                  artifacts: [
+                    {
+                      id: 'weights',
+                      filename: 'models/opt-hf-engine/model.safetensors',
+                      upstreamHost: 'huggingface.co',
+                      upstreamUrl: 'https://huggingface.co/upstream-lab/opt-3d/resolve/fedcba9876543210fedcba9876543210fedcba98/model.safetensors',
+                      revision: 'fedcba9876543210fedcba9876543210fedcba98',
+                      sha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                    },
+                  ],
+                },
+                resourcePreflight: { passed: true, ramPassed: true, storagePassed: true, ramDetectedGb: 64, details: [] },
+              },
+              {
+                id: 'demo', name: 'Workspace Demo', subtitle: 'Procedural sample · No AI',
+                description: 'Explore the viewport', modelSizeGb: null, runtime: 'Local simulator',
+                compatibility: 'recommended', compatibilityStatus: 'supported', installState: 'not_required',
+                reason: 'Procedural sample.', implemented: true,
+                requiresConfirmation: false, requiresCpuConfirmation: false,
+                licenseIdentifier: 'MIT',
+                supportedInputs: ['single_image'],
+                materialCapabilities: { channels: ['vertex_color'], claimsPbr: false },
+                resourcePreflight: { passed: true, ramPassed: true, storagePassed: true, ramDetectedGb: 64, details: [] },
+              },
+            ]
+          case 'backend_status':
+            return {
+              installed: false, state: 'missing', engine: 'TripoSR',
+              runtimePath: '/runtime', message: 'Select an engine to install.',
+              mpsAvailable: false, cudaAvailable: false, downloadCacheBytes: 0,
+              recommendedQuality: 'balanced', qualities: [],
+            }
+          case 'list_generation_jobs': return []
+          case 'install_engine_models': {
+            if (!args.userInitiated) throw new Error('Expected userInitiated=true')
+            cancel = false
+            emit('sculpt://setup-progress', { jobId: args.jobId, stage: 'models', progress: 40, message: 'Downloading weights from huggingface.co (upstream-lab/opt-3d)' })
+            for (let i = 0; i < 16; i++) {
+              await new Promise(resolve => setTimeout(resolve, 40))
+              if (cancel) throw new Error('Model download cancelled. Partial files are preserved for resume.')
+            }
+            optState = 'installed'
+            return { engineId: args.engineId, optIn: true, state: 'installed', licenseIdentifier: 'Apache-2.0', installedBytes: 4200000000, partialBytes: 0, canResume: false, hashVerified: true, verifiedArtifacts: ['models/opt-hf-engine/model.safetensors'], missingArtifacts: [], damagedArtifacts: [], unverifiedArtifacts: [], message: 'Verified' }
+          }
+          case 'repair_engine_models':
+            optState = 'installed'
+            return { engineId: args.engineId, optIn: true, state: 'installed', licenseIdentifier: 'Apache-2.0', installedBytes: 4200000000, partialBytes: 0, canResume: false, hashVerified: true, verifiedArtifacts: ['models/opt-hf-engine/model.safetensors'], missingArtifacts: [], damagedArtifacts: [], unverifiedArtifacts: [], message: 'Repaired' }
+          case 'remove_engine_models':
+            optState = 'not_installed'
+            return { engineId: args.engineId, optIn: true, state: 'not_installed', licenseIdentifier: 'Apache-2.0', installedBytes: 0, partialBytes: 0, canResume: false, hashVerified: false, verifiedArtifacts: [], missingArtifacts: ['models/opt-hf-engine/model.safetensors'], damagedArtifacts: [], unverifiedArtifacts: [], message: 'Removed' }
+          case 'cancel_generation':
+            cancel = true
+            return
+          default: throw new Error(`Unexpected IPC command: ${command}`)
+        }
+      },
+    }
+  })
+
+  await page.goto('/')
+  // Opt-in engine is never auto-installed on startup
+  await page.getByRole('button', { name: /Optional HF Candidate/ }).click()
+  await expect(page.locator('.runtime-provenance')).toContainText('huggingface.co/upstream-lab/opt-3d')
+  await expect(page.locator('.runtime-provenance')).toContainText('rev fedcba9')
+  await expect(page.locator('.runtime-provenance')).toContainText('4.2 GB weights')
+  await expect(page.locator('.runtime-provenance')).toContainText('Apache-2.0')
+
+  const details = page.locator('.engine-catalogue-item').first().locator('details.engine-details')
+  await details.locator('summary').click()
+  await expect(details).toContainText('Opt-in only')
+  await expect(details).toContainText('1/1 SHA-256 verified')
+  await expect(details).toContainText('SHA-256 pinned')
+
+  // User-initiated install -> cancel -> resume/complete -> repair -> remove
+  await page.getByRole('button', { name: 'Install optional model' }).click()
+  await expect(page.getByText('Downloading weights from huggingface.co (upstream-lab/opt-3d)')).toBeVisible()
+  await page.getByRole('button', { name: 'Cancel setup' }).click()
+  await expect(page.getByRole('alert')).toContainText('Setup cancelled')
+
+  await page.getByRole('button', { name: 'Install optional model' }).click()
+  await expect(page.getByText('Local engine ready', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Verify / repair model' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Remove' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Verify / repair model' }).click()
+  await expect(page.getByText('Local engine ready', { exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Remove' }).click()
+  await expect(page.getByRole('button', { name: 'Install optional model' })).toBeVisible()
+  const calls = await page.evaluate(() => (window as any).__sculptOptCalls as string[])
+  expect(calls).toContain('install_engine_models')
+  expect(calls).toContain('repair_engine_models')
+  expect(calls).toContain('remove_engine_models')
+})

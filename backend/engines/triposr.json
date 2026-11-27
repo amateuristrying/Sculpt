@@ -31,6 +31,41 @@
     "diskDownloadBytes": 1800000000,
     "installedFootprintBytes": 5000000000
   },
+  "modelDownload": {
+    "optIn": false,
+    "upstreamHost": "huggingface.co",
+    "upstreamRepository": "stabilityai/TripoSR",
+    "modelRevision": "5b521936b01fbe1890f6f9baed0254ab6351c04a",
+    "weightDownloadBytes": 1680000000,
+    "weightLicenseIdentifier": "MIT",
+    "licenseNotes": "TripoSR code and model weights are MIT-licensed; DINO encoder and U2-Net background dependencies carry their own upstream licences.",
+    "artifacts": [
+      {
+        "id": "triposr-config",
+        "filename": "models/triposr/config.yaml",
+        "upstreamHost": "huggingface.co",
+        "upstreamUrl": "https://huggingface.co/stabilityai/TripoSR/resolve/5b521936b01fbe1890f6f9baed0254ab6351c04a/config.yaml",
+        "revision": "5b521936b01fbe1890f6f9baed0254ab6351c04a",
+        "sha256": "74ca708ce086bf68e97709ea6b3d91f14717921c04691e84043f0eb8fcc68e62"
+      },
+      {
+        "id": "triposr-weights",
+        "filename": "models/triposr/model.ckpt",
+        "upstreamHost": "huggingface.co",
+        "upstreamUrl": "https://huggingface.co/stabilityai/TripoSR/resolve/5b521936b01fbe1890f6f9baed0254ab6351c04a/model.ckpt",
+        "revision": "5b521936b01fbe1890f6f9baed0254ab6351c04a",
+        "sha256": "429e2c6b22a0923967459de24d67f05962b235f79cde6b032aa7ed2ffcd970ee"
+      },
+      {
+        "id": "u2net-background",
+        "filename": "models/background/u2net.onnx",
+        "upstreamHost": "github.com",
+        "upstreamUrl": "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2net.onnx",
+        "revision": "v0.0.0",
+        "sha256": "8d10d2f3bb75ae3b6d527c77944fc5e7dcd94b29809d47a739a7a728a912b491"
+      }
+    ]
+  },
   "capabilities": {
     "progressReporting": true,
     "cancellation": true,

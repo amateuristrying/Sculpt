@@ -8,6 +8,7 @@ pub mod hardware;
 pub mod library;
 pub mod logging;
 pub mod masks;
+pub mod models;
 pub mod paths;
 pub mod process;
 pub mod protocol;

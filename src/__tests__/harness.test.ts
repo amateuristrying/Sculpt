@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { backendStatus, installRuntime, clearDownloadCache, importSource, readGeneratedAsset, detectHardware, generate, getEngines, previewHardware, saveGlb, saveGeneratedGlb, saveGeneratedStl, refine, readSource, listGenerationJobs } from '../harness'
+import { backendStatus, installRuntime, repairRuntime, uninstallRuntime, modelStatus, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, detectHardware, generate, getEngines, previewHardware, saveGlb, saveGeneratedGlb, saveGeneratedStl, refine, readSource, listGenerationJobs } from '../harness'
 import type { GenerationProgress, GenerationRequest, HardwareProfile } from '../harness'
 
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: vi.fn(() => false), invoke: vi.fn() }))
@@ -333,6 +333,12 @@ describe('engine descriptor and capability contract', () => {
     expect(triposrDescriptor.capabilities.supportedOutputFormats).toEqual(['glb', 'stl'])
     expect(triposrDescriptor.targets.some((t: any) => t.platform === 'macos' && t.validated)).toBe(true)
     expect(triposrDescriptor.targets.some((t: any) => t.platform === 'windows' && !t.validated)).toBe(true)
+    expect(triposrDescriptor.modelDownload.optIn).toBe(false)
+    expect(triposrDescriptor.modelDownload.upstreamHost).toBe('huggingface.co')
+    expect(triposrDescriptor.modelDownload.upstreamRepository).toBe('stabilityai/TripoSR')
+    expect(triposrDescriptor.modelDownload.weightLicenseIdentifier).toBe('MIT')
+    expect(triposrDescriptor.modelDownload.artifacts.length).toBe(3)
+    expect(triposrDescriptor.modelDownload.artifacts.every((a: any) => typeof a.sha256 === 'string' && a.sha256.length === 64)).toBe(true)
   })
 
   it('validates engine-independent asset manifest contract structure', () => {
@@ -727,5 +733,60 @@ describe('engine catalogue formatting and status rules', () => {
 
     expect(supportsTextPrompt(base)).toBe(false)
     expect(supportsTextPrompt({ ...base, supportedInputs: ['single_image', 'text_prompt'] })).toBe(true)
+  })
+
+  it('routes optional model install, repair, remove, and status commands with explicit user initiation', async () => {
+    vi.mocked(isTauri).mockReturnValue(false)
+    const previewStatus = await modelStatus('triposr')
+    expect(previewStatus.upstreamHost).toBe('huggingface.co')
+    expect(previewStatus.state).toBe('unavailable')
+
+    vi.mocked(isTauri).mockReturnValue(true)
+    const unlisten = vi.fn()
+    vi.mocked(listen).mockResolvedValue(unlisten)
+
+    vi.mocked(invoke).mockResolvedValueOnce({
+      engineId: 'opt-engine',
+      optIn: true,
+      state: 'installed',
+      upstreamHost: 'huggingface.co',
+      licenseIdentifier: 'Apache-2.0',
+      installedBytes: 1024,
+      partialBytes: 0,
+      canResume: false,
+      hashVerified: true,
+      verifiedArtifacts: ['models/opt-engine/weights.bin'],
+      missingArtifacts: [],
+      damagedArtifacts: [],
+      unverifiedArtifacts: [],
+      message: 'Verified',
+    })
+    const installed = await installEngineModels('opt-engine', () => {})
+    expect(installed.state).toBe('installed')
+    expect(invoke).toHaveBeenCalledWith('install_engine_models', {
+      engineId: 'opt-engine',
+      userInitiated: true,
+      jobId: expect.any(String),
+    })
+
+    vi.mocked(invoke).mockResolvedValueOnce({ ...installed, state: 'installed' })
+    await repairEngineModels('opt-engine', () => {})
+    expect(invoke).toHaveBeenCalledWith('repair_engine_models', {
+      engineId: 'opt-engine',
+      jobId: expect.any(String),
+    })
+
+    vi.mocked(invoke).mockResolvedValueOnce({ ...installed, state: 'not_installed', installedBytes: 0 })
+    const removed = await removeEngineModels('opt-engine')
+    expect(removed.state).toBe('not_installed')
+    expect(invoke).toHaveBeenCalledWith('remove_engine_models', { engineId: 'opt-engine' })
+
+    vi.mocked(invoke).mockResolvedValueOnce({ installed: true, state: 'ready' })
+    await repairRuntime(() => {})
+    expect(invoke).toHaveBeenCalledWith('repair_runtime', { jobId: expect.any(String) })
+
+    vi.mocked(invoke).mockResolvedValueOnce({ installed: false, state: 'missing' })
+    await uninstallRuntime()
+    expect(invoke).toHaveBeenCalledWith('uninstall_runtime')
   })
 })

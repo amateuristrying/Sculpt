@@ -741,6 +741,128 @@ impl EngineTarget {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModelDownloadArtifact {
+    pub id: String,
+    pub filename: String,
+    pub upstream_host: String,
+    pub upstream_url: String,
+    pub revision: String,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub archive_format: Option<String>,
+}
+
+impl ModelDownloadArtifact {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.trim().is_empty()
+            || !self
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        {
+            return Err(format!("Invalid model artifact id '{}'", self.id));
+        }
+        super::models::validate_artifact_relative_path(&self.filename)?;
+        super::models::validate_upstream_host(&self.upstream_host)?;
+        super::models::validate_upstream_url(&self.upstream_url, &self.upstream_host)?;
+        if self.revision.trim().is_empty()
+            || self.revision.contains("..")
+            || self.revision.chars().any(char::is_whitespace)
+        {
+            return Err(format!(
+                "Invalid pinned revision for artifact '{}'",
+                self.id
+            ));
+        }
+        if let Some(size) = self.size_bytes {
+            if size == 0 {
+                return Err(format!(
+                    "Artifact '{}' sizeBytes must be greater than zero when provided",
+                    self.id
+                ));
+            }
+        }
+        if let Some(hash) = &self.sha256 {
+            if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(format!(
+                    "Artifact '{}' sha256 must be a 64-character hex digest",
+                    self.id
+                ));
+            }
+        }
+        if let Some(fmt) = &self.archive_format {
+            if !["raw", "tar.gz", "zip"].contains(&fmt.as_str()) {
+                return Err(format!(
+                    "Unsupported archiveFormat '{}' for artifact '{}'",
+                    fmt, self.id
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModelDownloadSpec {
+    #[serde(default)]
+    pub opt_in: bool,
+    pub upstream_host: String,
+    #[serde(default)]
+    pub upstream_repository: Option<String>,
+    #[serde(default)]
+    pub model_revision: Option<String>,
+    #[serde(default)]
+    pub weight_download_bytes: Option<u64>,
+    #[serde(default)]
+    pub weight_license_identifier: Option<String>,
+    #[serde(default)]
+    pub license_notes: Option<String>,
+    #[serde(default)]
+    pub artifacts: Vec<ModelDownloadArtifact>,
+}
+
+impl ModelDownloadSpec {
+    pub fn validate(&self) -> Result<(), String> {
+        super::models::validate_upstream_host(&self.upstream_host)?;
+        if let Some(rev) = &self.model_revision {
+            if rev.trim().is_empty() || rev.contains("..") || rev.chars().any(char::is_whitespace) {
+                return Err("Invalid pinned modelRevision in modelDownload".into());
+            }
+        }
+        if let Some(bytes) = self.weight_download_bytes {
+            if bytes == 0 {
+                return Err("weightDownloadBytes must be greater than zero when provided".into());
+            }
+        }
+        if let Some(lic) = &self.weight_license_identifier {
+            if lic.trim().is_empty() {
+                return Err("weightLicenseIdentifier cannot be blank when provided".into());
+            }
+        }
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut seen_files = std::collections::HashSet::new();
+        for artifact in &self.artifacts {
+            artifact.validate()?;
+            if !seen_ids.insert(&artifact.id) {
+                return Err(format!("Duplicate model artifact id '{}'", artifact.id));
+            }
+            if !seen_files.insert(&artifact.filename) {
+                return Err(format!(
+                    "Duplicate model artifact destination '{}'",
+                    artifact.filename
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EngineManifest {
@@ -769,6 +891,8 @@ pub struct EngineManifest {
     pub material_capabilities: MaterialCapabilities,
     #[serde(default)]
     pub resource_thresholds: Option<ResourceThresholds>,
+    #[serde(default)]
+    pub model_download: Option<ModelDownloadSpec>,
     #[serde(default)]
     pub capabilities: EngineCapabilities,
     pub targets: Vec<EngineTarget>,
@@ -828,6 +952,9 @@ impl EngineManifest {
         if let Some(thresholds) = &self.resource_thresholds {
             thresholds.validate()?;
         }
+        if let Some(download) = &self.model_download {
+            download.validate()?;
+        }
         self.capabilities.validate()?;
 
         // Runtime paths are descriptors, not user-provided filesystem paths. Add
@@ -881,6 +1008,29 @@ pub fn manifests() -> &'static [EngineManifest] {
             spec["sourceRevision"].as_str(),
             "Engine descriptor and runtime specification must pin the same source"
         );
+        let download = triposr
+            .model_download
+            .as_ref()
+            .expect("TripoSR descriptor must declare pinned modelDownload provenance");
+        assert_eq!(
+            download.model_revision.as_deref(),
+            spec["modelRevision"].as_str(),
+            "Engine descriptor and runtime specification must pin the same model revision"
+        );
+        if let Some(spec_artifacts) = spec["artifacts"].as_object() {
+            for (rel_path, expected_sha) in spec_artifacts {
+                let matched = download
+                    .artifacts
+                    .iter()
+                    .find(|artifact| artifact.filename == *rel_path)
+                    .expect("runtime-spec artifact must appear in triposr.json modelDownload");
+                assert_eq!(
+                    matched.sha256.as_deref(),
+                    expected_sha.as_str(),
+                    "Artifact hash in triposr.json must match runtime-spec.json"
+                );
+            }
+        }
         let demo = EngineManifest::parse(
             r#"{
             "schemaVersion": 1,
@@ -1887,6 +2037,50 @@ mod tests {
     }
 
     #[test]
+    fn model_download_manifest_rejects_mirrors_http_traversal_and_invalid_hashes() {
+        let json = include_str!("../../../backend/engines/triposr.json");
+        let parsed = EngineManifest::parse(json).expect("triposr.json parses");
+        let download = parsed.model_download.expect("triposr modelDownload");
+        assert!(!download.opt_in);
+        assert_eq!(download.upstream_host, "huggingface.co");
+        assert_eq!(
+            download.upstream_repository.as_deref(),
+            Some("stabilityai/TripoSR")
+        );
+        assert_eq!(download.artifacts.len(), 3);
+
+        // Mirror host rejected
+        let mut bad_mirror: serde_json::Value = serde_json::from_str(json).unwrap();
+        bad_mirror["modelDownload"]["upstreamHost"] = serde_json::json!("hf-mirror.com");
+        assert!(EngineManifest::parse(&bad_mirror.to_string())
+            .unwrap_err()
+            .contains("Mirror host"));
+
+        // Non-HTTPS URL rejected
+        let mut bad_http: serde_json::Value = serde_json::from_str(json).unwrap();
+        bad_http["modelDownload"]["artifacts"][0]["upstreamUrl"] =
+            serde_json::json!("http://huggingface.co/stabilityai/TripoSR/resolve/rev/config.yaml");
+        assert!(EngineManifest::parse(&bad_http.to_string())
+            .unwrap_err()
+            .contains("HTTPS"));
+
+        // Path traversal rejected
+        let mut bad_path: serde_json::Value = serde_json::from_str(json).unwrap();
+        bad_path["modelDownload"]["artifacts"][0]["filename"] =
+            serde_json::json!("../../outside.yaml");
+        assert!(EngineManifest::parse(&bad_path.to_string())
+            .unwrap_err()
+            .contains("Unsafe"));
+
+        // Invalid SHA-256 digest length rejected
+        let mut bad_hash: serde_json::Value = serde_json::from_str(json).unwrap();
+        bad_hash["modelDownload"]["artifacts"][0]["sha256"] = serde_json::json!("not-a-sha256");
+        assert!(EngineManifest::parse(&bad_hash.to_string())
+            .unwrap_err()
+            .contains("64-character hex"));
+    }
+
+    #[test]
     fn manifests_cannot_select_arbitrary_workers_or_specs() {
         let json = include_str!("../../../backend/engines/triposr.json");
         assert!(EngineManifest::parse(
@@ -2059,6 +2253,7 @@ mod tests {
                 disk_download_bytes: Some(15000000000),
                 installed_footprint_bytes: Some(30000000000),
             }),
+            model_download: None,
             capabilities: EngineCapabilities {
                 progress_reporting: true,
                 cancellation: true,
@@ -2259,6 +2454,7 @@ mod tests {
             supported_inputs: vec![InputModality::SingleImage],
             material_capabilities: MaterialCapabilities::vertex_color_only(),
             resource_thresholds: None,
+            model_download: None,
             capabilities: EngineCapabilities::default(),
             targets: vec![EngineTarget {
                 platform: "windows".into(),
@@ -2336,6 +2532,7 @@ mod tests {
                 disk_download_bytes: Some(1_800_000_000),
                 installed_footprint_bytes: Some(5_000_000_000),
             }),
+            model_download: None,
             capabilities: EngineCapabilities::default(),
             targets: vec![
                 EngineTarget {

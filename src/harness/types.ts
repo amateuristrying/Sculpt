@@ -96,6 +96,57 @@ export interface EngineBackendTarget {
   validated: boolean
 }
 
+export interface ModelDownloadArtifact {
+  id: string
+  filename: string
+  upstreamHost: string
+  upstreamUrl: string
+  revision: string
+  sizeBytes?: number | null
+  sha256?: string | null
+  archiveFormat?: string | null
+}
+
+export interface ModelDownloadSpec {
+  optIn: boolean
+  upstreamHost: string
+  upstreamRepository?: string | null
+  modelRevision?: string | null
+  weightDownloadBytes?: number | null
+  weightLicenseIdentifier?: string | null
+  licenseNotes?: string | null
+  artifacts: ModelDownloadArtifact[]
+}
+
+export type ModelInstallState =
+  | 'installed'
+  | 'not_installed'
+  | 'partial'
+  | 'repair_required'
+  | 'not_required'
+  | 'unavailable'
+
+export interface ModelInstallStatus {
+  engineId: string
+  optIn: boolean
+  state: ModelInstallState
+  upstreamHost?: string | null
+  upstreamRepository?: string | null
+  modelRevision?: string | null
+  weightDownloadBytes?: number | null
+  licenseIdentifier: string
+  weightLicenseIdentifier?: string | null
+  installedBytes: number
+  partialBytes: number
+  canResume: boolean
+  hashVerified: boolean
+  verifiedArtifacts: string[]
+  missingArtifacts: string[]
+  damagedArtifacts: string[]
+  unverifiedArtifacts: string[]
+  message: string
+}
+
 export interface EngineProfile {
   id: string
   name: string
@@ -127,6 +178,7 @@ export interface EngineProfile {
   materialCapabilities?: MaterialCapabilities
   capabilities?: EngineCapabilities
   resourceThresholds?: ResourceThresholds | null
+  modelDownload?: ModelDownloadSpec | null
   targetBackends?: EngineBackendTarget[]
   knownLimits?: string[]
   notes?: string | null
@@ -212,6 +264,7 @@ export interface EngineManifest {
   materialCapabilities: MaterialCapabilities
   resourceThresholds?: ResourceThresholds | null
   capabilities: EngineCapabilities
+  modelDownload?: ModelDownloadSpec | null
   targets: EngineTarget[]
   knownLimits: string[]
   notes?: string | null
@@ -445,6 +498,12 @@ export interface SculptHarness {
   getEngines(profile: HardwareProfile): Promise<EngineProfile[]>
   backendStatus(): Promise<BackendStatus>
   installRuntime(onProgress: (progress: SetupProgress) => void, signal?: AbortSignal): Promise<BackendStatus>
+  repairRuntime(onProgress: (progress: SetupProgress) => void, signal?: AbortSignal): Promise<BackendStatus>
+  uninstallRuntime(): Promise<BackendStatus>
+  modelStatus(engineId: string): Promise<ModelInstallStatus>
+  installEngineModels(engineId: string, onProgress: (progress: SetupProgress) => void, signal?: AbortSignal): Promise<ModelInstallStatus>
+  repairEngineModels(engineId: string, onProgress: (progress: SetupProgress) => void, signal?: AbortSignal): Promise<ModelInstallStatus>
+  removeEngineModels(engineId: string): Promise<ModelInstallStatus>
   clearDownloadCache(): Promise<BackendStatus>
   importSource(name: string, dataUrl: string): Promise<SourceAsset | null>
   readGeneratedAsset(assetId: string): Promise<ArrayBuffer>

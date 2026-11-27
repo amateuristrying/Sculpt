@@ -1,7 +1,7 @@
 use super::engines::{
     evaluate_manifest, manifests, CompatibilityStatus, ComputeDevice, EngineCapabilities,
-    EngineManifest, InputModality, MaterialCapabilities, ResourcePreflight, ResourceThresholds,
-    TargetValidationStatus,
+    EngineManifest, InputModality, MaterialCapabilities, ModelDownloadSpec, ResourcePreflight,
+    ResourceThresholds, TargetValidationStatus,
 };
 use super::hardware::{BackendProbeStatus, HardwareProfile};
 use super::python::BackendStatus;
@@ -74,6 +74,8 @@ pub struct EngineProfile {
     pub capabilities: EngineCapabilities,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource_thresholds: Option<ResourceThresholds>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_download: Option<ModelDownloadSpec>,
     #[serde(default)]
     pub target_backends: Vec<EngineBackendTarget>,
     #[serde(default)]
@@ -317,6 +319,7 @@ fn build_profiles(
                 material_capabilities: manifest.material_capabilities.clone(),
                 capabilities: manifest.capabilities.clone(),
                 resource_thresholds: manifest.resource_thresholds.clone(),
+                model_download: manifest.model_download.clone(),
                 target_backends,
                 known_limits: manifest.known_limits.clone(),
                 notes: manifest.notes.clone(),
@@ -558,6 +561,7 @@ mod tests {
                 disk_download_bytes: Some(1000000000),
                 installed_footprint_bytes: Some(2000000000),
             }),
+            model_download: None,
             capabilities: EngineCapabilities::default(),
             targets: vec![
                 EngineTarget {
@@ -655,6 +659,7 @@ mod tests {
             supported_inputs: vec![InputModality::SingleImage],
             material_capabilities: MaterialCapabilities::vertex_color_only(),
             resource_thresholds: None,
+            model_download: None,
             capabilities: EngineCapabilities::default(),
             targets: vec![EngineTarget {
                 platform: "windows".into(),
@@ -802,6 +807,7 @@ mod tests {
                 claims_pbr: true,
             },
             resource_thresholds: None,
+            model_download: None,
             capabilities: EngineCapabilities::default(),
             targets: vec![EngineTarget {
                 platform: "macos".into(),

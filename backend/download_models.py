@@ -38,6 +38,21 @@ def download_with_retry(download, *args, progress_value, **kwargs):
             time.sleep(2 ** (attempt + 1))
 
 
+def verify_artifact_checksum(path: Path, expected_sha256: str, label: str) -> None:
+    """Verify SHA-256 of a downloaded artifact and delete it immediately if corrupt."""
+    if not path.is_file():
+        raise ValueError(f"Expected model artifact is missing: {label}")
+    actual = checksum(path)
+    if actual != expected_sha256.lower():
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        raise ValueError(
+            f"Checksum mismatch for {label} (expected {expected_sha256}, got {actual}). Corrupt file discarded; retry setup."
+        )
+
+
 def main():
     root = runtime_root()
     configure_environment(root, offline=False)
@@ -49,9 +64,11 @@ def main():
     for index, name in enumerate(("config.yaml", "model.ckpt")):
         progress('models', 50 + index * 8, 'Downloading reconstruction weights (resumes cached downloads)')
         local = model_dir / name
-        damaged = local.exists() and checksum(local) != SPEC['artifacts'][f'models/triposr/{name}']
+        expected = SPEC['artifacts'][f'models/triposr/{name}']
+        damaged = local.exists() and checksum(local) != expected
         download_with_retry(hf_hub_download, "stabilityai/TripoSR", name, revision=MODEL_REVISION,
                             local_dir=model_dir, force_download=damaged, progress_value=50 + index * 8)
+        verify_artifact_checksum(local, expected, f'models/triposr/{name}')
     progress('models', 72, 'Preparing image encoder configuration')
     # Upstream requests the default revision during construction. Prime that
     # cache alias with the exact known config revision, then lock generation offline.
@@ -62,9 +79,11 @@ def main():
     (refs / "main").write_text(DINO_REVISION)
     progress('models', 80, 'Preparing the background removal model')
     background = root / 'models/background/u2net.onnx'
-    if background.exists() and checksum(background) != SPEC['artifacts']['models/background/u2net.onnx']:
+    expected_bg = SPEC['artifacts']['models/background/u2net.onnx']
+    if background.exists() and checksum(background) != expected_bg:
         background.unlink()
     rembg.new_session("u2net", providers=["CPUExecutionProvider"])
+    verify_artifact_checksum(background, expected_bg, 'models/background/u2net.onnx')
     progress('verifying', 92, 'Verifying model checksums and local compute')
     profile = runtime_profile_name()
     mps_avail = torch.backends.mps.is_available() if hasattr(torch.backends, 'mps') else False

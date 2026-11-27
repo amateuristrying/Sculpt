@@ -452,6 +452,9 @@ pub fn install(root: &Path, script: &Path, context: &JobContext) -> Result<(), S
         .env("UV_NO_PROGRESS", "1")
         .env("PYTHONUNBUFFERED", "1")
         .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("HF_HUB_DISABLE_TELEMETRY", "1")
+        .env("DO_NOT_TRACK", "1")
+        .env_remove("HF_ENDPOINT")
         .stderr(Stdio::from(log));
 
     let mut complete = false;

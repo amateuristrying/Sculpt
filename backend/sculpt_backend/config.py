@@ -115,6 +115,7 @@ def runtime_root() -> Path:
 def configure_environment(root: Path, offline: bool = True) -> None:
     os.environ["HF_HOME"] = str(root / "cache" / "huggingface")
     os.environ["U2NET_HOME"] = str(root / "models" / "background")
+    os.environ.pop("HF_ENDPOINT", None)
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
     os.environ["HF_HUB_DISABLE_XET"] = "1"
     os.environ["DO_NOT_TRACK"] = "1"

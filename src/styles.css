@@ -37,8 +37,11 @@
 .runtime-heading { display: flex; align-items: center; gap: 9px; color: #cadbbd; }
 .runtime-heading strong { font-size: 12px; font-weight: 500; }
 .runtime-setup p { color: #9ba899; margin: 8px 0 12px; overflow-wrap: anywhere; }
-.runtime-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #91a18d; font-size: 11px; }
+.runtime-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #91a18d; font-size: 11px; flex-wrap: wrap; }
 .runtime-actions button { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.runtime-button-group { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.runtime-provenance { display: flex; flex-wrap: wrap; gap: 6px 10px; margin: 0 0 10px; font: 10px var(--mono); color: #8c9d84; }
+.engine-license-note { margin: 4px 0 0; font-size: 11px; color: #8b9984; line-height: 1.45; }
 .runtime-setup .runtime-error { color: #dab795; }
 .runtime-setup .progress-track { width: 100%; margin: 12px 0; }
 .library-button { margin: 0 20px 18px; width: calc(100% - 40px); justify-content: flex-start; }

@@ -105,6 +105,10 @@ pub fn run() {
             harness::setup::install_runtime,
             harness::setup::repair_runtime,
             harness::setup::uninstall_runtime,
+            harness::models::model_status,
+            harness::models::install_engine_models,
+            harness::models::repair_engine_models,
+            harness::models::remove_engine_models,
             harness::cache::clear_download_cache,
             save_glb,
         ])

@@ -141,9 +141,15 @@ def install_plan_for_profile(profile: str) -> dict:
 def install_source(root):
     source = root / 'TripoSR'
     archive = root / 'source.tar.gz'
+    partial = root / 'source.tar.gz.part'
     if not archive.is_file() or checksum(archive) != SPEC['sourceArchiveSha256']:
-        with urllib.request.urlopen(f'https://codeload.github.com/VAST-AI-Research/TripoSR/tar.gz/{UPSTREAM_REVISION}', timeout=90) as response, archive.open('wb') as output:
+        with urllib.request.urlopen(f'https://codeload.github.com/VAST-AI-Research/TripoSR/tar.gz/{UPSTREAM_REVISION}', timeout=90) as response, partial.open('wb') as output:
             shutil.copyfileobj(response, output)
+        if checksum(partial) != SPEC['sourceArchiveSha256']:
+            if partial.exists():
+                partial.unlink()
+            raise ValueError('The engine source download failed its checksum. Retry setup.')
+        partial.replace(archive)
     if checksum(archive) != SPEC['sourceArchiveSha256']:
         if archive.exists():
             archive.unlink()
@@ -151,6 +157,8 @@ def install_source(root):
     with tarfile.open(archive, 'r:gz') as packed:
         prefix = f'TripoSR-{UPSTREAM_REVISION}/'
         for member in packed.getmembers():
+            if member.issym() or member.islnk():
+                raise ValueError(f'Unsafe link entry in engine archive: {member.name}')
             if not member.isfile() or not member.name.startswith(prefix):
                 continue
             # Path traversal validation

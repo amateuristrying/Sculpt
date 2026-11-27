@@ -44,8 +44,12 @@ export default function EngineDetails({
   const thresholds = engine.resourceThresholds
   const downloadLabel = formatBytesGb(thresholds?.diskDownloadBytes)
     ?? (engine.modelSizeGb != null ? `${engine.modelSizeGb.toFixed(1)} GB` : null)
+  const weightDownloadLabel = formatBytesGb(engine.modelDownload?.weightDownloadBytes)
   const footprintLabel = formatBytesGb(thresholds?.installedFootprintBytes)
     ?? (preflight?.storageRequiredGb != null ? `${preflight.storageRequiredGb.toFixed(1)} GB` : null)
+  const modelDownload = engine.modelDownload
+  const pinnedArtifacts = modelDownload?.artifacts ?? []
+  const hashedCount = pinnedArtifacts.filter((artifact) => !!artifact.sha256).length
 
   const capabilityFlags = [
     engine.capabilities?.progressReporting ? 'Progress' : null,
@@ -101,6 +105,7 @@ export default function EngineDetails({
                 preflight?.vramMinimumGb != null ? `${preflight.vramMinimumGb} GB+ VRAM` : null,
                 preflight?.ramWorkingGb != null ? `~${preflight.ramWorkingGb} GB working` : null,
                 downloadLabel ? `${downloadLabel} download` : 'No download',
+                weightDownloadLabel ? `${weightDownloadLabel} weights` : null,
                 footprintLabel ? `${footprintLabel} on disk` : null,
               ].filter(Boolean).join(' · ')}
             </dd>
@@ -122,14 +127,32 @@ export default function EngineDetails({
               <Shield size={12} />
               <span>
                 {engine.licenseIdentifier || 'Unspecified'}
+                {modelDownload?.weightLicenseIdentifier && modelDownload.weightLicenseIdentifier !== engine.licenseIdentifier
+                  ? ` (weights: ${modelDownload.weightLicenseIdentifier})`
+                  : ''}
                 {engine.publisher ? ` · ${engine.publisher}` : ''}
               </span>
             </dd>
           </div>
           <div>
             <dt>Pinned revision</dt>
-            <dd className="mono-value">{engine.engineRevision || 'None (built-in procedural)'}</dd>
+            <dd className="mono-value">
+              {engine.engineRevision || 'None (built-in procedural)'}
+              {modelDownload?.modelRevision && modelDownload.modelRevision !== engine.engineRevision
+                ? ` · weights ${modelDownload.modelRevision}`
+                : ''}
+            </dd>
           </div>
+          {modelDownload && (
+            <div>
+              <dt>Upstream weight host</dt>
+              <dd className="mono-value">
+                {modelDownload.upstreamHost}
+                {modelDownload.upstreamRepository ? ` · ${modelDownload.upstreamRepository}` : ''}
+                {modelDownload.optIn ? ' · Opt-in only' : ' · Baseline (user-initiated)'}
+              </dd>
+            </div>
+          )}
           {engine.upstreamUrl && (
             <div>
               <dt>Upstream source</dt>
@@ -139,6 +162,20 @@ export default function EngineDetails({
             </div>
           )}
         </dl>
+
+        {!!pinnedArtifacts.length && (
+          <div className="engine-details-section">
+            <strong>Pinned upstream weights ({hashedCount}/{pinnedArtifacts.length} SHA-256 verified)</strong>
+            <div className="engine-target-list">
+              {pinnedArtifacts.map((artifact) => (
+                <span key={artifact.id} className="engine-target-pill">
+                  {artifact.filename} · {artifact.upstreamHost} · {artifact.revision.slice(0, 7)} · {artifact.sha256 ? 'SHA-256 pinned' : 'No upstream hash'}
+                </span>
+              ))}
+            </div>
+            {modelDownload?.licenseNotes && <p className="engine-license-note">{modelDownload.licenseNotes}</p>}
+          </div>
+        )}
 
         {!!engine.targetBackends?.length && (
           <div className="engine-details-section">
