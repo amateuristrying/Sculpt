@@ -17,6 +17,7 @@ from sculpt_backend.config import (
     UPSTREAM_REVISION,
     is_parent_alive,
     lockfile_for_profile,
+    read_elf_machine,
     read_pe_machine,
     runtime_profile_name,
     runtime_root,
@@ -46,6 +47,36 @@ def has_windows_cuda_driver() -> bool:
     return (sysroot / 'System32' / 'nvcuda.dll').is_file()
 
 
+def has_linux_cuda_driver() -> bool:
+    """Check whether an NVIDIA CUDA driver is present on Linux."""
+    if not sys.platform.startswith('linux'):
+        return False
+    if Path('/proc/driver/nvidia/version').is_file():
+        return True
+    for lib in (
+        '/usr/lib/x86_64-linux-gnu/libcuda.so.1',
+        '/usr/lib64/libcuda.so.1',
+        '/usr/lib/libcuda.so.1',
+        '/lib/x86_64-linux-gnu/libcuda.so.1',
+        '/usr/lib/wsl/lib/libcuda.so.1',
+    ):
+        if Path(lib).is_file():
+            return True
+    nvidia_smi = shutil.which('nvidia-smi')
+    if nvidia_smi:
+        try:
+            res = subprocess.run(
+                [nvidia_smi, '--query-gpu=name', '--format=csv,noheader'],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            return res.returncode == 0 and bool(res.stdout.strip())
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return False
+
+
 def _is_parent_alive(parent_pid: int) -> bool:
     """Check parent liveness safely across POSIX and Windows."""
     return is_parent_alive(parent_pid)
@@ -60,6 +91,12 @@ def verify_python_architecture(python: Path, profile: str) -> dict:
         if pe_arch != 'x86_64':
             raise ValueError(
                 f'Windows x64 runtime requires a 64-bit x86_64 Python executable (found {pe_arch or "unknown"} at {python}).'
+            )
+    if profile == 'linux-x64-cuda':
+        elf_arch = read_elf_machine(python)
+        if elf_arch is not None and elf_arch != 'x86_64':
+            raise ValueError(
+                f'Linux x64 runtime requires a 64-bit x86_64 ELF Python executable (found {elf_arch} at {python}).'
             )
     probe = subprocess.run(
         [
@@ -80,6 +117,10 @@ def verify_python_architecture(python: Path, profile: str) -> dict:
         raise ValueError(
             f'Windows x64 CUDA runtime requires win-amd64 Python (found {info["platform"]}).'
         )
+    if profile == 'linux-x64-cuda' and info['platform'] != 'linux-x86_64':
+        raise ValueError(
+            f'Linux x64 CUDA runtime requires linux-x86_64 Python (found {info["platform"]}).'
+        )
     return info
 
 
@@ -88,7 +129,7 @@ def install_plan_for_profile(profile: str) -> dict:
     resolved = runtime_profile_name(profile)
     lockfile = lockfile_for_profile(resolved)
     extra_args: list[str] = []
-    if resolved == 'windows-x64-cuda':
+    if resolved in {'windows-x64-cuda', 'linux-x64-cuda'}:
         extra_args = ['--torch-backend', 'cu126']
     return {
         'profile': resolved,
@@ -148,6 +189,10 @@ def main():
     if profile == 'windows-x64-cuda' and not has_windows_cuda_driver() and os.environ.get('SCULPT_ALLOW_NO_CUDA_PROBE') != '1':
         raise ValueError(
             'NVIDIA CUDA driver (nvcuda.dll) was not detected. TripoSR on Windows x64 currently requires a compatible NVIDIA GPU and driver; Sculpt does not silently fall back to CPU.'
+        )
+    if profile == 'linux-x64-cuda' and not has_linux_cuda_driver() and os.environ.get('SCULPT_ALLOW_NO_CUDA_PROBE') != '1':
+        raise ValueError(
+            'NVIDIA CUDA driver (libcuda.so.1 / nvidia-smi) was not detected. TripoSR on Ubuntu x64 currently requires a compatible NVIDIA GPU and proprietary driver; Sculpt does not silently fall back to CPU.'
         )
     plan = install_plan_for_profile(profile)
     uv = os.environ.get('SCULPT_UV') or shutil.which('uv')

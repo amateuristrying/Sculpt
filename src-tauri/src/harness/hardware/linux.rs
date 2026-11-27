@@ -18,6 +18,14 @@ pub struct LinuxProbes {
     pub cpu_cores: Option<u32>,
     pub architecture: Option<String>,
     pub gpu_name: Option<String>,
+    #[serde(default)]
+    pub nvidia_driver_version: Option<String>,
+    #[serde(default)]
+    pub nvidia_vram_bytes: Option<u64>,
+    #[serde(default)]
+    pub has_cuda_driver: Option<bool>,
+    #[serde(default)]
+    pub vulkan_icd: Option<String>,
     pub has_nvidia: bool,
     pub has_vulkan: bool,
     pub is_unified_memory: bool,
@@ -155,48 +163,75 @@ pub fn profile_from_linux_probes(probes: &LinuxProbes) -> HardwareProfile {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "GPU not detected".into());
 
+    let dedicated_vram_gb = probes
+        .nvidia_vram_bytes
+        .filter(|&bytes| bytes > 0)
+        .map(|bytes| ((bytes as f64 / 1_073_741_824.0) * 10.0).round() / 10.0);
+
     let gpu_adapters = probes
         .gpu_name
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|name| {
+            let vendor = classify_vendor(name, None, None);
             vec![GpuAdapterInfo {
                 name: name.to_string(),
-                vendor: classify_vendor(name, None, None),
+                vendor,
                 provider: None,
-                driver_version: None,
-                dedicated_vram_gb: None,
+                driver_version: if vendor == super::AdapterVendor::Nvidia {
+                    probes.nvidia_driver_version.clone()
+                } else {
+                    None
+                },
+                dedicated_vram_gb: if vendor == super::AdapterVendor::Nvidia {
+                    dedicated_vram_gb
+                } else {
+                    None
+                },
                 shared_ram_gb: None,
-                vulkan_icd: None,
+                vulkan_icd: probes.vulkan_icd.clone(),
                 is_software: is_software_adapter(name, None, None),
             }]
         })
         .unwrap_or_default();
 
     // 7. Compute backends & separate probes: CUDA, Vulkan, CPU
+    let cuda_driver_available = probes.has_cuda_driver.unwrap_or(probes.has_nvidia);
+    let cuda_available = probes.has_nvidia && cuda_driver_available;
+    let cuda_status = if cuda_available {
+        BackendProbeStatus::Available
+    } else if probes.has_nvidia {
+        BackendProbeStatus::DriverMissing
+    } else {
+        BackendProbeStatus::Unavailable
+    };
+    let cuda_detail = if cuda_available {
+        "NVIDIA CUDA driver detected on Linux.".into()
+    } else if probes.has_nvidia {
+        "NVIDIA GPU detected on Linux, but the proprietary CUDA driver (libcuda.so.1 / nvidia-smi) is missing.".into()
+    } else {
+        "No NVIDIA CUDA driver detected.".into()
+    };
+
     let backend_probes = vec![
         BackendProbe {
             backend: "CUDA".into(),
-            status: if probes.has_nvidia {
-                BackendProbeStatus::Available
+            status: cuda_status,
+            available: cuda_available,
+            driver_available: cuda_driver_available,
+            runtime_available: cuda_available,
+            version: if cuda_available {
+                probes.nvidia_driver_version.clone()
             } else {
-                BackendProbeStatus::Unavailable
+                None
             },
-            available: probes.has_nvidia,
-            driver_available: probes.has_nvidia,
-            runtime_available: probes.has_nvidia,
-            version: None,
             adapter_name: if probes.has_nvidia {
                 probes.gpu_name.clone()
             } else {
                 None
             },
-            detail: if probes.has_nvidia {
-                "NVIDIA driver/device detected on Linux.".into()
-            } else {
-                "No NVIDIA CUDA driver detected.".into()
-            },
+            detail: cuda_detail,
         },
         BackendProbe {
             backend: "Vulkan".into(),
@@ -273,28 +308,108 @@ pub fn native_linux_probes() -> LinuxProbes {
     // Storage via df -k /
     probes.df_output = super::command_output("df", &["-k", "/"]);
 
-    // GPU / NVIDIA check via nvidia-smi or driver presence
-    if let Some(gpu_out) =
+    // GPU / NVIDIA check via nvidia-smi, libcuda.so.1, /proc/driver/nvidia, or DRM sysfs
+    let has_cuda_lib = [
+        "/usr/lib/x86_64-linux-gnu/libcuda.so.1",
+        "/usr/lib64/libcuda.so.1",
+        "/usr/lib/libcuda.so.1",
+        "/lib/x86_64-linux-gnu/libcuda.so.1",
+        "/usr/lib/wsl/lib/libcuda.so.1",
+    ]
+    .iter()
+    .any(|p| std::path::Path::new(p).exists())
+        || std::path::Path::new("/proc/driver/nvidia/version").exists();
+
+    if let Some(gpu_out) = super::command_output(
+        "nvidia-smi",
+        &[
+            "--query-gpu=name,driver_version,memory.total",
+            "--format=csv,noheader,nounits",
+        ],
+    ) {
+        if let Some(first_line) = gpu_out
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let mut parts = first_line.split(',').map(str::trim);
+            if let Some(name) = parts.next().filter(|s| !s.is_empty()) {
+                probes.has_nvidia = true;
+                probes.gpu_name = Some(name.to_string());
+                probes.has_cuda_driver = Some(true);
+                if let Some(drv) = parts.next().filter(|s| !s.is_empty() && !s.contains("N/A")) {
+                    probes.nvidia_driver_version = Some(drv.to_string());
+                }
+                if let Some(vram_mib) = parts.next().and_then(|s| s.parse::<u64>().ok()) {
+                    probes.nvidia_vram_bytes = Some(vram_mib * 1024 * 1024);
+                }
+            }
+        }
+    } else if let Some(gpu_out) =
         super::command_output("nvidia-smi", &["--query-gpu=name", "--format=csv,noheader"])
     {
         let first_line = gpu_out.lines().next().unwrap_or("").trim();
         if !first_line.is_empty() {
             probes.has_nvidia = true;
             probes.gpu_name = Some(first_line.to_string());
+            probes.has_cuda_driver = Some(true);
         }
     } else if std::path::Path::new("/proc/driver/nvidia/version").exists() {
         probes.has_nvidia = true;
         probes.gpu_name = Some("NVIDIA GPU".into());
+        probes.has_cuda_driver = Some(has_cuda_lib);
+    } else if let Ok(drm_entries) = std::fs::read_dir("/sys/class/drm") {
+        for entry in drm_entries.flatten() {
+            let vendor_path = entry.path().join("device").join("vendor");
+            if let Ok(vendor) = std::fs::read_to_string(vendor_path) {
+                match vendor.trim().to_ascii_lowercase().as_str() {
+                    "0x10de" => {
+                        probes.has_nvidia = true;
+                        probes.gpu_name = Some("NVIDIA GPU".into());
+                        probes.has_cuda_driver = Some(has_cuda_lib);
+                        break;
+                    }
+                    "0x1002" if probes.gpu_name.is_none() => {
+                        probes.gpu_name = Some("AMD Radeon GPU".into());
+                    }
+                    "0x8086" if probes.gpu_name.is_none() => {
+                        probes.gpu_name = Some("Intel Graphics".into());
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     // Vulkan check via ICD definitions or shared library
-    let vulkan_icd = std::path::Path::new("/usr/share/vulkan/icd.d");
-    let has_icd = vulkan_icd.is_dir()
-        && std::fs::read_dir(vulkan_icd)
-            .map(|mut r| r.next().is_some())
-            .unwrap_or(false);
-    let has_vulkan_lib = std::path::Path::new("/usr/lib/x86_64-linux-gnu/libvulkan.so.1").exists()
-        || std::path::Path::new("/usr/lib/libvulkan.so.1").exists();
+    let vulkan_icd_dir = std::path::Path::new("/usr/share/vulkan/icd.d");
+    let mut icd_name: Option<String> = None;
+    if vulkan_icd_dir.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(vulkan_icd_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".json") {
+                    if !name.starts_with("lvp_") {
+                        icd_name = Some(name);
+                        break;
+                    }
+                    if icd_name.is_none() {
+                        icd_name = Some(name);
+                    }
+                }
+            }
+        }
+    }
+    probes.vulkan_icd = icd_name;
+    let has_icd = probes.vulkan_icd.is_some();
+    let has_vulkan_lib = [
+        "/usr/lib/x86_64-linux-gnu/libvulkan.so.1",
+        "/usr/lib/aarch64-linux-gnu/libvulkan.so.1",
+        "/usr/lib/libvulkan.so.1",
+    ]
+    .iter()
+    .any(|p| std::path::Path::new(p).exists());
     probes.has_vulkan = has_icd || has_vulkan_lib;
 
     // Unified memory determination: ARM64 without discrete GPU uses unified RAM

@@ -5,7 +5,22 @@
 > **Current scope (App Shell vs Local AI Inference):**
 > - **Packaging target:** `.deb` only (`src-tauri/tauri.linux.conf.json`). AppImage, RPM, Snap, Flatpak, Arch, and other Linux distributions are **not supported or packaged**.
 > - **Desktop App Shell (`Beta`):** Tauri `.deb` packaging configuration, Linux hardware discovery/engine catalog unit tests, `.deb` bundle verifier unit tests, Playwright UI smoke tests, CI/artifact hygiene checks (`npm run ci:hygiene`), and the `ubuntu-22.04` GitHub Actions job (`Sculpt-Ubuntu-22.04-x64-shell` with `SHA256SUMS.txt`, retained 14 days for human review with no auto-release) are implemented. Clean Ubuntu 22.04 VM / CI `.deb` build, install, and desktop launch verification remain **pending** execution on an Ubuntu 22.04 host/runner.
-> - **Local AI Inference:** Local AI reconstruction (TripoSR) is **not claimed as supported** on Linux yet (`Experimental / unverified` when NVIDIA CUDA is detected; `Unsupported` on CPU-only machines; Workspace Demo is recommended).
+> - **Local AI Inference:** TripoSR on Ubuntu 22.04 x64 + NVIDIA CUDA (`linux-x64-cuda`, `torch==2.8.0+cu126` pinned in `backend/requirements.linux-cuda.lock` under x86_64 ELF Python 3.11 `linux-x86_64`) is configured as opt-in **Experimental / unverified**; live end-to-end TripoSR weight inference and export on physical Ubuntu 22.04 x64 + NVIDIA GPU hardware remain **pending** (**not** promoted to Supported). CPU-only Ubuntu machines, non-CUDA GPUs, and Linux ARM64 remain `Unsupported` with zero silent CPU fallback.
+
+## Ubuntu 22.04 x64 TripoSR profile (`linux-x64-cuda`)
+
+Ubuntu 22.04 x64 Local AI Inference remains **Experimental / unverified** until clean Ubuntu 22.04 x64 `.deb` install, real TripoSR NVIDIA CUDA inference, cancellation, persistence, and downstream export pass on target hardware:
+
+- **Opt-in Experimental TripoSR (`linux-x64-cuda`) requirements:**
+  - Ubuntu 22.04 LTS x64 (`x86_64-unknown-linux-gnu`)
+  - `16 GB+` physical RAM (`3.0 GB+` live available RAM headroom; `~4.5 GB` working RAM estimate)
+  - NVIDIA GPU with `6 GB+` dedicated VRAM (`8 GB` recommended) and proprietary NVIDIA CUDA driver (`libcuda.so.1` / `nvidia-smi` / `/proc/driver/nvidia/version`)
+  - `5 GB+` free disk space (`~1.8 GB` model download / `~5.0 GB` installed footprint)
+  - Isolated x86_64 ELF Python 3.11 (`linux-x86_64`) virtual environment with `torch==2.8.0+cu126` (`backend/requirements.linux-cuda.lock`, 74 hash-pinned packages)
+- **TripoSR CPU fallback:** Explicitly `Unsupported` (`validationStatus: "unsupported"`); Sculpt never silently falls back from CUDA to CPU.
+- **Current blockers preventing promotion to `Supported`:**
+  1. **Clean Ubuntu 22.04 x64 VM / CI `.deb` validation:** Building, installing (`apt-get install`), launching, and uninstalling the `.deb` on Ubuntu 22.04 x64 remain pending an Ubuntu 22.04 x64 host or CI runner.
+  2. **Physical Ubuntu 22.04 x64 + NVIDIA GPU inference proof:** Downloading `requirements.linux-cuda.lock` CUDA 12.6 wheels and running real TripoSR weight generation, cancellation, library persistence, and GLB/STL export remain pending physical Ubuntu x64 + NVIDIA GPU hardware.
 
 ## System prerequisites (Ubuntu 22.04 LTS x64)
 
@@ -92,7 +107,7 @@ sudo apt-get remove -y sculpt
 - The compiled `sculpt` binary is an ELF64 `x86_64` (`0x3e`) executable with zero foreign-architecture ELF helper binaries.
 - Only `.deb` bundles are produced (rejecting unexpected `appimage/`, `rpm/`, `snap/`, or `flatpak/` bundle directories).
 - `dpkg-deb -f` reports matching version, `amd64` architecture, `graphics` section, `optional` priority, and WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`) + GTK 3 (`libgtk-3-0`) dependencies (rejecting legacy WebKitGTK 4.0).
-- `dpkg-deb -c` confirms `/usr/bin/sculpt`, the `.desktop` entry under `/usr/share/applications/`, PNG hicolor icons under `/usr/share/icons/hicolor/`, and all 22 `LICENSE` and `backend/` resources.
+- `dpkg-deb -c` confirms `/usr/bin/sculpt`, the `.desktop` entry under `/usr/share/applications/`, PNG hicolor icons under `/usr/share/icons/hicolor/`, and all 23 `LICENSE` and `backend/` resources.
 
 ## Linux storage and logs
 

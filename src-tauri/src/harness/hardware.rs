@@ -452,6 +452,7 @@ MemAvailable:   28901234 kB"#
             has_nvidia: true,
             has_vulkan: true,
             is_unified_memory: false,
+            ..Default::default()
         };
 
         let profile = profile_from_linux_probes(&probes);

@@ -16,7 +16,7 @@ LOCKFILES = {
     "default": "requirements.lock",
     "macos-arm64": "requirements.lock",
     "windows-x64-cuda": "requirements.windows-cuda.lock",
-    "linux-x64-cuda": "requirements.lock",
+    "linux-x64-cuda": "requirements.linux-cuda.lock",
 }
 
 
@@ -40,6 +40,31 @@ def read_pe_machine(executable: Path) -> str | None:
         return None
 
 
+def read_elf_machine(executable: Path) -> str | None:
+    """Inspect a Linux ELF64/ELF32 header e_machine field ('x86_64', 'arm64', 'x86')."""
+    try:
+        with Path(executable).open("rb") as handle:
+            header = handle.read(24)
+        if len(header) < 20 or header[:4] != b"\x7fELF":
+            return None
+        elf_class = header[4]
+        endian = header[5]
+        if endian not in {1, 2}:
+            return None
+        fmt = "<H" if endian == 1 else ">H"
+        machine = struct.unpack_from(fmt, header, 18)[0]
+        if elf_class == 2:
+            return {
+                0x3E: "x86_64",
+                0xB7: "arm64",
+            }.get(machine, f"unknown(0x{machine:x})")
+        if elf_class == 1 and machine == 0x03:
+            return "x86"
+        return f"unknown(0x{machine:x})"
+    except OSError:
+        return None
+
+
 def runtime_profile_name(explicit: str | None = None) -> str:
     """Resolve the active runtime dependency profile cleanly without silent downgrade."""
     candidate = (explicit or os.environ.get("SCULPT_RUNTIME_PROFILE") or "").strip()
@@ -53,6 +78,16 @@ def runtime_profile_name(explicit: str | None = None) -> str:
         pe_arch = read_pe_machine(Path(sys.executable))
         if pe_arch == "x86_64" or (pe_arch is None and sysconfig.get_platform() == "win-amd64"):
             return "windows-x64-cuda"
+    if sys.platform.startswith("linux"):
+        elf_arch = read_elf_machine(Path(sys.executable))
+        if elf_arch == "x86_64" or (
+            elf_arch is None
+            and (
+                platform.machine().lower() in {"x86_64", "amd64"}
+                or sysconfig.get_platform() == "linux-x86_64"
+            )
+        ):
+            return "linux-x64-cuda"
     return "default"
 
 
@@ -64,7 +99,7 @@ def lockfile_for_profile(profile: str | None = None) -> Path:
 
 def python_platform_info(executable: Path | None = None) -> dict[str, str | None]:
     target = Path(executable) if executable is not None else Path(sys.executable)
-    arch = read_pe_machine(target) if os.name == "nt" else platform.machine().lower()
+    arch = read_pe_machine(target) or read_elf_machine(target) or platform.machine().lower()
     return {
         "pythonVersion": platform.python_version(),
         "pythonPlatform": sysconfig.get_platform(),

@@ -192,9 +192,14 @@ describe('Minimal package matrix verifiers (Windows NSIS & macOS Apple Silicon D
     expect(linuxDoc).toContain('libgtk-3-0')
     expect(linuxDoc).toContain('WEBKIT_DISABLE_DMABUF_RENDERER=1')
     expect(linuxDoc).toContain('verify-ubuntu-deb-install.sh')
+    expect(linuxDoc).toContain('requirements.linux-cuda.lock')
+    expect(linuxDoc).toContain('linux-x64-cuda')
     expect(linuxDoc).toContain('Experimental / unverified')
     expect(linuxDoc).toContain('pending')
     expect(linuxDoc).not.toContain(PRIVATE_PLANNING_DIR)
+
+    const resources = expectedResourceFiles(REPO_ROOT)
+    expect(resources).toContain('backend/requirements.linux-cuda.lock')
 
     const installScript = readFileSync(join(REPO_ROOT, 'scripts/verify-ubuntu-deb-install.sh'), 'utf8')
     expect(installScript).not.toContain('\r\n')

@@ -503,7 +503,10 @@ pub fn install(root: &Path, script: &Path, context: &JobContext) -> Result<(), S
         }
     }
 
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "x86_64")
+    ))]
     {
         if !status.cuda_available {
             return Err("Model files are installed, but PyTorch could not access CUDA. Verify your NVIDIA driver and repair the runtime.".into());
@@ -512,7 +515,8 @@ pub fn install(root: &Path, script: &Path, context: &JobContext) -> Result<(), S
 
     #[cfg(not(any(
         target_os = "macos",
-        all(target_os = "windows", target_arch = "x86_64")
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "x86_64")
     )))]
     {
         // On other non-macOS platforms, verify manifest availability without assuming CUDA/MPS.

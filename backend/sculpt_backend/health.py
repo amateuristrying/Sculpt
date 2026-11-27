@@ -60,6 +60,17 @@ def validate_install(root):
             recorded_arch = manifest.get('pythonArchitecture')
             if recorded_arch is not None and recorded_arch != 'x86_64':
                 return False
+        if profile == 'linux-x64-cuda':
+            if python_key != 'venv/bin/python':
+                return False
+            if manifest.get('dependencyLockFile') != 'requirements.linux-cuda.lock':
+                return False
+            recorded_arch = manifest.get('pythonArchitecture')
+            if recorded_arch is not None and recorded_arch != 'x86_64':
+                return False
+            recorded_plat = manifest.get('pythonPlatform')
+            if recorded_plat is not None and recorded_plat != 'linux-x86_64':
+                return False
         for required in [*SPEC['artifacts'], 'TripoSR/tsr/system.py', python_key]:
             if required not in files:
                 return False

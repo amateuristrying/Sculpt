@@ -17,10 +17,12 @@ and provides two boundaries:
   here, independent of the profile the interface used to display recommendations.
 
 The Windows x64 CUDA target (`windows-x64-cuda`, backed by
-`backend/requirements.windows-cuda.lock` and x64 Python 3.11 `win-amd64`) is
-registered as an opt-in **Experimental** candidate: when requested explicitly,
-runtime setup and worker execution target `"cuda"` only after PE `x86_64` and
-CUDA availability checks pass, without silently downgrading to CPU. The
+`backend/requirements.windows-cuda.lock` and x64 Python 3.11 `win-amd64`) and
+Ubuntu 22.04 x64 CUDA target (`linux-x64-cuda`, backed by
+`backend/requirements.linux-cuda.lock` and x86_64 ELF Python 3.11 `linux-x86_64`)
+are registered as opt-in **Experimental** candidates: when requested explicitly,
+runtime setup and worker execution target `"cuda"` only after host architecture
+and CUDA availability checks pass, without silently downgrading to CPU. The
 remaining CUDA and CPU targets remain unvalidated and unavailable. Their
 presence documents evaluation candidates; it does not claim NVIDIA, Windows,
 Linux, or Intel Mac support. Runtime installation and health checks remain
@@ -54,8 +56,8 @@ commercial distribution.
 This registry is an incremental boundary, not a completed multi-engine runtime
 system. The current Python installer and health checker still implement the
 TripoSR layout with profile-selected dependency locks (`requirements.lock` on
-macOS Apple Silicon and `requirements.windows-cuda.lock` for opt-in Windows x64
-CUDA). Per-engine environment directories, separate install manifests, and
+macOS Apple Silicon, `requirements.windows-cuda.lock` for opt-in Windows x64
+CUDA, and `requirements.linux-cuda.lock` for opt-in Ubuntu x64 CUDA). Per-engine environment directories, separate install manifests, and
 full multi-backend process supervision remain future work. The procedural demo
 remains registered solely for the existing workspace preview and is explicitly
 not reconstruction.

@@ -78,6 +78,9 @@ pub fn inspect(root: &Path) -> BackendStatus {
             Some("requirements.windows-cuda.lock") => Some(include_bytes!(
                 "../../../backend/requirements.windows-cuda.lock"
             )),
+            Some("requirements.linux-cuda.lock") => Some(include_bytes!(
+                "../../../backend/requirements.linux-cuda.lock"
+            )),
             Some(_) => None,
         };
     let runtime_profile = manifest
@@ -91,6 +94,21 @@ pub fn inspect(root: &Path) -> BackendStatus {
                     .get("pythonArchitecture")
                     .and_then(|v| v.as_str())
                     .is_none_or(|arch| arch == "x86_64")
+        }
+        Some("linux-x64-cuda") => {
+            python_key == "venv/bin/python"
+                && manifest
+                    .get("dependencyLockFile")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|lock| lock == "requirements.linux-cuda.lock")
+                && manifest
+                    .get("pythonArchitecture")
+                    .and_then(|v| v.as_str())
+                    .is_none_or(|arch| arch == "x86_64")
+                && manifest
+                    .get("pythonPlatform")
+                    .and_then(|v| v.as_str())
+                    .is_none_or(|plat| plat == "linux-x86_64")
         }
         _ => true,
     };
@@ -314,6 +332,10 @@ fn run_worker(
         .arg("--request")
         .arg(&request_file)
         .env("SCULPT_RUNTIME_DIR", root)
+        .env(
+            "SCULPT_RUNTIME_PROFILE",
+            super::setup::runtime_profile_for(std::env::consts::OS, std::env::consts::ARCH),
+        )
         .env("PYTHONUNBUFFERED", "1")
         .env("HF_HUB_OFFLINE", "1")
         .env("HF_HUB_DISABLE_TELEMETRY", "1")

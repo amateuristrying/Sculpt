@@ -21,13 +21,17 @@ fn ubuntu_2204_cuda_profile() -> hardware::HardwareProfile {
     hardware::profile_from_linux_probes(&hardware::LinuxProbes {
         os_release: Some(ubuntu_2204_os_release()),
         cpuinfo: Some("model name\t: AMD Ryzen 9 7950X 16-Core Processor\n".into()),
-        meminfo: Some("MemTotal:       32645120 kB\n".into()),
+        meminfo: Some("MemTotal:       32645120 kB\nMemAvailable:   24576000 kB\n".into()),
         df_output: None,
         storage_total_bytes: Some(500 * 1024 * 1024 * 1024),
-        storage_free_bytes: None,
+        storage_free_bytes: Some(120 * 1024 * 1024 * 1024),
         cpu_cores: Some(16),
         architecture: Some("x86_64".into()),
         gpu_name: Some("NVIDIA GeForce RTX 4080".into()),
+        nvidia_driver_version: Some("560.35.03".into()),
+        nvidia_vram_bytes: Some(16 * 1024 * 1024 * 1024),
+        has_cuda_driver: Some(true),
+        vulkan_icd: Some("nvidia_icd.json".into()),
         has_nvidia: true,
         has_vulkan: true,
         is_unified_memory: false,
@@ -38,13 +42,17 @@ fn ubuntu_2204_cpu_profile() -> hardware::HardwareProfile {
     hardware::profile_from_linux_probes(&hardware::LinuxProbes {
         os_release: Some(ubuntu_2204_os_release()),
         cpuinfo: Some("model name\t: Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz\n".into()),
-        meminfo: Some("MemTotal:       16384000 kB\n".into()),
+        meminfo: Some("MemTotal:       16384000 kB\nMemAvailable:   12288000 kB\n".into()),
         df_output: None,
         storage_total_bytes: Some(128 * 1024 * 1024 * 1024),
-        storage_free_bytes: None,
+        storage_free_bytes: Some(64 * 1024 * 1024 * 1024),
         cpu_cores: Some(16),
         architecture: Some("x86_64".into()),
         gpu_name: None,
+        nvidia_driver_version: None,
+        nvidia_vram_bytes: None,
+        has_cuda_driver: Some(false),
+        vulkan_icd: None,
         has_nvidia: false,
         has_vulkan: false,
         is_unified_memory: false,
@@ -253,4 +261,250 @@ fn linux_shell_import_demo_library_and_logging_smoke() {
 
     drop(reopened);
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn ubuntu_2204_nvidia_vram_driver_missing_and_cpu_rejection_probes() {
+    let cuda_profile = ubuntu_2204_cuda_profile();
+    let triposr = engines::manifests()
+        .iter()
+        .find(|m| m.id == "triposr")
+        .expect("triposr manifest");
+
+    // 1. Valid Ubuntu 22.04 x64 + RTX 4080 (16 GB VRAM) + CUDA driver:
+    //    Default resolve() rejects unvalidated target; opt-in allow_experimental resolves CUDA.
+    let eval = engines::evaluate_manifest(&cuda_profile, triposr);
+    assert_eq!(
+        eval.compatibility_status,
+        engines::CompatibilityStatus::Experimental
+    );
+    assert_eq!(eval.matched_backend.as_deref(), Some("CUDA"));
+    assert_eq!(
+        eval.matched_adapter.as_deref(),
+        Some("NVIDIA GeForce RTX 4080")
+    );
+    assert_eq!(eval.driver_version.as_deref(), Some("560.35.03"));
+    assert_eq!(eval.resource_preflight.vram_detected_gb, Some(16.0));
+    assert!(eval.resource_preflight.vram_passed);
+    assert!(engines::resolve("triposr", &cuda_profile).is_err());
+    assert!(engines::resolve_with_options("triposr", &cuda_profile, false, false).is_err());
+    let selected = engines::resolve_with_options("triposr", &cuda_profile, true, false)
+        .expect("opt-in experimental Ubuntu CUDA resolution");
+    assert_eq!(selected.device, engines::ComputeDevice::Cuda);
+    assert!(setup::validate_setup_target(&cuda_profile).is_ok());
+
+    // 2. NVIDIA GPU visible in DRM without proprietary CUDA driver -> DriverMissing & Unsupported
+    let driver_missing = hardware::profile_from_linux_probes(&hardware::LinuxProbes {
+        os_release: Some(ubuntu_2204_os_release()),
+        cpuinfo: Some("model name\t: AMD Ryzen 9 7950X\n".into()),
+        meminfo: Some("MemTotal:       32645120 kB\nMemAvailable:   24576000 kB\n".into()),
+        storage_total_bytes: Some(500 * 1024 * 1024 * 1024),
+        storage_free_bytes: Some(120 * 1024 * 1024 * 1024),
+        cpu_cores: Some(16),
+        architecture: Some("x86_64".into()),
+        gpu_name: Some("NVIDIA GPU".into()),
+        has_nvidia: true,
+        has_cuda_driver: Some(false),
+        ..Default::default()
+    });
+    let missing_eval = engines::evaluate_manifest(&driver_missing, triposr);
+    assert_eq!(
+        missing_eval.compatibility_status,
+        engines::CompatibilityStatus::Unsupported
+    );
+    assert_eq!(
+        missing_eval.backend_probe_status,
+        Some(hardware::BackendProbeStatus::DriverMissing)
+    );
+    assert!(missing_eval.reason.contains("CUDA"));
+    assert!(engines::resolve_with_options("triposr", &driver_missing, true, true).is_err());
+    assert!(setup::validate_setup_target(&driver_missing).is_err());
+
+    // 3. NVIDIA GTX 1650 (4 GB VRAM < 6 GB minimum) -> InsufficientResources
+    let low_vram = hardware::profile_from_linux_probes(&hardware::LinuxProbes {
+        os_release: Some(ubuntu_2204_os_release()),
+        cpuinfo: Some("model name\t: Intel Core i5\n".into()),
+        meminfo: Some("MemTotal:       32645120 kB\nMemAvailable:   24576000 kB\n".into()),
+        storage_total_bytes: Some(500 * 1024 * 1024 * 1024),
+        storage_free_bytes: Some(120 * 1024 * 1024 * 1024),
+        cpu_cores: Some(8),
+        architecture: Some("x86_64".into()),
+        gpu_name: Some("NVIDIA GeForce GTX 1650".into()),
+        nvidia_driver_version: Some("550.54.14".into()),
+        nvidia_vram_bytes: Some(4 * 1024 * 1024 * 1024),
+        has_nvidia: true,
+        has_cuda_driver: Some(true),
+        ..Default::default()
+    });
+    let low_vram_eval = engines::evaluate_manifest(&low_vram, triposr);
+    assert_eq!(
+        low_vram_eval.compatibility_status,
+        engines::CompatibilityStatus::InsufficientResources
+    );
+    assert!(!low_vram_eval.resource_preflight.vram_passed);
+    assert_eq!(low_vram_eval.resource_preflight.vram_detected_gb, Some(4.0));
+    assert!(engines::resolve_with_options("triposr", &low_vram, true, true).is_err());
+
+    // 4. CPU-only Ubuntu x64 and ARM64 Ubuntu must reject TripoSR even with allow_cpu_fallback=true
+    let cpu_profile = ubuntu_2204_cpu_profile();
+    assert!(engines::resolve_with_options("triposr", &cpu_profile, true, true).is_err());
+    assert!(setup::validate_setup_target(&cpu_profile).is_err());
+
+    let arm64_ubuntu = hardware::profile_from_linux_probes(&hardware::LinuxProbes {
+        os_release: Some(ubuntu_2204_os_release()),
+        cpuinfo: Some("Hardware\t: ARMv8\n".into()),
+        meminfo: Some("MemTotal:       16384000 kB\nMemAvailable:   12288000 kB\n".into()),
+        storage_total_bytes: Some(128 * 1024 * 1024 * 1024),
+        storage_free_bytes: Some(64 * 1024 * 1024 * 1024),
+        cpu_cores: Some(8),
+        architecture: Some("aarch64".into()),
+        ..Default::default()
+    });
+    assert_eq!(
+        engines::evaluate_manifest(&arm64_ubuntu, triposr).compatibility_status,
+        engines::CompatibilityStatus::Unsupported
+    );
+    assert!(engines::resolve_with_options("triposr", &arm64_ubuntu, true, true).is_err());
+}
+
+#[test]
+fn ubuntu_2204_linux_cuda_manifest_inspection_and_rejection() {
+    use sha2::{Digest, Sha256};
+    use std::time::UNIX_EPOCH;
+
+    let root = std::env::temp_dir().join(format!("sculpt-linux-cuda-{}", uuid::Uuid::new_v4()));
+    let spec: serde_json::Value =
+        serde_json::from_str(include_str!("../../../backend/runtime-spec.json")).unwrap();
+    let linux_lock_sha = format!(
+        "{:x}",
+        Sha256::digest(include_bytes!(
+            "../../../backend/requirements.linux-cuda.lock"
+        ))
+    );
+    let mac_lock_sha = format!(
+        "{:x}",
+        Sha256::digest(include_bytes!("../../../backend/requirements.lock"))
+    );
+
+    let mut files = serde_json::Map::new();
+    let mut keys: Vec<String> = spec["artifacts"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    keys.push("TripoSR/tsr/system.py".into());
+    keys.push("venv/bin/python".into());
+
+    for rel in keys {
+        let path = root.join(&rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"linux cuda fixture").unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let modified = meta
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+        files.insert(
+            rel,
+            serde_json::json!({ "size": meta.len(), "modifiedNs": modified }),
+        );
+    }
+
+    let valid_manifest = serde_json::json!({
+        "version": spec["version"],
+        "engine": "triposr",
+        "runtimeProfile": "linux-x64-cuda",
+        "dependencyLockFile": "requirements.linux-cuda.lock",
+        "dependencyLockSha256": linux_lock_sha,
+        "modelRevision": spec["modelRevision"],
+        "sourceRevision": spec["sourceRevision"],
+        "torchVersion": "2.8.0+cu126",
+        "mpsAvailable": false,
+        "cudaAvailable": true,
+        "cudaVersion": "12.6",
+        "cudaDeviceName": "NVIDIA GeForce RTX 4080",
+        "pythonPlatform": "linux-x86_64",
+        "pythonArchitecture": "x86_64",
+        "files": files
+    });
+    std::fs::write(
+        root.join("ready.json"),
+        serde_json::to_vec_pretty(&valid_manifest).unwrap(),
+    )
+    .unwrap();
+
+    let status = python::inspect(&root);
+    assert!(status.installed);
+    assert!(status.cuda_available);
+    assert_eq!(status.runtime_profile.as_deref(), Some("linux-x64-cuda"));
+    assert_eq!(status.python_platform.as_deref(), Some("linux-x86_64"));
+    assert_eq!(status.cuda_version.as_deref(), Some("12.6"));
+
+    // Wrong lockfile (macOS requirements.lock) must fail linux-x64-cuda inspection
+    let mut wrong_lock = valid_manifest.clone();
+    wrong_lock["dependencyLockFile"] = serde_json::json!("requirements.lock");
+    wrong_lock["dependencyLockSha256"] = serde_json::json!(mac_lock_sha);
+    std::fs::write(
+        root.join("ready.json"),
+        serde_json::to_vec_pretty(&wrong_lock).unwrap(),
+    )
+    .unwrap();
+    assert!(!python::inspect(&root).installed);
+
+    // Wrong pythonArchitecture must fail linux-x64-cuda inspection
+    let mut wrong_arch = valid_manifest.clone();
+    wrong_arch["pythonArchitecture"] = serde_json::json!("arm64");
+    std::fs::write(
+        root.join("ready.json"),
+        serde_json::to_vec_pretty(&wrong_arch).unwrap(),
+    )
+    .unwrap();
+    assert!(!python::inspect(&root).installed);
+
+    // Wrong pythonPlatform must fail linux-x64-cuda inspection
+    let mut wrong_plat = valid_manifest;
+    wrong_plat["pythonPlatform"] = serde_json::json!("linux-aarch64");
+    std::fs::write(
+        root.join("ready.json"),
+        serde_json::to_vec_pretty(&wrong_plat).unwrap(),
+    )
+    .unwrap();
+    assert!(!python::inspect(&root).installed);
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn ubuntu_2204_triposr_support_profile_truth_gate() {
+    let triposr = engines::manifests()
+        .iter()
+        .find(|m| m.id == "triposr")
+        .expect("triposr manifest");
+    let linux_cuda = triposr
+        .targets
+        .iter()
+        .find(|t| {
+            t.platform == "linux" && t.architecture == "x86_64" && t.compute_backend == "CUDA"
+        })
+        .expect("linux x86_64 CUDA target");
+    assert!(!linux_cuda.validated);
+    assert_eq!(
+        linux_cuda.validation_status,
+        Some(engines::TargetValidationStatus::Experimental)
+    );
+    assert!(!linux_cuda.is_target_validated());
+
+    let cpu_target = triposr
+        .targets
+        .iter()
+        .find(|t| t.device == engines::ComputeDevice::Cpu)
+        .expect("cpu target");
+    assert!(!cpu_target.validated);
+    assert_eq!(
+        cpu_target.validation_status,
+        Some(engines::TargetValidationStatus::Unsupported)
+    );
 }

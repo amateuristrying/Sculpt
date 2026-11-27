@@ -1,6 +1,7 @@
 # Direct runtime dependencies; inference runs in an isolated Python process.
-# Platform lockfiles: backend/requirements.lock (macOS/PyPI) and
-# backend/requirements.windows-cuda.lock (Windows x64 CUDA 12.6).
+# Platform lockfiles: backend/requirements.lock (macOS/PyPI),
+# backend/requirements.windows-cuda.lock (Windows x64 CUDA 12.6), and
+# backend/requirements.linux-cuda.lock (Ubuntu/Linux x64 CUDA 12.6).
 torch==2.8.0
 numpy==2.2.6
 Pillow==11.3.0

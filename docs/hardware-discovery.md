@@ -104,11 +104,11 @@ export interface HardwareProfile {
 ### 3.2 Linux Provider (Ubuntu / Debian)
 
 - **OS Version:** Parses `/etc/os-release` (`PRETTY_NAME`, `NAME`, `VERSION_ID`).
-- **CPU:** Parses `/proc/cpuinfo` for `model name` or SoC `hardware`.
-- **Memory:** Parses `/proc/meminfo` for `MemTotal`.
-- **Storage:** Parses root filesystem capacity via `df -k /`.
+- **CPU:** Parses `/proc/cpuinfo` for `model name` or SoC `hardware`, alongside `available_parallelism` for logical core count.
+- **Memory:** Parses `/proc/meminfo` for `MemTotal` and live `MemAvailable`.
+- **Storage:** Parses root filesystem capacity and free space via `df -k /`.
 - **Display Adapters & Compute Backends:**
-  - `CUDA`: Probes `nvidia-smi` or `/proc/driver/nvidia/version`.
+  - `CUDA`: Queries `nvidia-smi` (`name`, `driver_version`, and `memory.total` for dedicated VRAM) and checks `/proc/driver/nvidia/version` and `libcuda.so.1`. Falls back to `/sys/class/drm/card*/device/vendor` (`0x10de` NVIDIA, `0x1002` AMD, `0x8086` Intel) so an NVIDIA GPU lacking the proprietary CUDA driver reports `driver_missing` rather than false CUDA availability.
   - `Vulkan`: Probes `/usr/share/vulkan/icd.d` and `libvulkan.so.1`.
   - `CPU`: Always included.
 

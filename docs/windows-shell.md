@@ -77,7 +77,7 @@ src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/Sculpt_<version>_x64
 - **Host executable (`sculpt.exe`):**
   - ARM64 build: PE machine `0xaa64` (`arm64`, `native-arm64`). Verified on physical Snapdragon Windows 11 ARM64 hardware via Win32 `IsWow64Process2` (`ProcessMachine=0x0`, `NativeMachine=0xaa64`) alongside native ARM64 `msedgewebview2.exe` (`0xaa64`).
   - x64 build: PE machine `0x8664` (`x64`). On Windows ARM64 hardware, an x64 build runs under Windows x64 emulation rather than native ARM64 (`mode=x64-emulation-on-arm64` in `sculpt.log`).
-- **Packaged helpers & WebView2:** `WebView2Loader` is statically linked into `sculpt.exe`, and `verify-windows-bundle.mjs` asserts `foreignArchHelpers: []` so no x64 or x86 helper binaries are packaged alongside the ARM64 host. All 22 `LICENSE` and `backend/*.py` / `runtime-spec.json` / `requirements.lock` / `requirements.windows-cuda.lock` resources are verified byte-for-byte.
+- **Packaged helpers & WebView2:** `WebView2Loader` is statically linked into `sculpt.exe`, and `verify-windows-bundle.mjs` asserts `foreignArchHelpers: []` so no x64 or x86 helper binaries are packaged alongside the ARM64 host. All 23 `LICENSE` and `backend/*.py` / `runtime-spec.json` / `requirements.lock` / `requirements.windows-cuda.lock` / `requirements.linux-cuda.lock` resources are verified byte-for-byte.
 - **NSIS installer wrapper:** NSIS produces an `x86` (`0x14c`) setup/uninstaller stub wrapper (`Sculpt_<version>_<arch>-setup.exe` / `uninstall.exe`) that extracts the native `arm64` (`0xaa64`) or `x64` (`0x8664`) application payload.
 
 ## Windows storage and logs
