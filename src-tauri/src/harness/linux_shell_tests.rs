@@ -207,6 +207,7 @@ fn linux_shell_import_demo_library_and_logging_smoke() {
         background: BackgroundMode::Keep,
         parent_asset_id: None,
         refinement: None,
+        allow_experimental: false,
     };
     library.begin_job(&job_id, request.clone()).unwrap();
     let context = JobContext {

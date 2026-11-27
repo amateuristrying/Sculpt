@@ -17,6 +17,6 @@ export function rememberEngine(engineId: string): void {
 export function canResumeWorkspace(engineId: string | null, hardware: HardwareProfile,
   engines: EngineProfile[], backend: BackendStatus): boolean {
   return hardware.detectionSource === 'native' && backend.installed && backend.state === 'ready'
-    && backend.mpsAvailable && engines.some(engine => engine.id === engineId && engine.id !== 'demo'
+    && (backend.mpsAvailable || !!backend.cudaAvailable) && engines.some(engine => engine.id === engineId && engine.id !== 'demo'
       && engine.implemented && engine.compatibility !== 'unsupported')
 }

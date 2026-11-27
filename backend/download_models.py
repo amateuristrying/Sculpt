@@ -4,7 +4,15 @@ import time
 
 from requests.exceptions import ChunkedEncodingError, ConnectionError, HTTPError, Timeout
 
-from sculpt_backend.config import DINO_REVISION, MODEL_REVISION, SPEC, configure_environment, runtime_root
+from sculpt_backend.config import (
+    DINO_REVISION,
+    MODEL_REVISION,
+    SPEC,
+    configure_environment,
+    python_platform_info,
+    runtime_profile_name,
+    runtime_root,
+)
 from sculpt_backend.health import checksum, write_verified_manifest
 from sculpt_backend.protocol import progress, emit
 
@@ -58,10 +66,27 @@ def main():
         background.unlink()
     rembg.new_session("u2net", providers=["CPUExecutionProvider"])
     progress('verifying', 92, 'Verifying model checksums and local compute')
+    profile = runtime_profile_name()
     mps_avail = torch.backends.mps.is_available() if hasattr(torch.backends, 'mps') else False
     cuda_avail = torch.cuda.is_available() if hasattr(torch, 'cuda') else False
-    write_verified_manifest(root, [path.relative_to(root).as_posix(), (refs / 'main').relative_to(root).as_posix()])
-    emit('result', installed=True, mps=mps_avail, cuda=cuda_avail)
+    cuda_version = torch.version.cuda if hasattr(torch, 'version') else None
+    cuda_device = torch.cuda.get_device_name(0) if cuda_avail else None
+    write_verified_manifest(
+        root,
+        [path.relative_to(root).as_posix(), (refs / 'main').relative_to(root).as_posix()],
+        runtime_profile=profile,
+    )
+    emit(
+        'result',
+        installed=True,
+        mps=mps_avail,
+        cuda=cuda_avail,
+        cudaVersion=cuda_version,
+        cudaDeviceName=cuda_device,
+        torchVersion=torch.__version__,
+        runtimeProfile=profile,
+        **python_platform_info(),
+    )
 
 
 if __name__ == "__main__":

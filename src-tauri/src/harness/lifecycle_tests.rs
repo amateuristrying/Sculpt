@@ -56,6 +56,7 @@ impl Fixture {
                 background: BackgroundMode::Auto,
                 parent_asset_id: None,
                 refinement: None,
+                allow_experimental: false,
             },
         }
     }

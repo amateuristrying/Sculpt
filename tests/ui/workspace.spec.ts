@@ -462,7 +462,7 @@ test('windows x64 shell renders device-neutral copy, experimental status, and wo
           case 'backend_status':
             return {
               installed: false, state: 'missing', engine: 'TripoSR', runtimePath: 'C:\\Users\\Test\\AppData\\Local\\com.sculpt.desktop\\runtime',
-              message: 'Set up your local engine once.', mpsAvailable: false, downloadCacheBytes: 0,
+              message: 'Set up your local engine once.', mpsAvailable: false, cudaAvailable: false, downloadCacheBytes: 0,
               recommendedQuality: 'high', qualities: [{ id: 'balanced', estimatedMemoryGb: 4.5, recommendedRamGb: 16, resolution: 128 }],
             }
           case 'list_generation_jobs': return [...saved.jobs]
@@ -487,7 +487,7 @@ test('windows x64 shell renders device-neutral copy, experimental status, and wo
   await expect(page.getByText('Matched to your device')).toBeVisible()
   await expect(page.locator('.engine-tag', { hasText: 'EXPERIMENTAL' })).toBeVisible()
   await expect(page.locator('.engine-tag', { hasText: 'RECOMMENDED' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Install local engine' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Install local engine' })).toBeVisible()
 
   await page.getByRole('button', { name: 'Open Sculpt', exact: true }).click()
   await expect(page.locator('.app-shell')).toHaveAttribute('data-platform', 'desktop')
@@ -656,7 +656,7 @@ test('ubuntu 22.04 x64 shell renders honest experimental inference and recommend
   await expect(page.getByText('CUDA, Vulkan, CPU')).toBeVisible()
   await expect(page.locator('.engine-tag', { hasText: 'EXPERIMENTAL' })).toBeVisible()
   await expect(page.locator('.engine-tag', { hasText: 'RECOMMENDED' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Install local engine' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Install local engine' })).toBeVisible()
 
   await page.getByRole('button', { name: 'Open Sculpt', exact: true }).click()
   await expect(page.locator('.app-shell')).toHaveAttribute('data-platform', 'desktop')

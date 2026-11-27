@@ -16,11 +16,16 @@ and provides two boundaries:
   explicit compute device. Native generation should use fresh hardware detection
   here, independent of the profile the interface used to display recommendations.
 
-The registered CUDA and CPU targets are **unvalidated** and remain unavailable.
-Their presence documents evaluation candidates; it does not claim NVIDIA,
-Windows, Linux, or Intel Mac support. Runtime installation and health checks
-remain separate from hardware compatibility. A compatible machine may still
-need to install or repair its runtime.
+The Windows x64 CUDA target (`windows-x64-cuda`, backed by
+`backend/requirements.windows-cuda.lock` and x64 Python 3.11 `win-amd64`) is
+registered as an opt-in **Experimental** candidate: when requested explicitly,
+runtime setup and worker execution target `"cuda"` only after PE `x86_64` and
+CUDA availability checks pass, without silently downgrading to CPU. The
+remaining CUDA and CPU targets remain unvalidated and unavailable. Their
+presence documents evaluation candidates; it does not claim NVIDIA, Windows,
+Linux, or Intel Mac support. Runtime installation and health checks remain
+separate from hardware compatibility. A compatible machine may still need to
+install or repair its runtime.
 
 Descriptors cannot contain shell commands or arbitrary worker entry points.
 Adapters are a Rust enum reviewed and compiled with the application, and runtime
@@ -48,7 +53,9 @@ commercial distribution.
 
 This registry is an incremental boundary, not a completed multi-engine runtime
 system. The current Python installer and health checker still implement the
-TripoSR layout and dependency lock. Per-engine environment directories, separate
-install manifests, device-specific PyTorch packages, and cross-platform process
-supervision are future work. The procedural demo remains registered solely for
-the existing workspace preview and is explicitly not reconstruction.
+TripoSR layout with profile-selected dependency locks (`requirements.lock` on
+macOS Apple Silicon and `requirements.windows-cuda.lock` for opt-in Windows x64
+CUDA). Per-engine environment directories, separate install manifests, and
+full multi-backend process supervision remain future work. The procedural demo
+remains registered solely for the existing workspace preview and is explicitly
+not reconstruction.

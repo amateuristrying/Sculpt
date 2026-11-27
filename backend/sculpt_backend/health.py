@@ -1,12 +1,13 @@
 """Checksums at install/repair, file identity before every offline job."""
 import hashlib
 import json
-from pathlib import Path
-from .config import SPEC
-
 import os
+from pathlib import Path
+from .config import LOCKFILES, SPEC, lockfile_for_profile, python_platform_info, runtime_profile_name
 
-LOCKFILE = Path(__file__).resolve().parents[1] / 'requirements.lock'
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+LOCKFILE = BACKEND_DIR / 'requirements.lock'
+ALLOWED_LOCKFILES = frozenset(LOCKFILES.values())
 
 
 def checksum(path):
@@ -25,12 +26,24 @@ def find_venv_python_key(root: Path) -> str:
     return 'venv/Scripts/python.exe' if os.name == 'nt' else 'venv/bin/python'
 
 
+def resolve_manifest_lockfile(manifest: dict) -> Path | None:
+    lock_name = manifest.get('dependencyLockFile')
+    if lock_name is None:
+        return LOCKFILE
+    if not isinstance(lock_name, str) or lock_name not in ALLOWED_LOCKFILES:
+        return None
+    return BACKEND_DIR / lock_name
+
+
 def validate_install(root):
     try:
         manifest = json.loads((root / 'ready.json').read_text())
         if manifest.get('version') != SPEC['version'] or manifest.get('modelRevision') != SPEC['modelRevision'] or manifest.get('sourceRevision') != SPEC['sourceRevision']:
             return False
-        if manifest.get('dependencyLockSha256') != checksum(LOCKFILE):
+        lockfile = resolve_manifest_lockfile(manifest)
+        if lockfile is None or not lockfile.is_file():
+            return False
+        if manifest.get('dependencyLockSha256') != checksum(lockfile):
             return False
         files = manifest['files']
         python_key = None
@@ -40,6 +53,13 @@ def validate_install(root):
                 break
         if not python_key:
             return False
+        profile = manifest.get('runtimeProfile')
+        if profile == 'windows-x64-cuda':
+            if python_key not in ('venv/Scripts/python.exe', 'venv/python.exe'):
+                return False
+            recorded_arch = manifest.get('pythonArchitecture')
+            if recorded_arch is not None and recorded_arch != 'x86_64':
+                return False
         for required in [*SPEC['artifacts'], 'TripoSR/tsr/system.py', python_key]:
             if required not in files:
                 return False
@@ -55,13 +75,16 @@ def validate_install(root):
         return False
 
 
-def write_verified_manifest(root, extra_files=()):
+def write_verified_manifest(root, extra_files=(), runtime_profile: str | None = None):
     import torch
     import psutil
     import rembg
     import skimage
     import xatlas
     import fast_simplification
+
+    profile = runtime_profile_name(runtime_profile)
+    lockfile = lockfile_for_profile(profile)
     files = {}
     for name, expected in SPEC['artifacts'].items():
         if checksum(root / name) != expected:
@@ -75,10 +98,25 @@ def write_verified_manifest(root, extra_files=()):
         files[name] = {'size': stat.st_size, 'modifiedNs': stat.st_mtime_ns}
     mps_avail = torch.backends.mps.is_available() if hasattr(torch.backends, 'mps') else False
     cuda_avail = torch.cuda.is_available() if hasattr(torch, 'cuda') else False
-    manifest = {'version': SPEC['version'], 'engine': 'triposr', 'modelRevision': SPEC['modelRevision'],
-                'sourceRevision': SPEC['sourceRevision'], 'torchVersion': torch.__version__,
-                'mpsAvailable': mps_avail, 'cudaAvailable': cuda_avail, 'files': files,
-                'dependencyLockSha256': checksum(LOCKFILE)}
+    cuda_version = torch.version.cuda if hasattr(torch, 'version') else None
+    cuda_device = torch.cuda.get_device_name(0) if cuda_avail else None
+    py_info = python_platform_info(root / python_key)
+    manifest = {
+        'version': SPEC['version'],
+        'engine': 'triposr',
+        'runtimeProfile': profile,
+        'dependencyLockFile': lockfile.name,
+        'dependencyLockSha256': checksum(lockfile),
+        'modelRevision': SPEC['modelRevision'],
+        'sourceRevision': SPEC['sourceRevision'],
+        'torchVersion': torch.__version__,
+        'mpsAvailable': mps_avail,
+        'cudaAvailable': cuda_avail,
+        'cudaVersion': cuda_version,
+        'cudaDeviceName': cuda_device,
+        **py_info,
+        'files': files,
+    }
     temporary = root / 'ready.json.tmp'
     temporary.write_text(json.dumps(manifest, indent=2))
     temporary.replace(root / 'ready.json')

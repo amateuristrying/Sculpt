@@ -2,11 +2,11 @@ import json
 import hashlib
 import os
 from pathlib import Path
-import resource
 import sys
 import time
 
-from .config import MODEL_REVISION, UPSTREAM_REVISION, SPEC
+from .config import MODEL_REVISION, UPSTREAM_REVISION, SPEC, python_platform_info
+from .memory import peak_process_memory_mb
 
 RESOLUTIONS = {profile['id']: profile['resolution'] for profile in SPEC['qualities']}
 
@@ -56,17 +56,24 @@ def generate(request: dict, root: Path, emit) -> dict:
         if request.get('sourceSha256') is not None and request['sourceSha256'] != source_sha:
             raise ValueError('The source image changed after import. Import it again.')
     requested_device = request.get("device", "auto")
-    if requested_device not in {"auto", "mps", "cpu"}:
+    if requested_device not in {"auto", "mps", "cuda", "cpu"}:
         raise ValueError("Unsupported compute device.")
-    device = "mps" if requested_device == "auto" and torch.backends.mps.is_available() else requested_device
-    if device == "auto":
-        device = "cpu"
-    if device == "mps" and not torch.backends.mps.is_available():
+    mps_available = hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+    cuda_available = hasattr(torch, "cuda") and torch.cuda.is_available()
+    if requested_device == "auto":
+        device = "mps" if mps_available else "cuda" if cuda_available else "cpu"
+    else:
+        device = requested_device
+    if device == "mps" and not mps_available:
         raise ValueError("The PyTorch Metal backend is unavailable on this machine.")
+    if device == "cuda" and not cuda_available:
+        raise ValueError("The PyTorch CUDA backend is unavailable on this machine.")
     chunk_size = extraction_chunk_size(request.get('queryChunkSize'), operation, device)
     torch.set_num_threads(min(4, os.cpu_count() or 1))
     if device == "mps":
         torch.mps.set_per_process_memory_fraction(0.65)
+    elif device == "cuda" and hasattr(torch.cuda, "reset_peak_memory_stats"):
+        torch.cuda.reset_peak_memory_stats()
     output.parent.mkdir(parents=True, exist_ok=True)
     import psutil
     available_gb = psutil.virtual_memory().available / (1024**3)
@@ -90,7 +97,8 @@ def generate(request: dict, root: Path, emit) -> dict:
     else:
         emit('analyzing', 3, 'Restoring the saved scene; image reconstruction will be reused')
     prepare_seconds = time.monotonic() - started
-    emit('loading', 12, f"Loading TripoSR {'surface decoder' if operation == 'refine' else 'model'} on {'Metal' if device == 'mps' else 'CPU'}")
+    device_label = 'Metal' if device == 'mps' else 'CUDA' if device == 'cuda' else 'CPU'
+    emit('loading', 12, f"Loading TripoSR {'surface decoder' if operation == 'refine' else 'model'} on {device_label}")
     model = load_model(root, device, decoder_only=operation == 'refine')
     model.renderer.set_chunk_size(chunk_size)
     loaded_at = time.monotonic()
@@ -99,6 +107,8 @@ def generate(request: dict, root: Path, emit) -> dict:
         scene_codes = model([image], device=device) if operation == 'generate' else torch.from_numpy(cached_scene).to(device)
         if device == "mps":
             torch.mps.synchronize()
+        elif device == "cuda":
+            torch.cuda.synchronize()
         inferred_at = time.monotonic()
         cache_output = output.parent / CACHE_FILENAME
         write_scene_cache(cache_output, scene_codes.detach().cpu().numpy().astype(np.float32), source_sha, background, mask_sha)
@@ -168,11 +178,17 @@ def generate(request: dict, root: Path, emit) -> dict:
         "inferenceSeconds": round(inferred_at - loaded_at, 2) if operation == 'generate' else 0,
         "surfaceSeconds": round(extracted_at - inferred_at, 2),
         "totalSeconds": round(time.monotonic() - started, 2),
-        "peakProcessMemoryMb": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024 * 1024 if sys.platform == 'darwin' else 1024), 1),
+        "peakProcessMemoryMb": peak_process_memory_mb(),
         "fileBytes": output.stat().st_size,
+        **python_platform_info(),
     }
     if device == "mps":
         metrics["metalAllocatedMbAtEnd"] = round(torch.mps.current_allocated_memory() / (1024 * 1024), 1)
+    elif device == "cuda":
+        metrics["cudaVersion"] = torch.version.cuda
+        metrics["cudaDeviceName"] = torch.cuda.get_device_name(0)
+        metrics["cudaAllocatedMbAtEnd"] = round(torch.cuda.memory_allocated() / (1024 * 1024), 1)
+        metrics["cudaPeakAllocatedMb"] = round(torch.cuda.max_memory_allocated() / (1024 * 1024), 1)
     from .files import atomic_write_bytes
     atomic_write_bytes(output.parent / "metrics.json", json.dumps(metrics, indent=2).encode("utf-8"))
     return metrics

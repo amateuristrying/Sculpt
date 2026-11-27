@@ -139,6 +139,7 @@ export function expectedResourceFiles(rootDir = root) {
     'backend/setup_runtime.py',
     'backend/download_models.py',
     'backend/requirements.lock',
+    'backend/requirements.windows-cuda.lock',
     'backend/runtime-spec.json',
     ...readdirSync(join(rootDir, 'backend/sculpt_backend'))
       .filter(name => name.endsWith('.py'))

@@ -18,6 +18,12 @@ pub struct BackendStatus {
     pub runtime_path: String,
     pub message: String,
     pub mps_available: bool,
+    pub cuda_available: bool,
+    pub torch_version: Option<String>,
+    pub cuda_version: Option<String>,
+    pub cuda_device_name: Option<String>,
+    pub runtime_profile: Option<String>,
+    pub python_platform: Option<String>,
     pub recommended_quality: String,
     pub qualities: Value,
     pub state: String,
@@ -64,16 +70,39 @@ pub fn inspect(root: &Path) -> BackendStatus {
         "models/triposr/model.ckpt",
         "models/background/u2net.onnx",
     ];
+    let expected_lock_bytes: Option<&[u8]> =
+        match manifest.get("dependencyLockFile").and_then(|v| v.as_str()) {
+            None | Some("requirements.lock") => {
+                Some(include_bytes!("../../../backend/requirements.lock"))
+            }
+            Some("requirements.windows-cuda.lock") => Some(include_bytes!(
+                "../../../backend/requirements.windows-cuda.lock"
+            )),
+            Some(_) => None,
+        };
+    let runtime_profile = manifest
+        .get("runtimeProfile")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
+    let profile_valid = match runtime_profile.as_deref() {
+        Some("windows-x64-cuda") => {
+            matches!(python_key, "venv/Scripts/python.exe" | "venv/python.exe")
+                && manifest
+                    .get("pythonArchitecture")
+                    .and_then(|v| v.as_str())
+                    .is_none_or(|arch| arch == "x86_64")
+        }
+        _ => true,
+    };
+    let lock_matches = expected_lock_bytes.is_some_and(|bytes| {
+        manifest["dependencyLockSha256"]
+            == format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes))
+    });
     let installed = manifest["version"] == spec["version"]
         && manifest["modelRevision"] == spec["modelRevision"]
         && manifest["sourceRevision"] == spec["sourceRevision"]
-        && manifest["dependencyLockSha256"]
-            == format!(
-                "{:x}",
-                <sha2::Sha256 as sha2::Digest>::digest(include_bytes!(
-                    "../../../backend/requirements.lock"
-                ))
-            )
+        && profile_valid
+        && lock_matches
         && files.is_some_and(|files| {
             required.iter().all(|key| files.contains_key(*key))
                 && files.iter().all(|(name, expected)| {
@@ -115,6 +144,20 @@ pub fn inspect(root: &Path) -> BackendStatus {
         }
         .into(),
         mps_available: installed && manifest["mpsAvailable"].as_bool().unwrap_or(false),
+        cuda_available: installed && manifest["cudaAvailable"].as_bool().unwrap_or(false),
+        torch_version: installed
+            .then(|| manifest["torchVersion"].as_str().map(str::to_owned))
+            .flatten(),
+        cuda_version: installed
+            .then(|| manifest["cudaVersion"].as_str().map(str::to_owned))
+            .flatten(),
+        cuda_device_name: installed
+            .then(|| manifest["cudaDeviceName"].as_str().map(str::to_owned))
+            .flatten(),
+        runtime_profile: installed.then_some(runtime_profile).flatten(),
+        python_platform: installed
+            .then(|| manifest["pythonPlatform"].as_str().map(str::to_owned))
+            .flatten(),
         recommended_quality: "balanced".into(),
         qualities: spec["qualities"].clone(),
         state: if installed {
@@ -210,9 +253,16 @@ fn run_worker(
     if context.cancelled.load(Ordering::Relaxed) {
         return Err("Generation cancelled".into());
     }
-    if !inspect(root).installed {
+    let status = inspect(root);
+    if !status.installed {
         return Err(
             "The local runtime is missing or needs repair. Open runtime setup in Sculpt.".into(),
+        );
+    }
+    if device == "cuda" && !status.cuda_available {
+        return Err(
+            "The local runtime does not have PyTorch CUDA support enabled. Repair runtime setup with an NVIDIA GPU driver."
+                .into(),
         );
     }
     if !worker.is_file() {
@@ -365,6 +415,168 @@ mod tests {
         assert!(!inspect(&std::env::temp_dir().join(uuid::Uuid::new_v4().to_string())).installed);
     }
 
+    #[test]
+    fn worker_launch_validates_glb_output_and_records_cuda_provenance() {
+        use sha2::{Digest, Sha256};
+        use std::sync::{atomic::AtomicBool, Arc, Mutex};
+
+        let Some(sys_python) = super::super::setup::find_executable("python") else {
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("sculpt-py-worker-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let venv_dir = root.join("venv");
+        let venv_status = Command::new(&sys_python)
+            .args(["-m", "venv", "--without-pip"])
+            .arg(&venv_dir)
+            .status()
+            .expect("create offline python venv");
+        assert!(venv_status.success());
+
+        let py_key = if cfg!(target_os = "windows") {
+            "venv/Scripts/python.exe"
+        } else {
+            "venv/bin/python"
+        };
+        let spec: serde_json::Value =
+            serde_json::from_str(include_str!("../../../backend/runtime-spec.json")).unwrap();
+        let lock_sha = format!(
+            "{:x}",
+            Sha256::digest(include_bytes!(
+                "../../../backend/requirements.windows-cuda.lock"
+            ))
+        );
+
+        let mut files = serde_json::Map::new();
+        let mut keys: Vec<String> = spec["artifacts"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        keys.push("TripoSR/tsr/system.py".into());
+        keys.push(py_key.into());
+
+        for rel in keys {
+            let path = root.join(&rel);
+            if !path.exists() {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, b"fixture").unwrap();
+            }
+            let meta = std::fs::metadata(&path).unwrap();
+            let modified = meta
+                .modified()
+                .unwrap()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos() as u64;
+            files.insert(
+                rel,
+                serde_json::json!({
+                    "size": meta.len(),
+                    "modifiedNs": modified
+                }),
+            );
+        }
+
+        let manifest = serde_json::json!({
+            "version": spec["version"],
+            "engine": "triposr",
+            "runtimeProfile": "windows-x64-cuda",
+            "dependencyLockFile": "requirements.windows-cuda.lock",
+            "dependencyLockSha256": lock_sha,
+            "modelRevision": spec["modelRevision"],
+            "sourceRevision": spec["sourceRevision"],
+            "torchVersion": "2.8.0+cu126",
+            "mpsAvailable": false,
+            "cudaAvailable": true,
+            "cudaVersion": "12.6",
+            "cudaDeviceName": "NVIDIA GeForce RTX 4080",
+            "pythonPlatform": "win-amd64",
+            "pythonArchitecture": "x86_64",
+            "files": files
+        });
+        std::fs::write(
+            root.join("ready.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let job_dir = root.join("job");
+        std::fs::create_dir_all(&job_dir).unwrap();
+        let source_path = root.join("source.png");
+        std::fs::write(&source_path, b"source-bytes").unwrap();
+        let source_sha = format!("{:x}", Sha256::digest(b"source-bytes"));
+
+        let glb_bytes = super::super::assets::test_triangle_glb();
+        let worker_script = root.join("test_worker.py");
+        let glb_literal = format!("{:?}", glb_bytes);
+        std::fs::write(
+            &worker_script,
+            format!(
+                r#"import argparse, json
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--request', required=True)
+args = parser.parse_args()
+req = json.loads(Path(args.request).read_text())
+assert req['device'] == 'cuda'
+Path(req['outputPath']).write_bytes(bytes({glb_literal}))
+print(json.dumps({{'protocol': 1, 'type': 'accepted', 'job_id': req['jobId']}}), flush=True)
+print(json.dumps({{'protocol': 1, 'type': 'progress', 'job_id': req['jobId'], 'stage': 'geometry', 'progress': 50.0, 'message': 'Running CUDA proof'}}), flush=True)
+print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': req['jobId'], 'artifacts': [req['outputPath']], 'metrics': {{'engine': 'triposr', 'device': 'cuda', 'cudaVersion': '12.6', 'torchVersion': '2.8.0+cu126', 'faces': 1, 'vertices': 3, 'totalSeconds': 0.1}}}}), flush=True)
+"#
+            ),
+        )
+        .unwrap();
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let captured = events.clone();
+        let context = JobContext {
+            id: uuid::Uuid::new_v4().to_string(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new(move |e| captured.lock().unwrap().push(e)),
+        };
+        let request = GenerationRequest {
+            engine_id: "triposr".into(),
+            image_name: "source.png".into(),
+            source_id: Some("src-1".into()),
+            mask_sha256: None,
+            geometry: GeometryQuality::Draft,
+            background: BackgroundMode::Keep,
+            parent_asset_id: None,
+            refinement: None,
+            allow_experimental: true,
+        };
+
+        let asset = run_worker(
+            &root,
+            &worker_script,
+            &source_path,
+            &source_sha,
+            &job_dir,
+            request,
+            context,
+            None,
+            "cuda",
+            None,
+        )
+        .expect("worker launch succeeds with valid GLB");
+
+        assert!(!asset.simulated);
+        let metrics = asset.metrics.expect("asset metrics");
+        assert_eq!(metrics["device"], "cuda");
+        assert_eq!(metrics["cudaVersion"], "12.6");
+        assert_eq!(metrics["sourceSha256"], source_sha);
+        assert!(job_dir.join("mesh.glb").is_file());
+        assert!(job_dir.join("metrics.json").is_file());
+        assert!(events.lock().unwrap().iter().any(|e| e.stage == "complete"));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     // Explicit opt-in: requires the installed weights and a local test image.
     // Exercises the same importer, subprocess supervisor and GLB validation as Tauri.
     #[test]
@@ -412,6 +624,7 @@ mod tests {
             background: BackgroundMode::Auto,
             parent_asset_id: None,
             refinement: None,
+            allow_experimental: false,
         };
         library.begin_job(&id, request.clone()).unwrap();
         let asset = run_worker(

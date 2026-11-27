@@ -96,7 +96,7 @@ function previewEngines(profile: HardwareProfile): EngineProfile[] {
 
 export async function backendStatus(): Promise<BackendStatus> {
   if (isTauri()) return invoke<BackendStatus>('backend_status')
-  return { installed: false, engine: 'triposr', runtimePath: '', mpsAvailable: false,
+  return { installed: false, engine: 'triposr', runtimePath: '', mpsAvailable: false, cudaAvailable: false,
     state: 'missing', downloadCacheBytes: 0, recommendedQuality: 'balanced', qualities: [],
     message: 'Open Sculpt desktop to use local AI reconstruction.' }
 }

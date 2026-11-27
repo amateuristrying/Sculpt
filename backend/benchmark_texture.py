@@ -10,7 +10,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import resource
 import subprocess
 import sys
 import time
@@ -21,6 +20,7 @@ def bake_case(parent, output, device, resolution, target):
     import torch
     import trimesh
     from sculpt_backend.config import configure_environment, runtime_root
+    from sculpt_backend.memory import peak_process_memory_mb
     from sculpt_backend.scene_cache import read_scene_cache
     from sculpt_backend.texture import bake
     from sculpt_backend.triposr import load_model
@@ -62,7 +62,7 @@ def bake_case(parent, output, device, resolution, target):
     metrics.update(device=device, operation='bake-existing-mesh', faces=len(textured.faces),
                    vertices=len(textured.vertices), loadSeconds=load_seconds,
                    totalSeconds=time.monotonic() - started,
-                   peakProcessMemoryMb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024**2 if sys.platform == 'darwin' else 1024),
+                   peakProcessMemoryMb=peak_process_memory_mb(),
                    sourceSha256=metadata['sourceSha256'],
                    parentMeshSha256=hashlib.sha256((parent / 'mesh.glb').read_bytes()).hexdigest(),
                    sceneCacheSha256=hashlib.sha256((parent / 'scene-cache.npz').read_bytes()).hexdigest(),

@@ -213,6 +213,7 @@ export interface GenerationRequest {
   maskSha256?: string | null
   parentAssetId?: string | null
   refinement?: RefinementSettings | null
+  allowExperimental?: boolean
 }
 
 export interface RefinementSettings {
@@ -377,6 +378,12 @@ export interface BackendStatus {
   runtimePath: string
   message: string
   mpsAvailable: boolean
+  cudaAvailable?: boolean
+  torchVersion?: string | null
+  cudaVersion?: string | null
+  cudaDeviceName?: string | null
+  runtimeProfile?: string | null
+  pythonPlatform?: string | null
   state: 'missing' | 'repair' | 'ready'
   downloadCacheBytes: number
   recommendedQuality: 'draft' | 'balanced' | 'high'

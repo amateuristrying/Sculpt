@@ -992,6 +992,7 @@ mod tests {
             background: BackgroundMode::Auto,
             refinement: None,
             parent_asset_id: None,
+            allow_experimental: false,
         }
     }
     fn asset(job: &str, simulated: bool) -> GeneratedAsset {

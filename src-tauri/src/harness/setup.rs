@@ -324,6 +324,18 @@ pub fn ensure_uv(
     Ok(uv_bin)
 }
 
+/// Resolves the runtime dependency profile for a target OS and architecture.
+pub fn runtime_profile_for(os: &str, arch: &str) -> &'static str {
+    match (os, arch) {
+        ("windows", "x86_64") => "windows-x64-cuda",
+        ("macos", "aarch64") | ("macos", "arm64") | ("darwin", "aarch64") | ("darwin", "arm64") => {
+            "macos-arm64"
+        }
+        ("linux", "x86_64") => "linux-x64-cuda",
+        _ => "default",
+    }
+}
+
 /// Evaluates hardware resource preflight for runtime installation across platforms.
 pub fn validate_setup_hardware(hardware: &super::hardware::HardwareProfile) -> Result<(), String> {
     if (hardware.os.eq_ignore_ascii_case("macos") || hardware.os.eq_ignore_ascii_case("darwin"))
@@ -346,6 +358,23 @@ pub fn validate_setup_hardware(hardware: &super::hardware::HardwareProfile) -> R
         }
     }
     Ok(())
+}
+
+/// Validates both generic host resources and TripoSR target eligibility before setup downloads.
+pub fn validate_setup_target(hardware: &super::hardware::HardwareProfile) -> Result<(), String> {
+    validate_setup_hardware(hardware)?;
+    let triposr = super::engines::manifests()
+        .iter()
+        .find(|m| m.id == "triposr")
+        .ok_or("TripoSR engine descriptor is missing.")?;
+    let eval = super::engines::evaluate_manifest(hardware, triposr);
+    match eval.compatibility_status {
+        super::engines::CompatibilityStatus::Supported
+        | super::engines::CompatibilityStatus::Experimental
+        | super::engines::CompatibilityStatus::CompatibleUnverified
+        | super::engines::CompatibilityStatus::RuntimeMissing => Ok(()),
+        _ => Err(eval.reason),
+    }
 }
 
 /// Cleans or uninstalls runtime components.
@@ -406,6 +435,10 @@ pub fn install(root: &Path, script: &Path, context: &JobContext) -> Result<(), S
         ])
         .arg(script)
         .env("SCULPT_RUNTIME_DIR", root)
+        .env(
+            "SCULPT_RUNTIME_PROFILE",
+            runtime_profile_for(std::env::consts::OS, std::env::consts::ARCH),
+        )
         .env("SCULPT_UV", &uv)
         .env("SCULPT_PARENT_PID", std::process::id().to_string())
         .env("UV_PYTHON_INSTALL_DIR", root.join("python"))
@@ -465,15 +498,20 @@ pub fn install(root: &Path, script: &Path, context: &JobContext) -> Result<(), S
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
-        // On non-macOS platforms, MPS is not applicable.
-        // Device acceleration is verified via manifest inspection if available.
-        let manifest: Value = std::fs::read(root.join("ready.json"))
-            .ok()
-            .and_then(|v| serde_json::from_slice(&v).ok())
-            .unwrap_or(Value::Null);
-        let _cuda = manifest["cudaAvailable"].as_bool().unwrap_or(false);
+        if !status.cuda_available {
+            return Err("Model files are installed, but PyTorch could not access CUDA. Verify your NVIDIA driver and repair the runtime.".into());
+        }
+    }
+
+    #[cfg(not(any(
+        target_os = "macos",
+        all(target_os = "windows", target_arch = "x86_64")
+    )))]
+    {
+        // On other non-macOS platforms, verify manifest availability without assuming CUDA/MPS.
+        let _cuda = status.cuda_available;
     }
 
     context.emit("complete", 100.0, "Your local engine is ready");
@@ -490,7 +528,7 @@ pub async fn install_runtime(
     let hardware = tauri::async_runtime::spawn_blocking(super::hardware::detect)
         .await
         .map_err(|e| e.to_string())?;
-    validate_setup_hardware(&hardware)?;
+    validate_setup_target(&hardware)?;
 
     let root = paths::runtime_dir(&app)?;
     let script = paths::backend_file(&app, "setup_runtime.py")?;

@@ -251,6 +251,7 @@ fn windows_shell_import_demo_library_and_logging_smoke() {
         background: BackgroundMode::Keep,
         parent_asset_id: None,
         refinement: None,
+        allow_experimental: false,
     };
     library.begin_job(&job_id, request.clone()).unwrap();
     let context = JobContext {
@@ -328,4 +329,152 @@ fn windows_physical_adapter_and_backend_probes_do_not_overclaim_support() {
         let demo = catalog.iter().find(|e| e.id == "demo").unwrap();
         assert_eq!(demo.compatibility, "recommended");
     }
+}
+
+#[test]
+fn windows_x64_cuda_experimental_opt_in_and_strict_boundaries() {
+    let win_x64 = windows_x64_profile();
+    let win_arm64 = windows_arm64_snapdragon_profile();
+
+    // Default validated-only resolve still rejects unvalidated Windows x64 CUDA.
+    assert!(engines::resolve("triposr", &win_x64).is_err());
+    assert!(engines::resolve_for_request("triposr", &win_x64, false).is_err());
+
+    // Explicit opt-in experimental resolution selects CUDA for Windows x64 NVIDIA.
+    let selected = engines::resolve_for_request("triposr", &win_x64, true)
+        .expect("opt-in experimental CUDA resolution");
+    assert_eq!(selected.adapter, engines::RuntimeAdapter::TripoSr);
+    assert_eq!(selected.device, engines::ComputeDevice::Cuda);
+
+    // Windows ARM64, missing nvcuda.dll, and low VRAM remain strictly rejected even with opt-in.
+    assert!(engines::resolve_for_request("triposr", &win_arm64, true).is_err());
+
+    let mut no_driver = win_x64.clone();
+    no_driver.compute_backends = vec!["DirectML".into(), "Vulkan".into(), "CPU".into()];
+    no_driver.backend_probes.clear();
+    assert!(engines::resolve_for_request("triposr", &no_driver, true).is_err());
+
+    let low_vram = hardware::profile_from_windows_probes(&hardware::windows::WindowsProbes {
+        os_name: Some("Windows 11 Pro".into()),
+        architecture: Some("AMD64".into()),
+        total_ram_bytes: Some(32 * 1024 * 1024 * 1024),
+        storage_total_bytes: Some(500 * 1024 * 1024 * 1024),
+        gpus: vec![hardware::windows::WindowsGpuAdapter {
+            name: "NVIDIA GeForce GTX 1650".into(),
+            provider: Some("NVIDIA".into()),
+            dedicated_vram_bytes: Some(4 * 1024 * 1024 * 1024),
+            ..Default::default()
+        }],
+        has_nvcuda_dll: true,
+        ..Default::default()
+    });
+    assert!(engines::resolve_for_request("triposr", &low_vram, true).is_err());
+}
+
+#[test]
+fn windows_setup_profile_and_target_validation() {
+    assert_eq!(
+        setup::runtime_profile_for("windows", "x86_64"),
+        "windows-x64-cuda"
+    );
+    assert_eq!(setup::runtime_profile_for("macos", "arm64"), "macos-arm64");
+
+    let win_x64 = windows_x64_profile();
+    let win_arm64 = windows_arm64_snapdragon_profile();
+    assert!(setup::validate_setup_target(&win_x64).is_ok());
+    assert!(setup::validate_setup_target(&win_arm64).is_err());
+}
+
+#[test]
+fn windows_runtime_inspect_validates_cuda_lockfile_and_provenance() {
+    use sha2::{Digest, Sha256};
+
+    let root = std::env::temp_dir().join(format!("sculpt-win-rt-{}", uuid::Uuid::new_v4()));
+    let spec: serde_json::Value =
+        serde_json::from_str(include_str!("../../../backend/runtime-spec.json")).unwrap();
+    let lock_sha = format!(
+        "{:x}",
+        Sha256::digest(include_bytes!(
+            "../../../backend/requirements.windows-cuda.lock"
+        ))
+    );
+
+    let mut files = serde_json::Map::new();
+    let mut keys: Vec<String> = spec["artifacts"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    keys.push("TripoSR/tsr/system.py".into());
+    keys.push("venv/Scripts/python.exe".into());
+
+    for rel in keys {
+        let path = root.join(&rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"windows-cuda-fixture").unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let modified = meta
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+        files.insert(
+            rel,
+            serde_json::json!({
+                "size": meta.len(),
+                "modifiedNs": modified
+            }),
+        );
+    }
+
+    let manifest = serde_json::json!({
+        "version": spec["version"],
+        "engine": "triposr",
+        "runtimeProfile": "windows-x64-cuda",
+        "dependencyLockFile": "requirements.windows-cuda.lock",
+        "dependencyLockSha256": lock_sha,
+        "modelRevision": spec["modelRevision"],
+        "sourceRevision": spec["sourceRevision"],
+        "torchVersion": "2.8.0+cu126",
+        "mpsAvailable": false,
+        "cudaAvailable": true,
+        "cudaVersion": "12.6",
+        "cudaDeviceName": "NVIDIA GeForce RTX 4080",
+        "pythonPlatform": "win-amd64",
+        "pythonArchitecture": "x86_64",
+        "files": files
+    });
+    std::fs::write(
+        root.join("ready.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let status = python::inspect(&root);
+    assert!(status.installed);
+    assert!(status.cuda_available);
+    assert!(!status.mps_available);
+    assert_eq!(status.state, "ready");
+    assert_eq!(status.runtime_profile.as_deref(), Some("windows-x64-cuda"));
+    assert_eq!(status.torch_version.as_deref(), Some("2.8.0+cu126"));
+    assert_eq!(status.cuda_version.as_deref(), Some("12.6"));
+    assert_eq!(
+        status.cuda_device_name.as_deref(),
+        Some("NVIDIA GeForce RTX 4080")
+    );
+    assert_eq!(status.python_platform.as_deref(), Some("win-amd64"));
+
+    // Tampered pythonArchitecture fails validation.
+    let mut bad_arch = manifest.clone();
+    bad_arch["pythonArchitecture"] = serde_json::json!("arm64");
+    std::fs::write(
+        root.join("ready.json"),
+        serde_json::to_vec_pretty(&bad_arch).unwrap(),
+    )
+    .unwrap();
+    assert!(!python::inspect(&root).installed);
+
+    let _ = std::fs::remove_dir_all(root);
 }

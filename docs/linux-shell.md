@@ -69,7 +69,7 @@ sudo apt-get remove -y sculpt
 - The compiled `sculpt` binary is an ELF64 `x86_64` (`0x3e`) executable with zero foreign-architecture ELF helper binaries.
 - Only `.deb` bundles are produced (rejecting unexpected `appimage/` or `rpm/` bundle directories).
 - `dpkg-deb -f` reports matching version, `amd64` architecture, and WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`) + GTK 3 (`libgtk-3-0`) dependencies (rejecting legacy WebKitGTK 4.0).
-- `dpkg-deb -c` confirms `/usr/bin/sculpt`, the `.desktop` entry under `/usr/share/applications/`, PNG hicolor icons under `/usr/share/icons/hicolor/`, and all 21 `LICENSE` and `backend/` resources.
+- `dpkg-deb -c` confirms `/usr/bin/sculpt`, the `.desktop` entry under `/usr/share/applications/`, PNG hicolor icons under `/usr/share/icons/hicolor/`, and all 22 `LICENSE` and `backend/` resources.
 
 ## Linux storage and logs
 

@@ -537,4 +537,63 @@ describe('compatibility and recommendation state machine contract', () => {
     expect(catalog[0].matchedAdapter).toBe('NVIDIA GeForce RTX 4080')
     expect(catalog[0].backendProbeStatus).toBe('available')
   })
+
+  it('allows workspace resume when CUDA runtime is verified ready on Windows x64', async () => {
+    const { canResumeWorkspace } = await import('../harness/startup')
+    const winHardware: HardwareProfile = {
+      os: 'Windows',
+      osVersion: '11 24H2',
+      architecture: 'x86_64',
+      chip: 'AMD Ryzen 9 7950X',
+      gpu: 'NVIDIA GeForce RTX 4080',
+      memoryGb: 32,
+      unifiedMemory: false,
+      isAppleSilicon: false,
+      computeBackends: ['CUDA', 'CPU'],
+      detectionSource: 'native',
+      storageGb: 500,
+    }
+    const engines: import('../harness/types').EngineProfile[] = [
+      {
+        id: 'triposr',
+        name: 'TripoSR',
+        subtitle: 'Local reconstruction · Experimental',
+        description: 'Single image to 3D',
+        modelSizeGb: 1.8,
+        runtime: 'PyTorch / CUDA',
+        compatibility: 'available',
+        compatibilityStatus: 'experimental',
+        reason: 'Experimental CUDA target.',
+        requiresConfirmation: false,
+        resourcePreflight: {
+          passed: true,
+          ramPassed: true,
+          vramPassed: true,
+          storagePassed: true,
+          ramDetectedGb: 32,
+          details: [],
+        },
+        implemented: true,
+      },
+    ]
+    const readyCuda: import('../harness/types').BackendStatus = {
+      installed: true,
+      engine: 'TripoSR',
+      runtimePath: 'C:\\Users\\Test\\AppData\\Local\\com.sculpt.desktop\\runtime',
+      message: 'Verified local model files are ready.',
+      mpsAvailable: false,
+      cudaAvailable: true,
+      torchVersion: '2.8.0+cu126',
+      cudaVersion: '12.6',
+      cudaDeviceName: 'NVIDIA GeForce RTX 4080',
+      runtimeProfile: 'windows-x64-cuda',
+      pythonPlatform: 'win-amd64',
+      state: 'ready',
+      downloadCacheBytes: 0,
+      recommendedQuality: 'high',
+      qualities: [],
+    }
+    expect(canResumeWorkspace('triposr', winHardware, engines, readyCuda)).toBe(true)
+    expect(canResumeWorkspace('triposr', winHardware, engines, { ...readyCuda, cudaAvailable: false })).toBe(false)
+  })
 })

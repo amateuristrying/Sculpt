@@ -1424,6 +1424,44 @@ pub fn resolve(engine_id: &str, hardware: &HardwareProfile) -> Result<EngineSele
     })
 }
 
+/// Resolve an engine for an explicit execution request, optionally admitting an
+/// opt-in `Experimental` target (never `Unsupported`, `InsufficientResources`, or silent CPU downgrade).
+pub fn resolve_for_request(
+    engine_id: &str,
+    hardware: &HardwareProfile,
+    allow_experimental: bool,
+) -> Result<EngineSelection, String> {
+    if !allow_experimental {
+        return resolve(engine_id, hardware);
+    }
+    let manifest = manifests()
+        .iter()
+        .find(|manifest| manifest.id == engine_id)
+        .ok_or("Unknown or unimplemented engine profile")?;
+    let eval = evaluate_manifest(hardware, manifest);
+    match eval.compatibility_status {
+        CompatibilityStatus::Supported => resolve(engine_id, hardware),
+        CompatibilityStatus::Experimental => {
+            let target = eval
+                .candidate_target
+                .ok_or("Experimental target is missing candidate device configuration")?;
+            if target.device == ComputeDevice::Cpu && manifest.adapter != Some(RuntimeAdapter::Demo)
+            {
+                return Err("Experimental execution cannot silently downgrade to CPU".into());
+            }
+            let adapter = manifest
+                .adapter
+                .ok_or("No runtime adapter is implemented for this engine")?;
+            Ok(EngineSelection {
+                manifest,
+                adapter,
+                device: target.device,
+            })
+        }
+        _ => Err(eval.reason),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

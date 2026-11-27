@@ -14,7 +14,7 @@ import signal
 import threading
 import time
 
-from sculpt_backend.config import configure_environment, runtime_root
+from sculpt_backend.config import configure_environment, python_platform_info, runtime_profile_name, runtime_root
 from sculpt_backend.health import validate_install
 from sculpt_backend.protocol import (
     PROTOCOL_VERSION,
@@ -68,7 +68,21 @@ def main() -> int:
                 import rembg
                 import skimage
                 installed = validate_install(root)
-                emit("probe", job_id=None, stream=protocol_stdout, installed=installed, mps=torch.backends.mps.is_available(), torchVersion=torch.__version__)
+                mps_avail = hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+                cuda_avail = hasattr(torch, "cuda") and torch.cuda.is_available()
+                emit(
+                    "probe",
+                    job_id=None,
+                    stream=protocol_stdout,
+                    installed=installed,
+                    mps=mps_avail,
+                    cuda=cuda_avail,
+                    cudaVersion=torch.version.cuda if hasattr(torch, "version") else None,
+                    cudaDeviceName=torch.cuda.get_device_name(0) if cuda_avail else None,
+                    torchVersion=torch.__version__,
+                    runtimeProfile=runtime_profile_name(),
+                    **python_platform_info(),
+                )
                 return 0
             if args.request is None:
                 raise ValueError("A request file is required.")

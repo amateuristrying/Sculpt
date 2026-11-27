@@ -1,11 +1,10 @@
 """Segmentation without loading the reconstruction model or spending a generation."""
 import hashlib
 from pathlib import Path
-import resource
-import sys
 import time
 
 from .images import load_source, segment_image
+from .memory import peak_process_memory_mb
 
 
 def prepare_mask(request, emit):
@@ -28,5 +27,4 @@ def prepare_mask(request, emit):
     emit('preparing', 95, 'Foreground ready to review')
     return {'sourceSha256': digest, 'width': image.width, 'height': image.height,
             'totalSeconds': round(time.monotonic() - started, 3),
-            'peakProcessMemoryMb': round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss /
-                (1024 * 1024 if sys.platform == 'darwin' else 1024), 1)}
+            'peakProcessMemoryMb': peak_process_memory_mb()}

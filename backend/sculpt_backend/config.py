@@ -1,11 +1,74 @@
 from pathlib import Path
-import os
 import json
+import os
+import platform
+import struct
+import sys
+import sysconfig
 
 SPEC = json.loads((Path(__file__).resolve().parents[1] / "runtime-spec.json").read_text())
 UPSTREAM_REVISION = SPEC["sourceRevision"]
 MODEL_REVISION = SPEC["modelRevision"]
 DINO_REVISION = SPEC["dinoRevision"]
+
+LOCKFILES = {
+    "default": "requirements.lock",
+    "macos-arm64": "requirements.lock",
+    "windows-x64-cuda": "requirements.windows-cuda.lock",
+    "linux-x64-cuda": "requirements.lock",
+}
+
+
+def read_pe_machine(executable: Path) -> str | None:
+    """Inspect a Windows PE/COFF header machine field ('x86_64', 'arm64', 'x86')."""
+    try:
+        with Path(executable).open("rb") as handle:
+            header = handle.read(4096)
+        if len(header) < 0x40 or header[:2] != b"MZ":
+            return None
+        pe_offset = struct.unpack_from("<I", header, 0x3C)[0]
+        if pe_offset + 6 > len(header) or header[pe_offset : pe_offset + 4] != b"PE\x00\x00":
+            return None
+        machine = struct.unpack_from("<H", header, pe_offset + 4)[0]
+        return {
+            0x8664: "x86_64",
+            0xAA64: "arm64",
+            0x014C: "x86",
+        }.get(machine, f"unknown(0x{machine:x})")
+    except OSError:
+        return None
+
+
+def runtime_profile_name(explicit: str | None = None) -> str:
+    """Resolve the active runtime dependency profile cleanly without silent downgrade."""
+    candidate = (explicit or os.environ.get("SCULPT_RUNTIME_PROFILE") or "").strip()
+    if candidate:
+        if candidate not in LOCKFILES:
+            raise ValueError(f"Unsupported runtime profile: {candidate}")
+        return candidate
+    if sys.platform == "darwin" and platform.machine().lower() in {"arm64", "aarch64"}:
+        return "macos-arm64"
+    if os.name == "nt":
+        pe_arch = read_pe_machine(Path(sys.executable))
+        if pe_arch == "x86_64" or (pe_arch is None and sysconfig.get_platform() == "win-amd64"):
+            return "windows-x64-cuda"
+    return "default"
+
+
+def lockfile_for_profile(profile: str | None = None) -> Path:
+    resolved = runtime_profile_name(profile)
+    filename = LOCKFILES[resolved]
+    return Path(__file__).resolve().parents[1] / filename
+
+
+def python_platform_info(executable: Path | None = None) -> dict[str, str | None]:
+    target = Path(executable) if executable is not None else Path(sys.executable)
+    arch = read_pe_machine(target) if os.name == "nt" else platform.machine().lower()
+    return {
+        "pythonVersion": platform.python_version(),
+        "pythonPlatform": sysconfig.get_platform(),
+        "pythonArchitecture": arch,
+    }
 
 
 def runtime_root() -> Path:

@@ -1,4 +1,6 @@
 """Installer used by both Tauri and the developer CLI. No shell or global pip."""
+import ctypes
+import json
 import os
 from pathlib import Path
 import shutil
@@ -10,7 +12,14 @@ import time
 import signal
 import urllib.request
 
-from sculpt_backend.config import SPEC, UPSTREAM_REVISION, runtime_root
+from sculpt_backend.config import (
+    SPEC,
+    UPSTREAM_REVISION,
+    lockfile_for_profile,
+    read_pe_machine,
+    runtime_profile_name,
+    runtime_root,
+)
 from sculpt_backend.health import checksum
 from sculpt_backend.protocol import progress, emit
 
@@ -26,6 +35,88 @@ def python_executable(root: Path) -> Path:
             return venv_py
         return scripts_py
     return root / 'venv' / 'bin' / 'python'
+
+
+def has_windows_cuda_driver() -> bool:
+    """Check whether the NVIDIA CUDA driver API DLL is present on Windows."""
+    if os.name != 'nt':
+        return False
+    sysroot = Path(os.environ.get('SystemRoot', r'C:\Windows'))
+    return (sysroot / 'System32' / 'nvcuda.dll').is_file()
+
+
+def _is_parent_alive(parent_pid: int) -> bool:
+    """Check parent liveness safely across POSIX and Windows.
+
+    Note: on Windows, os.kill(pid, 0) sends CTRL_C_EVENT (0) to console
+    process groups instead of probing liveness, so we never call it on Windows.
+    """
+    if parent_pid <= 0:
+        return False
+    if os.name == 'nt':
+        if os.getppid() != parent_pid:
+            return False
+        synchronize = 0x00100000
+        wait_object_0 = 0x00000000
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(synchronize, False, parent_pid)
+        if not handle:
+            return os.getppid() == parent_pid
+        try:
+            return kernel32.WaitForSingleObject(handle, 0) != wait_object_0
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(parent_pid, 0)
+        return True
+    except (ProcessLookupError, OSError):
+        return False
+
+
+def verify_python_architecture(python: Path, profile: str) -> dict:
+    """Validate the resolved venv Python executable matches the target profile ABI."""
+    if not python.is_file():
+        raise RuntimeError(f'Python executable not found after venv creation: {python}')
+    if profile == 'windows-x64-cuda':
+        pe_arch = read_pe_machine(python)
+        if pe_arch != 'x86_64':
+            raise ValueError(
+                f'Windows x64 runtime requires a 64-bit x86_64 Python executable (found {pe_arch or "unknown"} at {python}).'
+            )
+    probe = subprocess.run(
+        [
+            str(python),
+            '-c',
+            'import json, sys, sysconfig; print(json.dumps({"major": sys.version_info[0], "minor": sys.version_info[1], "bits": 64 if sys.maxsize > 2**32 else 32, "platform": sysconfig.get_platform()}))',
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    info = json.loads(probe.stdout.strip().splitlines()[-1])
+    if info['major'] != 3 or info['minor'] != 11 or info['bits'] != 64:
+        raise ValueError(
+            f'Sculpt runtime requires 64-bit Python 3.11 (found {info["major"]}.{info["minor"]} {info["bits"]}-bit).'
+        )
+    if profile == 'windows-x64-cuda' and info['platform'] != 'win-amd64':
+        raise ValueError(
+            f'Windows x64 CUDA runtime requires win-amd64 Python (found {info["platform"]}).'
+        )
+    return info
+
+
+def install_plan_for_profile(profile: str) -> dict:
+    """Return lockfile and uv install flags for a validated runtime profile."""
+    resolved = runtime_profile_name(profile)
+    lockfile = lockfile_for_profile(resolved)
+    extra_args: list[str] = []
+    if resolved == 'windows-x64-cuda':
+        extra_args = ['--torch-backend', 'cu126']
+    return {
+        'profile': resolved,
+        'lockfile': lockfile,
+        'uvInstallArgs': extra_args,
+    }
 
 
 def install_source(root):
@@ -64,17 +155,10 @@ def main():
         parent_pid = int(os.environ['SCULPT_PARENT_PID'])
         def watch_app():
             while True:
-                try:
-                    os.kill(parent_pid, 0)
-                except (ProcessLookupError, OSError):
+                if not _is_parent_alive(parent_pid):
                     if hasattr(os, 'killpg') and hasattr(os, 'getpgrp'):
                         try:
                             os.killpg(os.getpgrp(), signal.SIGKILL)
-                        except OSError:
-                            pass
-                    else:
-                        try:
-                            os.kill(os.getpid(), signal.SIGTERM)
                         except OSError:
                             pass
                     os._exit(1)
@@ -82,6 +166,12 @@ def main():
         threading.Thread(target=watch_app, daemon=True).start()
     root = runtime_root()
     backend = Path(__file__).resolve().parent
+    profile = runtime_profile_name()
+    if profile == 'windows-x64-cuda' and not has_windows_cuda_driver() and os.environ.get('SCULPT_ALLOW_NO_CUDA_PROBE') != '1':
+        raise ValueError(
+            'NVIDIA CUDA driver (nvcuda.dll) was not detected. TripoSR on Windows x64 currently requires a compatible NVIDIA GPU and driver; Sculpt does not silently fall back to CPU.'
+        )
+    plan = install_plan_for_profile(profile)
     uv = os.environ.get('SCULPT_UV') or shutil.which('uv')
     if not uv:
         raise ValueError('Open runtime setup in Sculpt, or install uv before using this developer command.')
@@ -93,13 +183,30 @@ def main():
     if not python.exists():
         subprocess.run([uv, 'venv', '--python', '3.11', str(root / 'venv')], check=True, stdout=sys.stderr)
     python = python_executable(root)
-    if not python.exists():
-        raise RuntimeError(f'Python executable not found after venv creation: {python}')
+    verify_python_architecture(python, profile)
     progress('dependencies', 25, 'Installing verified runtime dependencies')
-    subprocess.run([uv, 'pip', 'install', '--python', str(python), '--require-hashes', '-r', str(backend / 'requirements.lock')], check=True, stdout=sys.stderr)
+    subprocess.run(
+        [
+            uv,
+            'pip',
+            'install',
+            '--python',
+            str(python),
+            '--require-hashes',
+            *plan['uvInstallArgs'],
+            '-r',
+            str(plan['lockfile']),
+        ],
+        check=True,
+        stdout=sys.stderr,
+    )
     progress('engine', 42, 'Preparing the pinned reconstruction engine')
     install_source(root)
-    subprocess.run([str(python), str(backend / 'download_models.py')], check=True, env={**os.environ, 'SCULPT_RUNTIME_DIR': str(root)})
+    subprocess.run(
+        [str(python), str(backend / 'download_models.py')],
+        check=True,
+        env={**os.environ, 'SCULPT_RUNTIME_DIR': str(root), 'SCULPT_RUNTIME_PROFILE': profile},
+    )
 
 
 if __name__ == '__main__':

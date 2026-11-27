@@ -1,4 +1,22 @@
+import os
+import sys
+
 from .config import SPEC
+
+
+def peak_process_memory_mb() -> float:
+    """Return peak process memory in MiB portably across POSIX and Windows."""
+    if os.name != "nt":
+        import resource
+
+        divisor = 1024 * 1024 if sys.platform == "darwin" else 1024
+        return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / divisor, 1)
+
+    import psutil
+
+    info = psutil.Process(os.getpid()).memory_info()
+    peak_bytes = getattr(info, "peak_wset", None) or info.rss
+    return round(peak_bytes / (1024 * 1024), 1)
 
 
 def check_memory(quality, available_gb):
