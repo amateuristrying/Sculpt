@@ -359,6 +359,21 @@ describe('engine descriptor and capability contract', () => {
     expect(trellis2Descriptor.modelDownload.upstreamRepository).toBe('microsoft/TRELLIS.2-4B')
     expect(trellis2Descriptor.targets.some((t: any) => t.platform === 'linux' && t.architecture === 'x86_64' && t.validationStatus === 'experimental' && !t.validated)).toBe(true)
     expect(trellis2Descriptor.targets.some((t: any) => t.device === 'cpu' && t.validationStatus === 'unsupported' && !t.validated)).toBe(true)
+
+    const trellisCppDescriptor = (await import('../../backend/engines/trellis-cpp.json')).default
+    expect(trellisCppDescriptor.schemaVersion).toBe(1)
+    expect(trellisCppDescriptor.id).toBe('trellis-cpp')
+    expect(trellisCppDescriptor.adapter).toBe('trelliscpp')
+    expect(trellisCppDescriptor.implemented).toBe(true)
+    expect(trellisCppDescriptor.publisher).toContain('not Microsoft official')
+    expect(trellisCppDescriptor.materialCapabilities.claimsPbr).toBe(false)
+    expect(trellisCppDescriptor.materialCapabilities.channels).toEqual(['diffuse_color', 'roughness', 'metallic'])
+    expect(trellisCppDescriptor.modelDownload.optIn).toBe(true)
+    expect(trellisCppDescriptor.modelDownload.upstreamRepository).toBe('ilintar/trellis2-gguf')
+    expect(trellisCppDescriptor.modelDownload.artifacts.length).toBe(10)
+    expect(trellisCppDescriptor.modelDownload.artifacts.every((a: any) => typeof a.sha256 === 'string' && a.sha256.length === 64)).toBe(true)
+    expect(trellisCppDescriptor.targets.some((t: any) => t.platform === 'windows' && t.architecture === 'arm64' && t.device === 'vulkan' && t.validationStatus === 'unsupported')).toBe(true)
+    expect(trellisCppDescriptor.targets.some((t: any) => t.platform === 'any' && t.device === 'cpu' && t.validationStatus === 'unsupported')).toBe(true)
   })
 
   it('validates engine-independent asset manifest contract structure', () => {
@@ -416,12 +431,18 @@ describe('engine descriptor and capability contract', () => {
 describe('compatibility and recommendation state machine contract', () => {
   it('wires full descriptor metadata and omits unimplemented entries', async () => {
     const catalog = await getEngines(previewHardware)
-    expect(catalog).toHaveLength(3)
+    expect(catalog).toHaveLength(4)
     expect(catalog.every(engine => engine.implemented)).toBe(true)
     const trellis2 = catalog.find(engine => engine.id === 'trellis-2')
     expect(trellis2).toBeDefined()
     expect(trellis2?.compatibilityStatus).toBe('unsupported')
     expect(trellis2?.modelDownload?.optIn).toBe(true)
+
+    const trellisCpp = catalog.find(engine => engine.id === 'trellis-cpp')
+    expect(trellisCpp).toBeDefined()
+    expect(trellisCpp?.compatibilityStatus).toBe('unsupported')
+    expect(trellisCpp?.publisher).toContain('not Microsoft official')
+    expect(trellisCpp?.modelDownload?.optIn).toBe(true)
 
     const triposr = catalog.find(engine => engine.id === 'triposr')
     expect(triposr).toBeDefined()

@@ -187,7 +187,7 @@ export interface EngineProfile {
 export type RuntimeKind = 'mock' | 'pytorch' | 'mlx' | 'cuda-pytorch' | 'onnx' | 'webgpu' | 'native'
 export type ModelState = 'not-installed' | 'downloading' | 'ready' | 'loading' | 'loaded' | 'error'
 
-export type RuntimeAdapter = 'triposr' | 'trellis2' | 'demo'
+export type RuntimeAdapter = 'triposr' | 'trellis2' | 'trelliscpp' | 'demo'
 
 export type ComputeDevice = 'mps' | 'cuda' | 'vulkan' | 'directml' | 'winml' | 'cpu'
 

@@ -1469,3 +1469,92 @@ test('trellis-2 displays opt-in Experimental Linux CUDA 24GB+ VRAM gates and non
   await expect(trellisCard.locator('details.engine-details')).toContainText('Colour texture · Not full PBR (Diffuse colour, Roughness, Metallic)')
   await expect(trellisCard.locator('details.engine-details')).toContainText('Single image (No text prompt)')
 })
+
+test('trellis-cpp displays community C++/GGML metadata, opt-in Q4 weights, and non-PBR truth', async ({ page }) => {
+  await page.addInitScript(() => {
+    const host = window as any
+    host.isTauri = true
+    const callbacks = new Map<number, (event: any) => void>(), events = new Map<string, number>()
+    let next = 1
+    host.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_: string, id: number) => callbacks.delete(id) }
+    host.__TAURI_INTERNALS__ = {
+      transformCallback(callback: any) { const id = next++; callbacks.set(id, callback); return id },
+      async invoke(command: string, args: any) {
+        switch (command) {
+          case 'plugin:event|listen': events.set(args.event, args.handler); return args.handler
+          case 'plugin:event|unlisten': return
+          case 'detect_hardware':
+            return {
+              os: 'Windows', osVersion: '11', chip: 'AMD Ryzen 7 7800X3D',
+              gpu: 'AMD Radeon RX 7800 XT', memoryGb: 32, availableMemoryGb: 20,
+              architecture: 'x86_64', isAppleSilicon: false, unifiedMemory: false,
+              detectionSource: 'native', storageGb: 1000, freeStorageGb: 200,
+              computeBackends: ['Vulkan', 'CPU'],
+            }
+          case 'get_engines':
+            return [
+              {
+                id: 'trellis-cpp', name: 'trellis.cpp (Community C++/GGML)',
+                subtitle: 'Community C++/GGML · Experimental',
+                description: 'Separate community C++/GGML port of TRELLIS.2-4B.',
+                modelSizeGb: 6.55, runtime: 'GGML / Vulkan',
+                compatibility: 'available', compatibilityStatus: 'experimental', installState: 'not_installed',
+                reason: 'Experimental support: AMD Radeon RX 7800 XT (Vulkan) detected, unverified end-to-end.',
+                implemented: true, requiresConfirmation: false, requiresCpuConfirmation: false,
+                publisher: 'Piotr Wilkin (Community C++/GGML — not Microsoft official runtime)',
+                upstreamUrl: 'https://github.com/pwilkin/trellis.cpp',
+                licenseIdentifier: 'MIT', engineRevision: '7c600c64b547fddb989c66df0b1cb045add788ed',
+                supportedInputs: ['single_image'],
+                materialCapabilities: { channels: ['diffuse_color', 'roughness', 'metallic'], claimsPbr: false },
+                capabilities: { progressReporting: true, cancellation: true, refinement: false, supportedOutputFormats: ['glb', 'stl'] },
+                resourceThresholds: { ramMinGb: 16, ramRecommendedGb: 32, vramMinGb: 8, vramRecommendedGb: 16, workingRamGb: 8, diskDownloadBytes: 6546263488, installedFootprintBytes: 12000000000 },
+                modelDownload: {
+                  optIn: true, upstreamHost: 'huggingface.co', upstreamRepository: 'ilintar/trellis2-gguf',
+                  modelRevision: 'a57397bd3d351599d9729fc144b3f87c3f87d65b', weightDownloadBytes: 6546263488,
+                  weightLicenseIdentifier: 'other',
+                  licenseNotes: 'Community C++/GGML port (not Microsoft official runtime).',
+                  artifacts: [],
+                },
+                targetBackends: [
+                  { platform: 'windows', architecture: 'x86_64', computeBackend: 'Vulkan', device: 'vulkan', validationStatus: 'experimental', validated: false },
+                  { platform: 'windows', architecture: 'arm64', computeBackend: 'Vulkan', device: 'vulkan', validationStatus: 'unsupported', validated: false },
+                ],
+                knownLimits: ['Default trellis-cli GLB omits tangent-space normal map unless --normal-map on.'],
+                resourcePreflight: { passed: true, ramPassed: true, ramHeadroomPassed: true, vramPassed: true, storagePassed: true, ramDetectedGb: 32, ramMinimumGb: 16, vramDetectedGb: 16, vramMinimumGb: 8, storageRequiredGb: 12, headroomStatus: 'sufficient', details: [] },
+              },
+              {
+                id: 'demo', name: 'Workspace Demo', subtitle: 'Procedural sample · No AI',
+                description: 'Explore the viewport', modelSizeGb: null, runtime: 'Local simulator',
+                compatibility: 'recommended', compatibilityStatus: 'supported', installState: 'not_required',
+                reason: 'Procedural sample.', implemented: true, requiresConfirmation: false, requiresCpuConfirmation: false,
+                licenseIdentifier: 'MIT', supportedInputs: ['single_image'],
+                materialCapabilities: { channels: ['vertex_color'], claimsPbr: false },
+                resourcePreflight: { passed: true, ramPassed: true, storagePassed: true, ramDetectedGb: 32, details: [] },
+              },
+            ]
+          case 'backend_status':
+            return {
+              installed: false, state: 'missing', engine: 'TripoSR',
+              runtimePath: '/runtime', message: 'Missing', mpsAvailable: false, cudaAvailable: false,
+              downloadCacheBytes: 0, recommendedQuality: 'high', qualities: [],
+            }
+          case 'list_generation_jobs': return []
+          default: throw new Error(`Unexpected IPC command: ${command}`)
+        }
+      },
+    }
+  })
+
+  await page.goto('/')
+  const tcppCard = page.locator('.engine-catalogue-item', { hasText: 'trellis.cpp (Community C++/GGML)' })
+  await expect(tcppCard.locator('.engine-tag')).toContainText('EXPERIMENTAL')
+  await expect(tcppCard.locator('.install-pill')).toContainText('Install to use')
+  await tcppCard.getByRole('button', { name: /trellis\.cpp/ }).click()
+  await expect(page.locator('.runtime-provenance')).toContainText('huggingface.co/ilintar/trellis2-gguf')
+  await expect(page.locator('.runtime-provenance')).toContainText('6.5 GB weights')
+
+  await tcppCard.locator('details.engine-details summary').click()
+  await expect(tcppCard.locator('details.engine-details')).toContainText('not Microsoft official')
+  await expect(tcppCard.locator('details.engine-details')).toContainText('Colour texture · Not full PBR (Diffuse colour, Roughness, Metallic)')
+  await expect(tcppCard.locator('details.engine-details')).toContainText('Windows · arm64 · Vulkan (Unsupported)')
+})

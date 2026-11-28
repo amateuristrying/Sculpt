@@ -15,6 +15,7 @@ pub mod protocol;
 pub mod python;
 pub mod runtime;
 pub mod setup;
+pub mod trellis_cpp;
 
 use runtime::{GeneratedAsset, GenerationRequest, InferenceRuntime, JobContext, MockRuntime};
 use std::{
@@ -180,10 +181,14 @@ pub async fn get_engines(
                     .collect()
             })
             .unwrap_or_default();
-        Ok(catalog::engines_with_state(
+        let trellis_cpp_binary_ready = runtime_dir
+            .as_ref()
+            .is_some_and(|root| paths::trellis_cpp_executable(root).is_file());
+        Ok(catalog::engines_with_state_and_native(
             &profile,
             runtime_status.as_ref(),
             &model_statuses,
+            trellis_cpp_binary_ready,
         ))
     })
     .await
@@ -310,6 +315,37 @@ async fn run_asset(
             Box::new(python::Trellis2Runtime {
                 root: paths::runtime_dir(&app)?,
                 worker,
+                source: source.path,
+                source_sha256: source.asset.sha256,
+                output_dir: output_dir.clone(),
+                device: selection.device.as_str().into(),
+                mask: if let Some(hash) = request.mask_sha256.clone() {
+                    let source_id = source.asset.id.clone();
+                    Some(
+                        harness
+                            .library_work(move |library| {
+                                masks::mask_path(library, &source_id, &hash)
+                            })
+                            .await?,
+                    )
+                } else {
+                    None
+                },
+            })
+        }
+        engines::RuntimeAdapter::TrellisCpp => {
+            if request.refinement.is_some() {
+                return Err("Cached-scene refinement is not supported for trellis.cpp yet.".into());
+            }
+            let source_id = request
+                .source_id
+                .clone()
+                .ok_or("Import an image before generating")?;
+            let source = harness
+                .library_work(move |library| library.source(&source_id))
+                .await?;
+            Box::new(trellis_cpp::TrellisCppRuntime {
+                root: paths::runtime_dir(&app)?,
                 source: source.path,
                 source_sha256: source.asset.sha256,
                 output_dir: output_dir.clone(),

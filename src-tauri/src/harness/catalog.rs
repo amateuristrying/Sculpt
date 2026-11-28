@@ -97,6 +97,11 @@ fn engine_metadata(id: &str) -> (&'static str, &'static str, &'static str) {
             "High-resolution 4B O-Voxel reconstruction with colour, roughness, and metallic textures.",
             "PyTorch / CUDA (O-Voxel)",
         ),
+        "trellis-cpp" => (
+            "Community C++/GGML · Experimental",
+            "Community C++/GGML port of TRELLIS.2-4B using Q4 GGUF weights (not Microsoft official runtime).",
+            "C++ / GGML",
+        ),
         "demo" => (
             "Procedural sample · No AI",
             "Explore the viewport with a sample sculpture. Does not reconstruct your image.",
@@ -133,12 +138,26 @@ fn triposr_runtime_label(
     }
 }
 
+fn trellis_cpp_runtime_label(
+    matched_backend: Option<&str>,
+    default_runtime: &'static str,
+) -> String {
+    match matched_backend {
+        Some("CUDA") => "GGML / CUDA".into(),
+        Some("Vulkan") => "GGML / Vulkan".into(),
+        Some("Metal") => "GGML / Metal".into(),
+        Some("CPU") => "GGML / CPU".into(),
+        _ => default_runtime.into(),
+    }
+}
+
 fn resolve_install_state(
     manifest: &EngineManifest,
     compatibility_status: CompatibilityStatus,
     candidate_target: Option<&super::engines::EngineTarget>,
     runtime: Option<&BackendStatus>,
     model_statuses: &[ModelInstallStatus],
+    trellis_cpp_binary_ready: bool,
 ) -> EngineInstallState {
     if !manifest.implemented {
         return EngineInstallState::Unavailable;
@@ -156,11 +175,28 @@ fn resolve_install_state(
         return EngineInstallState::RepairRequired;
     }
     if manifest.model_download.as_ref().is_some_and(|d| d.opt_in) {
-        return match model_statuses
+        let model_state = model_statuses
             .iter()
             .find(|status| status.engine_id == manifest.id)
-            .map(|status| status.state)
-        {
+            .map(|status| status.state);
+        if manifest.id == "trellis-cpp" {
+            return match model_state {
+                Some(ModelInstallState::Installed) => {
+                    if trellis_cpp_binary_ready {
+                        EngineInstallState::Installed
+                    } else {
+                        EngineInstallState::RepairRequired
+                    }
+                }
+                Some(ModelInstallState::Partial | ModelInstallState::RepairRequired) => {
+                    EngineInstallState::RepairRequired
+                }
+                Some(ModelInstallState::NotRequired) => EngineInstallState::NotRequired,
+                Some(ModelInstallState::Unavailable) => EngineInstallState::Unavailable,
+                Some(ModelInstallState::NotInstalled) | None => EngineInstallState::NotInstalled,
+            };
+        }
+        return match model_state {
             Some(ModelInstallState::Installed) => EngineInstallState::Installed,
             Some(ModelInstallState::Partial | ModelInstallState::RepairRequired) => {
                 EngineInstallState::RepairRequired
@@ -203,12 +239,28 @@ pub fn engines_with_runtime(
     engines_with_state(profile, runtime, &[])
 }
 
+#[cfg(test)]
 pub fn engines_with_state(
     profile: &HardwareProfile,
     runtime: Option<&BackendStatus>,
     model_statuses: &[ModelInstallStatus],
 ) -> Vec<EngineProfile> {
-    build_profiles(profile, manifests(), runtime, model_statuses)
+    engines_with_state_and_native(profile, runtime, model_statuses, false)
+}
+
+pub fn engines_with_state_and_native(
+    profile: &HardwareProfile,
+    runtime: Option<&BackendStatus>,
+    model_statuses: &[ModelInstallStatus],
+    trellis_cpp_binary_ready: bool,
+) -> Vec<EngineProfile> {
+    build_profiles(
+        profile,
+        manifests(),
+        runtime,
+        model_statuses,
+        trellis_cpp_binary_ready,
+    )
 }
 
 fn build_profiles(
@@ -216,6 +268,7 @@ fn build_profiles(
     all_manifests: &[EngineManifest],
     runtime: Option<&BackendStatus>,
     model_statuses: &[ModelInstallStatus],
+    trellis_cpp_binary_ready: bool,
 ) -> Vec<EngineProfile> {
     let evaluations: Vec<super::engines::EngineEvaluation> = all_manifests
         .iter()
@@ -256,7 +309,7 @@ fn build_profiles(
                 } else {
                     compatibility = "unsupported".into();
                 }
-            } else if manifest.id == "trellis-2" {
+            } else if manifest.id == "trellis-2" || manifest.id == "trellis-cpp" {
                 if eval.compatibility_status == CompatibilityStatus::Experimental
                     || eval.compatibility_status == CompatibilityStatus::CompatibleUnverified
                 {
@@ -277,12 +330,25 @@ fn build_profiles(
                     | CompatibilityStatus::RuntimeMissing
                     | CompatibilityStatus::Unsupported => "Local reconstruction · Unavailable",
                 }
+            } else if manifest.id == "trellis-cpp" {
+                match eval.compatibility_status {
+                    CompatibilityStatus::Supported => "Community C++/GGML · Validated",
+                    CompatibilityStatus::Experimental
+                    | CompatibilityStatus::CompatibleUnverified => {
+                        "Community C++/GGML · Experimental"
+                    }
+                    CompatibilityStatus::InsufficientResources
+                    | CompatibilityStatus::RuntimeMissing
+                    | CompatibilityStatus::Unsupported => "Community C++/GGML · Unavailable",
+                }
             } else {
                 default_subtitle
             };
 
             let runtime_label = if manifest.id == "triposr" {
                 triposr_runtime_label(eval.matched_backend.as_deref(), profile, default_runtime)
+            } else if manifest.id == "trellis-cpp" {
+                trellis_cpp_runtime_label(eval.matched_backend.as_deref(), default_runtime)
             } else {
                 default_runtime.into()
             };
@@ -293,6 +359,7 @@ fn build_profiles(
                 eval.candidate_target.as_ref(),
                 runtime,
                 model_statuses,
+                trellis_cpp_binary_ready,
             );
 
             let reason = if manifest.id == "demo" {
@@ -398,7 +465,7 @@ mod tests {
     #[test]
     fn m4_recommends_implemented_adapter_without_fake_future_entries() {
         let profiles = engines(&m4());
-        assert_eq!(profiles.len(), 3);
+        assert_eq!(profiles.len(), 4);
         assert!(profiles.iter().all(|p| p.implemented));
 
         let trellis2 = profiles
@@ -883,7 +950,7 @@ mod tests {
             notes: Some("Test note".into()),
         };
 
-        let profiles = build_profiles(&m4(), &[pbr_prompt_manifest], None, &[]);
+        let profiles = build_profiles(&m4(), &[pbr_prompt_manifest], None, &[], false);
         assert_eq!(profiles.len(), 1);
         assert_eq!(
             profiles[0].supported_inputs,
@@ -979,5 +1046,69 @@ mod tests {
             installed_trellis2.install_state,
             EngineInstallState::Installed
         );
+    }
+
+    #[test]
+    fn opt_in_trellis_cpp_install_state_requires_weights_and_native_binary() {
+        let win_vulkan = HardwareProfile {
+            os: "Windows".into(),
+            os_version: "11".into(),
+            architecture: "x86_64".into(),
+            chip: "AMD Ryzen 7".into(),
+            gpu: "AMD Radeon RX 7800 XT".into(),
+            memory_gb: 32.0,
+            available_memory_gb: Some(20.0),
+            unified_memory: false,
+            is_apple_silicon: false,
+            compute_backends: vec!["Vulkan".into(), "CPU".into()],
+            detection_source: "native".into(),
+            storage_gb: Some(500.0),
+            free_storage_gb: Some(100.0),
+            cpu_cores: Some(16),
+            gpu_adapters: vec![super::super::hardware::GpuAdapterInfo {
+                name: "AMD Radeon RX 7800 XT".into(),
+                vendor: super::super::hardware::AdapterVendor::Amd,
+                dedicated_vram_gb: Some(16.0),
+                vulkan_icd: Some("amdvlk64.json".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let installed_weights = ModelInstallStatus {
+            engine_id: "trellis-cpp".into(),
+            opt_in: true,
+            state: ModelInstallState::Installed,
+            upstream_host: Some("huggingface.co".into()),
+            upstream_repository: Some("ilintar/trellis2-gguf".into()),
+            model_revision: None,
+            weight_download_bytes: None,
+            license_identifier: "MIT".into(),
+            weight_license_identifier: Some("other".into()),
+            installed_bytes: 1024,
+            partial_bytes: 0,
+            can_resume: false,
+            hash_verified: true,
+            verified_artifacts: vec![],
+            missing_artifacts: vec![],
+            damaged_artifacts: vec![],
+            unverified_artifacts: vec![],
+            message: "Installed".into(),
+        };
+
+        // Weights installed without trellis-cli binary -> RepairRequired
+        let missing_bin =
+            engines_with_state_and_native(&win_vulkan, None, &[installed_weights.clone()], false);
+        let tcpp_missing = missing_bin.iter().find(|p| p.id == "trellis-cpp").unwrap();
+        assert_eq!(
+            tcpp_missing.install_state,
+            EngineInstallState::RepairRequired
+        );
+        assert_eq!(tcpp_missing.runtime, "GGML / Vulkan");
+
+        // Both weights and native binary installed -> Installed
+        let ready = engines_with_state_and_native(&win_vulkan, None, &[installed_weights], true);
+        let tcpp_ready = ready.iter().find(|p| p.id == "trellis-cpp").unwrap();
+        assert_eq!(tcpp_ready.install_state, EngineInstallState::Installed);
     }
 }

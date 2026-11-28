@@ -146,6 +146,7 @@ export function expectedResourceFiles(rootDir = root) {
     'backend/requirements.trellis2-linux-cuda.txt',
     'backend/runtime-spec.json',
     'backend/trellis2-runtime-spec.json',
+    'backend/trellis-cpp-runtime-spec.json',
     ...readdirSync(join(rootDir, 'backend/sculpt_backend'))
       .filter(name => name.endsWith('.py'))
       .map(name => `backend/sculpt_backend/${name}`),

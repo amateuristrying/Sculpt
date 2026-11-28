@@ -55,7 +55,7 @@ commercial distribution.
 
 This registry is an incremental boundary, not a completed multi-engine runtime
 system. The bundled catalogue exposes implemented adapters (`triposr`, `trellis-2`,
-and `demo`, with no unimplemented placeholder entries) and wires descriptor metadata—
+`trellis-cpp`, and `demo`, with no unimplemented placeholder entries) and wires descriptor metadata—
 supported input modes, material/PBR channels, resource thresholds, licence,
 pinned revision, upstream URL, declared target backends, known limits, and live
 installation state (`installed`, `not_installed`, `repair_required`,
@@ -104,6 +104,34 @@ adapter (`RuntimeAdapter::Trellis2` → `backend/trellis2_worker.py` →
   NVIDIA GPU is present on the development host, live TRELLIS.2 CUDA inference,
   operator compilation, memory profiling, and exported GLB verification on real
   hardware remain **Experimental / unverified**.
+
+## Community `trellis.cpp` C++/GGML adapter (`trellis-cpp`)
+
+`backend/engines/trellis-cpp.json` and `backend/trellis-cpp-runtime-spec.json`
+register Piotr Wilkin's community C++/GGML implementation
+(`pwilkin/trellis.cpp` commit `7c600c64b547fddb989c66df0b1cb045add788ed`,
+`pwilkin/ggml` submodule `f8697b33795db2ee6a2569b40853ca6aaa69f9b9`, MIT) as a
+distinct opt-in **Experimental** native adapter (`RuntimeAdapter::TrellisCpp` →
+`src-tauri/src/harness/trellis_cpp.rs`), separate from Microsoft's official
+Python `TRELLIS.2` runtime:
+
+- **Native process supervision without Python:** `TrellisCppRuntime` invokes the
+  native `trellis-cli` executable directly under `process::run` (Win32
+  `JobObject` / POSIX `killpg` cancellation), staging pre-matted RGBA PNGs when
+  Sculpt masks or `BackgroundMode::Keep` are active, passing `--require-gpu`
+  for non-CPU targets, and inspecting exported GLBs with `inspect_glb_metrics`.
+- **Opt-in Q4 GGUF weights & install state:** Pins all 10 Q4 `.gguf` files
+  (`~6.55 GB`, SHA-256 verified) from `ilintar/trellis2-gguf`
+  (`a57397bd3d351599d9729fc144b3f87c3f87d65b`). `catalog.rs` marks `trellis-cpp`
+  as `installed` only when both the pinned GGUF weights and native `trellis-cli`
+  binary are present.
+- **Material truth & untested backend gates:** Default `trellis-cli` omits a
+  tangent-space normal map (`claimsPbr: false`). Windows ARM64 Vulkan, Qualcomm
+  Hexagon HTP, and generic CPU paths remain `Unsupported / Unavailable`;
+  Windows ARM64 CPU compiles natively (`arm64-pc-windows-msvc`) and is gated at
+  `32 GB+` RAM / `8 GB+` free RAM + explicit CPU confirmation; x64 CUDA/Vulkan
+  and macOS Metal remain `Experimental / unverified`. See
+  [trellis.cpp evaluation report](trellis-cpp-evaluation.md).
 
 ## Upstream model download policy
 

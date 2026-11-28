@@ -319,4 +319,28 @@ describe('Minimal package matrix verifiers (Windows NSIS & macOS Apple Silicon D
       rmSync(tempRoot, { recursive: true, force: true })
     }
   })
+
+  it('enforces community trellis.cpp evaluation truth gate and non-official Microsoft distinction', () => {
+    const tcpp = JSON.parse(readFileSync(join(REPO_ROOT, 'backend/engines/trellis-cpp.json'), 'utf8'))
+    const tcppSpec = JSON.parse(readFileSync(join(REPO_ROOT, 'backend/trellis-cpp-runtime-spec.json'), 'utf8'))
+    expect(tcpp.id).toBe('trellis-cpp')
+    expect(tcpp.adapter).toBe('trelliscpp')
+    expect(tcpp.publisher).toContain('not Microsoft official')
+    expect(tcppSpec.officialMicrosoftRuntime).toBe(false)
+    expect(tcpp.modelDownload.optIn).toBe(true)
+    expect(tcpp.materialCapabilities.claimsPbr).toBe(false)
+    expect(tcpp.targets.every((t: { validated: boolean }) => !t.validated)).toBe(true)
+
+    const resources = expectedResourceFiles(REPO_ROOT)
+    expect(resources).toContain('backend/trellis-cpp-runtime-spec.json')
+
+    const evalDoc = readFileSync(join(REPO_ROOT, 'docs/trellis-cpp-evaluation.md'), 'utf8')
+    expect(evalDoc).toContain('pwilkin/trellis.cpp')
+    expect(evalDoc).toContain('7c600c64b547fddb989c66df0b1cb045add788ed')
+    expect(evalDoc).toContain('ilintar/trellis2-gguf')
+    expect(evalDoc).toContain('**not** the official Microsoft')
+    expect(evalDoc).toContain('Experimental / unverified')
+    expect(evalDoc).toContain('Unavailable')
+    expect(evalDoc).not.toContain(PRIVATE_PLANNING_DIR)
+  })
 })

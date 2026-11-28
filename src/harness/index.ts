@@ -2,6 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import triposrDescriptor from '../../backend/engines/triposr.json'
 import trellis2Descriptor from '../../backend/engines/trellis2.json'
+import trellisCppDescriptor from '../../backend/engines/trellis-cpp.json'
 import type { MaskPreview, RefinementSettings, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus, ModelInstallStatus } from './types'
 
 export type * from './types'
@@ -203,6 +204,73 @@ function previewEngines(profile: HardwareProfile): EngineProfile[] {
         ],
       },
       implemented: trellis2Descriptor.implemented,
+    },
+    {
+      id: trellisCppDescriptor.id,
+      name: trellisCppDescriptor.name,
+      subtitle: 'Community C++/GGML · Desktop required',
+      description: trellisCppDescriptor.description,
+      modelSizeGb: trellisCppDescriptor.resourceThresholds.diskDownloadBytes / 1_000_000_000,
+      runtime: 'C++ / GGML',
+      compatibility: 'unsupported',
+      compatibilityStatus: 'unsupported',
+      reason: 'Open the Tauri desktop app on a machine with a supported trellis.cpp build and Q4 GGUF weights.',
+      recommendationReason: null,
+      requiresConfirmation: false,
+      confirmationReason: null,
+      requiresCpuConfirmation: false,
+      installState: 'unavailable',
+      publisher: trellisCppDescriptor.publisher,
+      upstreamUrl: trellisCppDescriptor.upstreamUrl,
+      licenseIdentifier: trellisCppDescriptor.licenseIdentifier,
+      engineRevision: trellisCppDescriptor.engineRevision,
+      supportedInputs: trellisCppDescriptor.supportedInputs as InputModality[],
+      materialCapabilities: {
+        channels: trellisCppDescriptor.materialCapabilities.channels as MaterialChannel[],
+        claimsPbr: trellisCppDescriptor.materialCapabilities.claimsPbr,
+      },
+      capabilities: {
+        progressReporting: trellisCppDescriptor.capabilities.progressReporting,
+        cancellation: trellisCppDescriptor.capabilities.cancellation,
+        refinement: trellisCppDescriptor.capabilities.refinement,
+        supportedOutputFormats: trellisCppDescriptor.capabilities.supportedOutputFormats as OutputFormat[],
+      },
+      resourceThresholds: trellisCppDescriptor.resourceThresholds,
+      modelDownload: trellisCppDescriptor.modelDownload,
+      targetBackends: trellisCppDescriptor.targets.map((target) => ({
+        platform: target.platform,
+        architecture: target.architecture,
+        computeBackend: target.computeBackend,
+        device: target.device as ComputeDevice,
+        validationStatus: target.validationStatus as TargetValidationStatus,
+        validated: target.validated,
+      })),
+      knownLimits: trellisCppDescriptor.knownLimits,
+      notes: trellisCppDescriptor.notes,
+      resourcePreflight: {
+        passed: profile.memoryGb >= 16,
+        ramPassed: profile.memoryGb >= 16,
+        ramHeadroomPassed: true,
+        vramPassed: true,
+        storagePassed: (profile.freeStorageGb ?? profile.storageGb ?? 10) >= 12,
+        ramDetectedGb: profile.memoryGb,
+        ramAvailableGb: profile.availableMemoryGb ?? null,
+        ramMinimumGb: trellisCppDescriptor.resourceThresholds.ramMinGb,
+        ramRecommendedGb: trellisCppDescriptor.resourceThresholds.ramRecommendedGb,
+        ramWorkingGb: trellisCppDescriptor.resourceThresholds.workingRamGb,
+        ramMinimumAvailableGb: trellisCppDescriptor.resourceThresholds.minimumAvailableRamGb,
+        vramMinimumGb: trellisCppDescriptor.resourceThresholds.vramMinGb,
+        vramRecommendedGb: trellisCppDescriptor.resourceThresholds.vramRecommendedGb,
+        diskDownloadGb: trellisCppDescriptor.resourceThresholds.diskDownloadBytes / 1_000_000_000,
+        storageDetectedGb: profile.storageGb ?? null,
+        storageFreeGb: profile.freeStorageGb ?? null,
+        storageRequiredGb: trellisCppDescriptor.resourceThresholds.installedFootprintBytes / 1_000_000_000,
+        headroomStatus: profile.memoryGb >= 32 ? 'sufficient' : profile.memoryGb >= 16 ? 'tight' : 'insufficient',
+        details: [
+          'Community trellis.cpp (C++/GGML) is distinct from the official Microsoft TRELLIS.2 runtime; GPU builds require 8 GB+ VRAM or macOS Metal.',
+        ],
+      },
+      implemented: trellisCppDescriptor.implemented,
     },
   ]
 }

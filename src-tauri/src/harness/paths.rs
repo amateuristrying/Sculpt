@@ -151,6 +151,22 @@ pub fn trellis2_python_executable(runtime_root: &Path) -> PathBuf {
     }
 }
 
+/// Resolves the native `trellis-cli` executable for the community `trellis.cpp` adapter.
+pub fn trellis_cpp_executable(runtime_root: &Path) -> PathBuf {
+    if let Some(override_bin) = std::env::var_os("SCULPT_TRELLIS_CPP_BIN") {
+        let p = PathBuf::from(override_bin);
+        if !p.as_os_str().is_empty() {
+            return p;
+        }
+    }
+    let bin_name = if cfg!(target_os = "windows") {
+        "trellis-cli.exe"
+    } else {
+        "trellis-cli"
+    };
+    runtime_root.join("trellis-cpp").join("bin").join(bin_name)
+}
+
 /// Atomically replaces or creates `destination` with the contents of `temp`.
 ///
 /// - Fails if `temp` does not exist or is not a regular file.

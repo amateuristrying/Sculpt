@@ -17,6 +17,8 @@ pub enum RuntimeAdapter {
     TripoSr,
     #[serde(rename = "trellis2")]
     Trellis2,
+    #[serde(rename = "trelliscpp")]
+    TrellisCpp,
     Demo,
 }
 
@@ -991,6 +993,21 @@ impl EngineManifest {
                     );
                 }
             }
+            Some(RuntimeAdapter::TrellisCpp) => {
+                if self.id != "trellis-cpp"
+                    || self.runtime_spec_path.as_deref()
+                        != Some("backend/trellis-cpp-runtime-spec.json")
+                    || !self.engine_revision.as_ref().is_some_and(|revision| {
+                        revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    || !self.native_hardware_required
+                {
+                    return Err(
+                        "trellis.cpp requires its trusted runtime specification and pinned revision"
+                            .into(),
+                    );
+                }
+            }
             Some(RuntimeAdapter::Demo) => {
                 if self.id != "demo"
                     || self.runtime_spec_path.is_some()
@@ -1086,6 +1103,50 @@ pub fn manifests() -> &'static [EngineManifest] {
                 );
             }
         }
+        let trellis_cpp =
+            EngineManifest::parse(include_str!("../../../backend/engines/trellis-cpp.json"))
+                .expect("Valid bundled trellis.cpp engine descriptor");
+        let trellis_cpp_spec: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../backend/trellis-cpp-runtime-spec.json"
+        ))
+        .expect("Valid bundled trellis.cpp runtime specification");
+        assert_eq!(
+            trellis_cpp.engine_revision.as_deref(),
+            trellis_cpp_spec["sourceRevision"].as_str(),
+            "trellis.cpp descriptor and runtime specification must pin the same source"
+        );
+        assert_eq!(
+            trellis_cpp_spec["officialMicrosoftRuntime"].as_bool(),
+            Some(false),
+            "trellis.cpp must never claim to be the Microsoft official runtime"
+        );
+        let trellis_cpp_download = trellis_cpp
+            .model_download
+            .as_ref()
+            .expect("trellis.cpp descriptor must declare pinned modelDownload provenance");
+        assert!(
+            trellis_cpp_download.opt_in,
+            "trellis.cpp must remain strictly opt-in"
+        );
+        assert_eq!(
+            trellis_cpp_download.model_revision.as_deref(),
+            trellis_cpp_spec["modelRevision"].as_str(),
+            "trellis.cpp descriptor and runtime specification must pin the same model revision"
+        );
+        if let Some(spec_artifacts) = trellis_cpp_spec["artifacts"].as_object() {
+            for (rel_path, expected_sha) in spec_artifacts {
+                let matched = trellis_cpp_download
+                    .artifacts
+                    .iter()
+                    .find(|artifact| artifact.filename == *rel_path)
+                    .expect("trellis-cpp-runtime-spec artifact must appear in trellis-cpp.json modelDownload");
+                assert_eq!(
+                    matched.sha256.as_deref(),
+                    expected_sha.as_str(),
+                    "Artifact hash in trellis-cpp.json must match trellis-cpp-runtime-spec.json"
+                );
+            }
+        }
         let demo = EngineManifest::parse(
             r#"{
             "schemaVersion": 1,
@@ -1131,7 +1192,7 @@ pub fn manifests() -> &'static [EngineManifest] {
         }"#,
         )
         .expect("Valid bundled demo descriptor");
-        vec![triposr, demo, trellis2]
+        vec![triposr, demo, trellis2, trellis_cpp]
     })
 }
 
@@ -2805,6 +2866,116 @@ mod tests {
         );
         assert_eq!(
             evaluate_manifest(&m4(), trellis2).compatibility_status,
+            CompatibilityStatus::Unsupported
+        );
+    }
+
+    #[test]
+    fn trellis_cpp_descriptor_enforces_community_ggml_gates_and_non_microsoft_label() {
+        let trellis_cpp = manifests()
+            .iter()
+            .find(|m| m.id == "trellis-cpp")
+            .expect("trellis-cpp manifest registered");
+        assert!(trellis_cpp.implemented);
+        assert_eq!(trellis_cpp.adapter, Some(RuntimeAdapter::TrellisCpp));
+        assert!(!trellis_cpp.material_capabilities.claims_pbr);
+        assert!(trellis_cpp
+            .publisher
+            .as_deref()
+            .is_some_and(|p| p.contains("Community") && p.contains("not Microsoft official")));
+        assert!(trellis_cpp
+            .model_download
+            .as_ref()
+            .is_some_and(|d| d.opt_in && d.artifacts.len() == 10));
+
+        // 1. Windows x64 Vulkan -> Experimental opt-in (requires allow_experimental)
+        let win_vulkan = HardwareProfile {
+            os: "Windows".into(),
+            os_version: "11".into(),
+            architecture: "x86_64".into(),
+            chip: "AMD Ryzen 7".into(),
+            gpu: "AMD Radeon RX 7800 XT".into(),
+            memory_gb: 32.0,
+            available_memory_gb: Some(20.0),
+            unified_memory: false,
+            is_apple_silicon: false,
+            compute_backends: vec!["Vulkan".into(), "CPU".into()],
+            detection_source: "native".into(),
+            storage_gb: Some(500.0),
+            free_storage_gb: Some(100.0),
+            cpu_cores: Some(16),
+            gpu_adapters: vec![GpuAdapterInfo {
+                name: "AMD Radeon RX 7800 XT".into(),
+                vendor: AdapterVendor::Amd,
+                dedicated_vram_gb: Some(16.0),
+                vulkan_icd: Some("amdvlk64.json".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let eval_vk = evaluate_manifest(&win_vulkan, trellis_cpp);
+        assert_eq!(
+            eval_vk.compatibility_status,
+            CompatibilityStatus::Experimental
+        );
+        assert_eq!(eval_vk.matched_backend.as_deref(), Some("Vulkan"));
+        assert!(resolve("trellis-cpp", &win_vulkan).is_err());
+        let sel_vk = resolve_with_options("trellis-cpp", &win_vulkan, true, false).unwrap();
+        assert_eq!(sel_vk.adapter, RuntimeAdapter::TrellisCpp);
+        assert_eq!(sel_vk.device, ComputeDevice::Vulkan);
+
+        // 2. Windows ARM64 Snapdragon X Plus (16 GB RAM, Adreno Vulkan):
+        // Vulkan ARM64 is Unsupported (unbuilt/untested); CPU ARM64 requires 32 GB -> InsufficientResources
+        let snapdragon_16gb = HardwareProfile {
+            os: "Windows".into(),
+            os_version: "11".into(),
+            architecture: "aarch64".into(),
+            chip: "Snapdragon(R) X Plus - X1P42100".into(),
+            gpu: "Qualcomm(R) Adreno(TM) X1-45 GPU".into(),
+            memory_gb: 16.0,
+            available_memory_gb: Some(3.3),
+            unified_memory: true,
+            is_apple_silicon: false,
+            compute_backends: vec![
+                "DirectML".into(),
+                "WinML".into(),
+                "Vulkan".into(),
+                "CPU".into(),
+            ],
+            detection_source: "native".into(),
+            storage_gb: Some(476.0),
+            free_storage_gb: Some(54.0),
+            cpu_cores: Some(8),
+            ..Default::default()
+        };
+        let eval_arm16 = evaluate_manifest(&snapdragon_16gb, trellis_cpp);
+        assert_eq!(
+            eval_arm16.compatibility_status,
+            CompatibilityStatus::InsufficientResources
+        );
+        assert_eq!(eval_arm16.matched_backend.as_deref(), Some("CPU"));
+        assert!(resolve_with_options("trellis-cpp", &snapdragon_16gb, true, true).is_err());
+
+        // 3. Windows ARM64 with 32 GB RAM + 12 GB free RAM -> CPU experimental, requires explicit CPU confirmation
+        let mut snapdragon_32gb = snapdragon_16gb.clone();
+        snapdragon_32gb.memory_gb = 32.0;
+        snapdragon_32gb.available_memory_gb = Some(12.0);
+        let eval_arm32 = evaluate_manifest(&snapdragon_32gb, trellis_cpp);
+        assert_eq!(
+            eval_arm32.compatibility_status,
+            CompatibilityStatus::Experimental
+        );
+        assert!(eval_arm32.requires_cpu_confirmation);
+        assert!(resolve_with_options("trellis-cpp", &snapdragon_32gb, true, false).is_err());
+        let sel_cpu = resolve_with_options("trellis-cpp", &snapdragon_32gb, true, true).unwrap();
+        assert_eq!(sel_cpu.adapter, RuntimeAdapter::TrellisCpp);
+        assert_eq!(sel_cpu.device, ComputeDevice::Cpu);
+
+        // 4. Linux ARM64 -> Unsupported (untested)
+        let mut linux_arm = snapdragon_32gb;
+        linux_arm.os = "Ubuntu".into();
+        assert_eq!(
+            evaluate_manifest(&linux_arm, trellis_cpp).compatibility_status,
             CompatibilityStatus::Unsupported
         );
     }
