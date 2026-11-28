@@ -343,4 +343,51 @@ describe('Minimal package matrix verifiers (Windows NSIS & macOS Apple Silicon D
     expect(evalDoc).toContain('Unavailable')
     expect(evalDoc).not.toContain(PRIVATE_PLANNING_DIR)
   })
+
+  it('enforces Windows ARM64 Snapdragon native inference truth gate without emulation shortcuts', () => {
+    const readme = readFileSync(join(REPO_ROOT, 'README.md'), 'utf8')
+    const armRow = readme
+      .split(/\r?\n/)
+      .find((line: string) => line.startsWith('| Windows ARM64 ('))
+    expect(armRow).toBeDefined()
+    expect(armRow).toContain('Beta')
+    expect(armRow).toContain('Unsupported / unverified')
+    expect(armRow).toContain('docs/snapdragon-arm64.md')
+    expect(armRow).not.toMatch(/\|\s*\*?\*?Supported\*?\*?\s*\|/i)
+
+    const snapDoc = readFileSync(join(REPO_ROOT, 'docs/snapdragon-arm64.md'), 'utf8')
+    expect(snapDoc).toContain('Snapdragon(R) X Plus')
+    expect(snapDoc).toContain('7.382 s')
+    expect(snapDoc).toContain('773.8 MB')
+    expect(snapDoc).toContain('Unsupported / unverified')
+    expect(snapDoc).toContain('GGML_OP_CONV_3D')
+    expect(snapDoc).toContain('win_arm64')
+    expect(snapDoc).not.toContain(PRIVATE_PLANNING_DIR)
+
+    const winDoc = readFileSync(join(REPO_ROOT, 'docs/windows-shell.md'), 'utf8')
+    expect(winDoc).toContain('snapdragon-arm64.md')
+    expect(winDoc).toContain('Beta (app-only)')
+    expect(winDoc).not.toContain(PRIVATE_PLANNING_DIR)
+
+    const hwDoc = readFileSync(join(REPO_ROOT, 'docs/hardware-discovery.md'), 'utf8')
+    expect(hwDoc).toContain('QNN/HTP')
+    expect(hwDoc).not.toContain(PRIVATE_PLANNING_DIR)
+
+    const tcpp = JSON.parse(readFileSync(join(REPO_ROOT, 'backend/engines/trellis-cpp.json'), 'utf8'))
+    const armVk = tcpp.targets.find(
+      (t: { platform: string; architecture: string; computeBackend: string }) =>
+        t.platform === 'windows' && t.architecture === 'arm64' && t.computeBackend === 'Vulkan',
+    )
+    expect(armVk).toBeDefined()
+    expect(armVk.validated).toBe(false)
+    expect(armVk.validationStatus).toBe('unsupported')
+
+    const armCpu = tcpp.targets.find(
+      (t: { platform: string; architecture: string; computeBackend: string }) =>
+        t.platform === 'windows' && t.architecture === 'arm64' && t.computeBackend === 'CPU',
+    )
+    expect(armCpu).toBeDefined()
+    expect(armCpu.validated).toBe(false)
+    expect(armCpu.minimumRamGb).toBe(32)
+  })
 })

@@ -60,6 +60,14 @@ pub struct WindowsProbes {
     pub cuda_runtime_version: Option<String>,
     #[serde(default)]
     pub has_winml_dll: bool,
+    #[serde(default)]
+    pub has_vulkan_sdk: bool,
+    #[serde(default)]
+    pub has_qnn_htp_dll: bool,
+    #[serde(default)]
+    pub has_qnn_sdk: bool,
+    #[serde(default)]
+    pub has_hexagon_sdk: bool,
 }
 
 /// Normalizes a Windows or Rust architecture identifier into `"arm64"`, `"x86_64"`, or `"Unknown"`.
@@ -358,7 +366,11 @@ pub fn profile_from_windows_probes(probes: &WindowsProbes) -> HardwareProfile {
             runtime_available: true,
             version: vulkan_icd_adapter.and_then(|g| g.driver_version.clone()),
             adapter_name: vulkan_icd_adapter.map(|g| g.name.clone()),
-            detail: "Vulkan loader (vulkan-1.dll) and driver ICD detected; device visibility does not imply model compatibility.".into(),
+            detail: if architecture == "arm64" && !probes.has_vulkan_sdk {
+                "Vulkan loader (vulkan-1.dll) and driver ICD detected (Vulkan SDK/glslc absent for source builds); device visibility does not imply model compatibility.".into()
+            } else {
+                "Vulkan loader (vulkan-1.dll) and driver ICD detected; device visibility does not imply model compatibility.".into()
+            },
         },
         (true, false) => BackendProbe {
             backend: "Vulkan".into(),
@@ -368,7 +380,9 @@ pub fn profile_from_windows_probes(probes: &WindowsProbes) -> HardwareProfile {
             runtime_available: true,
             version: None,
             adapter_name: primary_hw_adapter.map(|g| g.name.clone()),
-            detail: "Vulkan loader (vulkan-1.dll) detected, but no hardware Vulkan ICD was registered.".into(),
+            detail:
+                "Vulkan loader (vulkan-1.dll) detected, but no hardware Vulkan ICD was registered."
+                    .into(),
         },
         (false, true) => BackendProbe {
             backend: "Vulkan".into(),
@@ -390,6 +404,64 @@ pub fn profile_from_windows_probes(probes: &WindowsProbes) -> HardwareProfile {
             adapter_name: None,
             detail: "No Vulkan loader or driver ICD detected.".into(),
         },
+    };
+
+    let npu_is_qualcomm = probes
+        .npu_name
+        .as_deref()
+        .map(|n| {
+            let lower = n.to_ascii_lowercase();
+            lower.contains("qualcomm") || lower.contains("hexagon")
+        })
+        .unwrap_or(false);
+    let qnn_runtime_ready = probes.has_qnn_htp_dll || probes.has_qnn_sdk || probes.has_hexagon_sdk;
+    let qnn_probe = if npu_is_qualcomm {
+        if qnn_runtime_ready {
+            BackendProbe {
+                backend: "QNN/HTP".into(),
+                status: BackendProbeStatus::Available,
+                available: true,
+                driver_available: true,
+                runtime_available: true,
+                version: None,
+                adapter_name: probes.npu_name.clone(),
+                detail: "Qualcomm Hexagon NPU driver and QNN/Hexagon SDK detected; operator coverage and signed HTP libraries are checked separately per engine.".into(),
+            }
+        } else {
+            BackendProbe {
+                backend: "QNN/HTP".into(),
+                status: BackendProbeStatus::RuntimeMissing,
+                available: false,
+                driver_available: true,
+                runtime_available: false,
+                version: None,
+                adapter_name: probes.npu_name.clone(),
+                detail: "Qualcomm Hexagon NPU driver detected, but QNN/Hexagon SDK and signed HTP libraries (QnnHtp.dll / QNN_SDK_ROOT / HEXAGON_SDK_ROOT) are absent; no Sculpt engine validates QNN/HTP yet.".into(),
+            }
+        }
+    } else if qnn_runtime_ready {
+        BackendProbe {
+            backend: "QNN/HTP".into(),
+            status: BackendProbeStatus::DriverMissing,
+            available: false,
+            driver_available: false,
+            runtime_available: true,
+            version: None,
+            adapter_name: None,
+            detail: "QNN/Hexagon SDK detected, but no Qualcomm Hexagon NPU driver is active."
+                .into(),
+        }
+    } else {
+        BackendProbe {
+            backend: "QNN/HTP".into(),
+            status: BackendProbeStatus::Unavailable,
+            available: false,
+            driver_available: false,
+            runtime_available: false,
+            version: None,
+            adapter_name: None,
+            detail: "No Qualcomm Hexagon NPU or QNN/HTP runtime detected.".into(),
+        }
     };
 
     let cores_note = probes
@@ -415,6 +487,7 @@ pub fn profile_from_windows_probes(probes: &WindowsProbes) -> HardwareProfile {
         directml_probe,
         winml_probe,
         vulkan_probe,
+        qnn_probe,
         cpu_probe,
     ];
     let compute_backends = backend_probes
@@ -935,13 +1008,49 @@ pub fn native_windows_probes() -> WindowsProbes {
     // WinML: windows.ai.machinelearning.dll
     probes.has_winml_dll = sys32.join("windows.ai.machinelearning.dll").is_file();
 
-    // Vulkan: vulkan-1.dll loader + hardware ICD
+    // Vulkan: vulkan-1.dll loader + hardware ICD + optional Vulkan SDK/glslc
     probes.has_vulkan_loader = sys32.join("vulkan-1.dll").is_file();
     let has_vulkan_icd = probes.gpus.iter().any(|g| {
         !is_software_adapter(&g.name, g.provider.as_deref(), g.device_id.as_deref())
             && g.vulkan_icd.is_some()
     }) || !probes.vulkan_registry_icds.is_empty();
     probes.has_vulkan = probes.has_vulkan_loader && has_vulkan_icd;
+    probes.has_vulkan_sdk = std::env::var_os("VULKAN_SDK")
+        .map(PathBuf::from)
+        .filter(|p| {
+            p.join("Bin").join("glslc.exe").is_file()
+                || p.join("BinARM64").join("glslc.exe").is_file()
+        })
+        .is_some()
+        || std::fs::read_dir(Path::new("C:\\VulkanSDK"))
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                let p = entry.path();
+                p.join("Bin").join("glslc.exe").is_file()
+                    || p.join("BinARM64").join("glslc.exe").is_file()
+            });
+
+    // Qualcomm QNN / Hexagon HTP SDK & runtime DLL checks (non-invasive, no driver claims without SDK)
+    let qnn_root = std::env::var_os("QNN_SDK_ROOT")
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir());
+    probes.has_qnn_sdk = qnn_root.is_some();
+    probes.has_hexagon_sdk = std::env::var_os("HEXAGON_SDK_ROOT")
+        .map(PathBuf::from)
+        .is_some_and(|p| p.join("hexagon_sdk.json").is_file());
+    probes.has_qnn_htp_dll = sys32.join("QnnHtp.dll").is_file()
+        || qnn_root.as_ref().is_some_and(|root| {
+            [
+                "aarch64-windows-msvc",
+                "arm64x-windows-msvc",
+                "x86_64-windows-msvc",
+            ]
+            .iter()
+            .any(|triple| root.join("lib").join(triple).join("QnnHtp.dll").is_file())
+        });
 
     // CUDA: NVIDIA GPU present + nvcuda.dll driver + optional CUDA toolkit runtime
     let has_nvidia_gpu = probes.gpus.iter().any(|g| {

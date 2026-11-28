@@ -98,7 +98,8 @@ export interface HardwareProfile {
   - `CUDA`: Checks for a non-software NVIDIA adapter plus `nvcuda.dll` (driver API) and separately checks `CUDA_PATH` / `cudart64_*.dll` (system CUDA toolkit runtime; isolated engine Python runtimes are checked separately). Reports `driver_missing` when an NVIDIA adapter exists without `nvcuda.dll`, and never advertises CUDA from `nvcuda.dll` alone without an NVIDIA adapter.
   - `DirectML`: Checks `d3d12.dll` and `directml.dll` plus an active non-software GPU adapter.
   - `WinML`: Checks `windows.ai.machinelearning.dll` and separately records whether a D3D12 hardware adapter is active.
-  - `Vulkan`: Checks `vulkan-1.dll` loader alongside per-adapter `VulkanDriverName` / `HKLM\SOFTWARE\Khronos\Vulkan\Drivers` ICD entries (`driver_missing` when loader lacks ICD; `runtime_missing` when ICD lacks loader).
+  - `Vulkan`: Checks `vulkan-1.dll` loader alongside per-adapter `VulkanDriverName` / `HKLM\SOFTWARE\Khronos\Vulkan\Drivers` ICD entries (`driver_missing` when loader lacks ICD; `runtime_missing` when ICD lacks loader) and records on ARM64 whether `VULKAN_SDK` (`glslc.exe`) is available for source shader builds.
+  - `QNN/HTP`: Checks whether a Qualcomm Hexagon NPU driver is detected (`npu`) separately from QNN/Hexagon SDK and runtime presence (`QnnHtp.dll`, `QNN_SDK_ROOT`, `HEXAGON_SDK_ROOT`), reporting `runtime_missing` when only the NPU driver is present and `unavailable` on non-Qualcomm systems.
   - `CPU`: Always available; records architecture, logical cores, and host execution mode (`native-x64`, `native-arm64`, or `x64-emulation-on-arm64`).
 
 ### 3.2 Linux Provider (Ubuntu / Debian)

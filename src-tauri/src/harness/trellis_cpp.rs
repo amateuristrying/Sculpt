@@ -15,12 +15,106 @@ use super::{
 use serde_json::{json, Value};
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::Ordering,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+const PE_MACHINE_X86: u16 = 0x014c;
+const PE_MACHINE_X64: u16 = 0x8664;
+const PE_MACHINE_ARM64: u16 = 0xaa64;
+
+/// Reads the PE/COFF COFF Machine header from a Windows executable or DLL.
+pub fn inspect_pe_machine(path: &Path) -> Result<u16, String> {
+    let mut file = fs::File::open(path)
+        .map_err(|e| format!("Failed to open executable '{}': {e}", path.display()))?;
+    let mut header = [0u8; 4096];
+    let n = file
+        .read(&mut header)
+        .map_err(|e| format!("Failed to read PE header '{}': {e}", path.display()))?;
+    if n < 0x40 || &header[0..2] != b"MZ" {
+        return Err(format!(
+            "'{}' is not a valid PE executable.",
+            path.display()
+        ));
+    }
+    let pe_offset = u32::from_le_bytes(header[0x3c..0x40].try_into().unwrap()) as usize;
+    if pe_offset.checked_add(6).is_none_or(|end| end > n)
+        || &header[pe_offset..pe_offset + 4] != b"PE\0\0"
+    {
+        return Err(format!(
+            "'{}' has an invalid or truncated PE signature.",
+            path.display()
+        ));
+    }
+    Ok(u16::from_le_bytes(
+        header[pe_offset + 4..pe_offset + 6].try_into().unwrap(),
+    ))
+}
+
+fn verify_cli_pe_machine_for_arch(machine: u16, host_arch: &str) -> Result<(), String> {
+    let label = match machine {
+        PE_MACHINE_ARM64 => "arm64 (0xaa64)",
+        PE_MACHINE_X64 => "x86_64 (0x8664)",
+        PE_MACHINE_X86 => "x86 (0x014c)",
+        other => {
+            return Err(format!(
+                "trellis-cli.exe has unsupported PE architecture 0x{other:04x}."
+            ))
+        }
+    };
+    match host_arch {
+        "aarch64" | "arm64" => {
+            if machine == PE_MACHINE_ARM64 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "trellis-cli.exe is compiled for {label}, not native Windows ARM64 (0xaa64). Emulated x64 inference is not supported."
+                ))
+            }
+        }
+        "x86_64" | "amd64" => {
+            if machine == PE_MACHINE_X64 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "trellis-cli.exe is compiled for {label}, expected native Windows x64 (0x8664)."
+                ))
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Ensures `trellis-cli` matches the host OS architecture (rejecting x64 emulation on Windows ARM64).
+pub fn verify_native_cli_architecture(cli_exe: &Path) -> Result<(), String> {
+    if !cli_exe.is_file() {
+        return Err(format!(
+            "trellis.cpp native binary is missing at '{}'.",
+            cli_exe.display()
+        ));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if cli_exe
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        {
+            let machine = inspect_pe_machine(cli_exe)?;
+            verify_cli_pe_machine_for_arch(machine, std::env::consts::ARCH)?;
+        }
+    }
+    Ok(())
+}
+
+/// Returns true only when `trellis-cli` exists on disk and matches the native host architecture.
+pub fn is_native_cli_ready(root: &Path) -> bool {
+    let cli = paths::trellis_cpp_executable(root);
+    verify_native_cli_architecture(&cli).is_ok()
+}
 
 const SPEC_JSON: &str = include_str!("../../../backend/trellis-cpp-runtime-spec.json");
 
@@ -342,6 +436,7 @@ pub fn run_trellis_cpp(
             cli_exe.display()
         ));
     }
+    verify_native_cli_architecture(&cli_exe)?;
 
     let quality_id = match request.geometry {
         super::runtime::GeometryQuality::Draft => "draft",
@@ -921,6 +1016,46 @@ mod tests {
             .unwrap()
             .iter()
             .any(|e| e.stage == "cancelled"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn trellis_cpp_rejects_foreign_architecture_emulated_executables() {
+        let root = std::env::temp_dir().join(format!("sculpt-tcpp-pe-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+
+        let make_pe = |machine: u16| -> Vec<u8> {
+            let mut buf = vec![0u8; 128];
+            buf[0..2].copy_from_slice(b"MZ");
+            buf[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+            buf[0x40..0x44].copy_from_slice(b"PE\0\0");
+            buf[0x44..0x46].copy_from_slice(&machine.to_le_bytes());
+            buf
+        };
+
+        let arm64_exe = root.join("trellis-cli-arm64.exe");
+        let x64_exe = root.join("trellis-cli-x64.exe");
+        fs::write(&arm64_exe, make_pe(PE_MACHINE_ARM64)).unwrap();
+        fs::write(&x64_exe, make_pe(PE_MACHINE_X64)).unwrap();
+
+        assert_eq!(inspect_pe_machine(&arm64_exe).unwrap(), PE_MACHINE_ARM64);
+        assert_eq!(inspect_pe_machine(&x64_exe).unwrap(), PE_MACHINE_X64);
+
+        // Windows ARM64 accepts 0xaa64 and rejects x64 emulation (0x8664)
+        assert!(verify_cli_pe_machine_for_arch(PE_MACHINE_ARM64, "aarch64").is_ok());
+        let emu_err = verify_cli_pe_machine_for_arch(PE_MACHINE_X64, "aarch64").unwrap_err();
+        assert!(emu_err.contains("Emulated x64 inference is not supported"));
+
+        // Windows x64 accepts 0x8664 and rejects arm64 (0xaa64)
+        assert!(verify_cli_pe_machine_for_arch(PE_MACHINE_X64, "x86_64").is_ok());
+        assert!(verify_cli_pe_machine_for_arch(PE_MACHINE_ARM64, "x86_64").is_err());
+
+        #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+        {
+            assert!(verify_native_cli_architecture(&arm64_exe).is_ok());
+            assert!(verify_native_cli_architecture(&x64_exe).is_err());
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

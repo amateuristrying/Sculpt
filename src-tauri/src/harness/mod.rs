@@ -183,7 +183,7 @@ pub async fn get_engines(
             .unwrap_or_default();
         let trellis_cpp_binary_ready = runtime_dir
             .as_ref()
-            .is_some_and(|root| paths::trellis_cpp_executable(root).is_file());
+            .is_some_and(|root| trellis_cpp::is_native_cli_ready(root));
         Ok(catalog::engines_with_state_and_native(
             &profile,
             runtime_status.as_ref(),

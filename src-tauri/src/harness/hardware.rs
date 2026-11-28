@@ -726,4 +726,72 @@ MemAvailable:   28901234 kB"#
         assert_eq!(linux.free_storage_gb, Some(102.4));
         assert_eq!(linux.cpu_cores, Some(8));
     }
+
+    #[test]
+    fn windows_snapdragon_qnn_htp_probe_separates_driver_from_sdk_runtime() {
+        let snapdragon_no_sdk = profile_from_windows_probes(&WindowsProbes {
+            os_name: Some("Windows 11 Pro".into()),
+            architecture: Some("ARM64".into()),
+            cpu_name: Some("Snapdragon(R) X Plus - X1P42100".into()),
+            logical_cores: Some(8),
+            total_ram_bytes: Some(16 * 1024 * 1024 * 1024),
+            available_ram_bytes: Some(3 * 1024 * 1024 * 1024),
+            storage_total_bytes: Some(500_000_000_000),
+            storage_free_bytes: Some(50_000_000_000),
+            gpus: vec![WindowsGpuAdapter {
+                name: "Qualcomm(R) Adreno(TM) X1-45 GPU".into(),
+                provider: Some("Qualcomm Incorporated".into()),
+                device_id: Some("ACPI\\VEN_QCOM&DEV_0D17".into()),
+                driver_version: Some("31.0.178.0".into()),
+                vulkan_icd: Some("qcvk_icd_arm64x.json".into()),
+                ..Default::default()
+            }],
+            npu_name: Some("Snapdragon(R) X Plus - X1P42100 - Qualcomm(R) Hexagon(TM) NPU".into()),
+            has_d3d12_dll: true,
+            has_directml_dll: true,
+            has_winml_dll: true,
+            has_vulkan_loader: true,
+            has_vulkan_sdk: false,
+            has_qnn_htp_dll: false,
+            has_qnn_sdk: false,
+            has_hexagon_sdk: false,
+            ..Default::default()
+        });
+
+        assert_eq!(
+            snapdragon_no_sdk.compute_backends,
+            vec!["DirectML", "WinML", "Vulkan", "CPU"]
+        );
+        let qnn = snapdragon_no_sdk
+            .backend_probes
+            .iter()
+            .find(|p| p.backend == "QNN/HTP")
+            .expect("QNN/HTP probe");
+        assert_eq!(qnn.status, BackendProbeStatus::RuntimeMissing);
+        assert!(qnn.driver_available);
+        assert!(!qnn.runtime_available);
+        assert!(!qnn.available);
+
+        let vk = snapdragon_no_sdk
+            .backend_probes
+            .iter()
+            .find(|p| p.backend == "Vulkan")
+            .expect("Vulkan probe");
+        assert_eq!(vk.status, BackendProbeStatus::Available);
+        assert!(vk.detail.contains("Vulkan SDK/glslc absent"));
+
+        let snapdragon_with_sdk = profile_from_windows_probes(&WindowsProbes {
+            architecture: Some("ARM64".into()),
+            npu_name: Some("Qualcomm(R) Hexagon(TM) NPU".into()),
+            has_hexagon_sdk: true,
+            ..Default::default()
+        });
+        let qnn_ready = snapdragon_with_sdk
+            .backend_probes
+            .iter()
+            .find(|p| p.backend == "QNN/HTP")
+            .expect("QNN/HTP probe");
+        assert_eq!(qnn_ready.status, BackendProbeStatus::Available);
+        assert!(qnn_ready.driver_available && qnn_ready.runtime_available);
+    }
 }

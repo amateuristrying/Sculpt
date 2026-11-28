@@ -294,7 +294,7 @@ fn windows_physical_adapter_and_backend_probes_do_not_overclaim_support() {
         .collect();
     assert_eq!(
         probe_names,
-        vec!["CUDA", "DirectML", "WinML", "Vulkan", "CPU"]
+        vec!["CUDA", "DirectML", "WinML", "Vulkan", "QNN/HTP", "CPU"]
     );
     assert!(profile.compute_backends.contains(&"CPU".into()));
 
@@ -317,6 +317,19 @@ fn windows_physical_adapter_and_backend_probes_do_not_overclaim_support() {
             .find(|p| p.backend == "CUDA")
             .unwrap();
         assert!(!cuda_probe.available);
+        let qnn_probe = profile
+            .backend_probes
+            .iter()
+            .find(|p| p.backend == "QNN/HTP")
+            .unwrap();
+        assert!(qnn_probe.driver_available);
+        if !probes.has_qnn_htp_dll && !probes.has_qnn_sdk && !probes.has_hexagon_sdk {
+            assert!(!qnn_probe.available);
+            assert_eq!(
+                qnn_probe.status,
+                hardware::BackendProbeStatus::RuntimeMissing
+            );
+        }
 
         let catalog = catalog::engines(&profile);
         let triposr = catalog.iter().find(|e| e.id == "triposr").unwrap();
@@ -326,6 +339,13 @@ fn windows_physical_adapter_and_backend_probes_do_not_overclaim_support() {
         );
         assert_eq!(triposr.compatibility, "unsupported");
         assert!(engines::resolve("triposr", &profile).is_err());
+
+        let trellis_cpp = catalog.iter().find(|e| e.id == "trellis-cpp").unwrap();
+        assert_ne!(
+            trellis_cpp.compatibility_status,
+            engines::CompatibilityStatus::Supported
+        );
+        assert!(engines::resolve("trellis-cpp", &profile).is_err());
 
         let demo = catalog.iter().find(|e| e.id == "demo").unwrap();
         assert_eq!(demo.compatibility, "recommended");
