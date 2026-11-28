@@ -133,7 +133,7 @@ SCULPT_TEST_IMAGE=/absolute/path/to/object.jpg cargo test --manifest-path src-ta
 
 TripoSR is a single-image, single-object reconstruction model. It infers unseen surfaces, so clear images with one isolated object produce the most useful results. It does not understand a full scene, guarantee semantic identity, or produce production-ready topology. The current adapter writes geometry and vertex colors; optional texture baking and face reduction are available during cached Refine. Native STL export is available for saved assets; OBJ/PLY/3MF, quad retopology, and production-grade repair remain planned stages. The Workspace Demo is still available, but it is explicitly labelled and never presented as an AI result.
 
-TRELLIS.2, SF3D, MLX, CUDA, ONNX, WebGPU, and native alternatives remain replaceable runtime/engine slots; they are not claimed to be available. The persistent library currently fails closed on damaged or unsupported snapshots; migration from the old trial schema is supported, but general schema migrations and record quarantine remain future work.
+TRELLIS.2 (`trellis-2`) is registered as an opt-in **Experimental / unverified** Linux x64 + 24 GB+ VRAM NVIDIA CUDA adapter (`backend/engines/trellis2.json`); live GPU inference on physical Linux/NVIDIA hardware remains pending. SF3D, MLX, ONNX, WebGPU, and native alternatives remain replaceable future slots and are not implemented. The persistent library currently fails closed on damaged or unsupported snapshots; migration from the old trial schema is supported, but general schema migrations and record quarantine remain future work.
 
 ## Inference boundary
 

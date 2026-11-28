@@ -15,6 +15,8 @@ use std::sync::OnceLock;
 pub enum RuntimeAdapter {
     #[serde(rename = "triposr")]
     TripoSr,
+    #[serde(rename = "trellis2")]
+    Trellis2,
     Demo,
 }
 
@@ -974,6 +976,21 @@ impl EngineManifest {
                     );
                 }
             }
+            Some(RuntimeAdapter::Trellis2) => {
+                if self.id != "trellis-2"
+                    || self.runtime_spec_path.as_deref()
+                        != Some("backend/trellis2-runtime-spec.json")
+                    || !self.engine_revision.as_ref().is_some_and(|revision| {
+                        revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    || !self.native_hardware_required
+                {
+                    return Err(
+                        "TRELLIS.2 requires its trusted runtime specification and pinned revision"
+                            .into(),
+                    );
+                }
+            }
             Some(RuntimeAdapter::Demo) => {
                 if self.id != "demo"
                     || self.runtime_spec_path.is_some()
@@ -1031,6 +1048,44 @@ pub fn manifests() -> &'static [EngineManifest] {
                 );
             }
         }
+        let trellis2 = EngineManifest::parse(include_str!("../../../backend/engines/trellis2.json"))
+            .expect("Valid bundled TRELLIS.2 engine descriptor");
+        let trellis2_spec: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../backend/trellis2-runtime-spec.json"
+        ))
+        .expect("Valid bundled TRELLIS.2 runtime specification");
+        assert_eq!(
+            trellis2.engine_revision.as_deref(),
+            trellis2_spec["sourceRevision"].as_str(),
+            "TRELLIS.2 descriptor and runtime specification must pin the same source"
+        );
+        let trellis2_download = trellis2
+            .model_download
+            .as_ref()
+            .expect("TRELLIS.2 descriptor must declare pinned modelDownload provenance");
+        assert!(
+            trellis2_download.opt_in,
+            "TRELLIS.2 must remain strictly opt-in"
+        );
+        assert_eq!(
+            trellis2_download.model_revision.as_deref(),
+            trellis2_spec["modelRevision"].as_str(),
+            "TRELLIS.2 descriptor and runtime specification must pin the same model revision"
+        );
+        if let Some(spec_artifacts) = trellis2_spec["artifacts"].as_object() {
+            for (rel_path, expected_sha) in spec_artifacts {
+                let matched = trellis2_download
+                    .artifacts
+                    .iter()
+                    .find(|artifact| artifact.filename == *rel_path)
+                    .expect("trellis2-runtime-spec artifact must appear in trellis2.json modelDownload");
+                assert_eq!(
+                    matched.sha256.as_deref(),
+                    expected_sha.as_str(),
+                    "Artifact hash in trellis2.json must match trellis2-runtime-spec.json"
+                );
+            }
+        }
         let demo = EngineManifest::parse(
             r#"{
             "schemaVersion": 1,
@@ -1076,7 +1131,7 @@ pub fn manifests() -> &'static [EngineManifest] {
         }"#,
         )
         .expect("Valid bundled demo descriptor");
-        vec![triposr, demo]
+        vec![triposr, demo, trellis2]
     })
 }
 
@@ -2676,5 +2731,81 @@ mod tests {
         assert_eq!(ok_eval.resource_preflight.vram_headroom_gb, Some(10.0));
         assert_eq!(ok_eval.resource_preflight.storage_headroom_gb, Some(95.0));
         assert_eq!(ok_eval.resource_preflight.headroom_status, "sufficient");
+    }
+
+    #[test]
+    fn trellis2_descriptor_enforces_linux_cuda_24gb_vram_and_stays_experimental() {
+        let trellis2 = manifests()
+            .iter()
+            .find(|m| m.id == "trellis-2")
+            .expect("trellis-2 manifest registered");
+        assert!(trellis2.implemented);
+        assert_eq!(trellis2.adapter, Some(RuntimeAdapter::Trellis2));
+        assert!(!trellis2.material_capabilities.claims_pbr);
+        assert!(trellis2
+            .model_download
+            .as_ref()
+            .is_some_and(|d| d.opt_in && d.upstream_host == "huggingface.co"));
+
+        // Linux x86_64 with 48 GB VRAM + 64 GB RAM + 100 GB free disk -> Experimental, opt-in only
+        let linux_48gb = HardwareProfile {
+            os: "Ubuntu".into(),
+            os_version: "22.04.5 LTS".into(),
+            architecture: "x86_64".into(),
+            chip: "AMD Ryzen 9 7950X".into(),
+            gpu: "NVIDIA RTX 6000 Ada".into(),
+            memory_gb: 64.0,
+            available_memory_gb: Some(48.0),
+            unified_memory: false,
+            is_apple_silicon: false,
+            compute_backends: vec!["CUDA".into(), "CPU".into()],
+            detection_source: "native".into(),
+            storage_gb: Some(1000.0),
+            free_storage_gb: Some(200.0),
+            cpu_cores: Some(16),
+            gpu_adapters: vec![GpuAdapterInfo {
+                name: "NVIDIA RTX 6000 Ada".into(),
+                vendor: AdapterVendor::Nvidia,
+                driver_version: Some("550.54.14".into()),
+                dedicated_vram_gb: Some(48.0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let eval_ok = evaluate_manifest(&linux_48gb, trellis2);
+        assert_eq!(
+            eval_ok.compatibility_status,
+            CompatibilityStatus::Experimental
+        );
+        assert_eq!(eval_ok.compatibility, "available");
+        assert!(eval_ok.resource_preflight.passed);
+        assert_eq!(eval_ok.resource_preflight.vram_minimum_gb, Some(24.0));
+        assert!(resolve("trellis-2", &linux_48gb).is_err());
+        let selected = resolve_with_options("trellis-2", &linux_48gb, true, false).unwrap();
+        assert_eq!(selected.adapter, RuntimeAdapter::Trellis2);
+        assert_eq!(selected.device, ComputeDevice::Cuda);
+
+        // Linux x86_64 with 16 GB VRAM (< 24 GB required) -> InsufficientResources
+        let mut linux_16gb = linux_48gb.clone();
+        linux_16gb.gpu_adapters[0].dedicated_vram_gb = Some(16.0);
+        let eval_low_vram = evaluate_manifest(&linux_16gb, trellis2);
+        assert_eq!(
+            eval_low_vram.compatibility_status,
+            CompatibilityStatus::InsufficientResources
+        );
+        assert!(!eval_low_vram.resource_preflight.vram_passed);
+        assert!(resolve_with_options("trellis-2", &linux_16gb, true, true).is_err());
+
+        // Windows x64, macOS ARM64, and Windows ARM64 -> Unsupported
+        let mut win_x64 = linux_48gb.clone();
+        win_x64.os = "Windows".into();
+        assert_eq!(
+            evaluate_manifest(&win_x64, trellis2).compatibility_status,
+            CompatibilityStatus::Unsupported
+        );
+        assert_eq!(
+            evaluate_manifest(&m4(), trellis2).compatibility_status,
+            CompatibilityStatus::Unsupported
+        );
     }
 }

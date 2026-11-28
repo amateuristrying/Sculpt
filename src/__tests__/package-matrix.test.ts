@@ -215,6 +215,18 @@ describe('Minimal package matrix verifiers (Windows NSIS & macOS Apple Silicon D
     expect(installScript).toContain('VERSION_ID:-}" != "22.04"')
     expect(installScript).toContain('ldd /usr/bin/sculpt')
     expect(installScript).not.toContain(PRIVATE_PLANNING_DIR)
+
+    const trellis2 = JSON.parse(readFileSync(join(REPO_ROOT, 'backend/engines/trellis2.json'), 'utf8'))
+    const trellis2Linux = trellis2.targets.find(
+      (t: { platform: string; architecture: string; computeBackend: string }) =>
+        t.platform === 'linux' && t.architecture === 'x86_64' && t.computeBackend === 'CUDA',
+    )
+    expect(trellis2Linux).toBeDefined()
+    expect(trellis2Linux.validated).toBe(false)
+    expect(trellis2Linux.validationStatus).toBe('experimental')
+    expect(trellis2Linux.minimumVramGb).toBe(24)
+    expect(trellis2.modelDownload.optIn).toBe(true)
+    expect(trellis2.materialCapabilities.claimsPbr).toBe(false)
   })
 
   it('enforces WSL2 Ubuntu 22.04 developer guide truth gate without bare-metal or Snapdragon CUDA claims', () => {

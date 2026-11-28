@@ -1,6 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import triposrDescriptor from '../../backend/engines/triposr.json'
+import trellis2Descriptor from '../../backend/engines/trellis2.json'
 import type { MaskPreview, RefinementSettings, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus, ModelInstallStatus } from './types'
 
 export type * from './types'
@@ -135,6 +136,73 @@ function previewEngines(profile: HardwareProfile): EngineProfile[] {
         details: ['Procedural sample demo does not require model weights.'],
       },
       implemented: true,
+    },
+    {
+      id: trellis2Descriptor.id,
+      name: trellis2Descriptor.name,
+      subtitle: 'Local reconstruction · Desktop required',
+      description: trellis2Descriptor.description,
+      modelSizeGb: trellis2Descriptor.resourceThresholds.diskDownloadBytes / 1_000_000_000,
+      runtime: 'PyTorch / CUDA (O-Voxel)',
+      compatibility: 'unsupported',
+      compatibilityStatus: 'unsupported',
+      reason: 'Open the Tauri desktop app on Linux x64 with a 24 GB+ NVIDIA CUDA GPU to evaluate TRELLIS.2.',
+      recommendationReason: null,
+      requiresConfirmation: false,
+      confirmationReason: null,
+      requiresCpuConfirmation: false,
+      installState: 'unavailable',
+      publisher: trellis2Descriptor.publisher,
+      upstreamUrl: trellis2Descriptor.upstreamUrl,
+      licenseIdentifier: trellis2Descriptor.licenseIdentifier,
+      engineRevision: trellis2Descriptor.engineRevision,
+      supportedInputs: trellis2Descriptor.supportedInputs as InputModality[],
+      materialCapabilities: {
+        channels: trellis2Descriptor.materialCapabilities.channels as MaterialChannel[],
+        claimsPbr: trellis2Descriptor.materialCapabilities.claimsPbr,
+      },
+      capabilities: {
+        progressReporting: trellis2Descriptor.capabilities.progressReporting,
+        cancellation: trellis2Descriptor.capabilities.cancellation,
+        refinement: trellis2Descriptor.capabilities.refinement,
+        supportedOutputFormats: trellis2Descriptor.capabilities.supportedOutputFormats as OutputFormat[],
+      },
+      resourceThresholds: trellis2Descriptor.resourceThresholds,
+      modelDownload: trellis2Descriptor.modelDownload,
+      targetBackends: trellis2Descriptor.targets.map((target) => ({
+        platform: target.platform,
+        architecture: target.architecture,
+        computeBackend: target.computeBackend,
+        device: target.device as ComputeDevice,
+        validationStatus: target.validationStatus as TargetValidationStatus,
+        validated: target.validated,
+      })),
+      knownLimits: trellis2Descriptor.knownLimits,
+      notes: trellis2Descriptor.notes,
+      resourcePreflight: {
+        passed: profile.memoryGb >= 32,
+        ramPassed: profile.memoryGb >= 32,
+        ramHeadroomPassed: true,
+        vramPassed: false,
+        storagePassed: (profile.freeStorageGb ?? profile.storageGb ?? 10) >= 30,
+        ramDetectedGb: profile.memoryGb,
+        ramAvailableGb: profile.availableMemoryGb ?? null,
+        ramMinimumGb: trellis2Descriptor.resourceThresholds.ramMinGb,
+        ramRecommendedGb: trellis2Descriptor.resourceThresholds.ramRecommendedGb,
+        ramWorkingGb: trellis2Descriptor.resourceThresholds.workingRamGb,
+        ramMinimumAvailableGb: trellis2Descriptor.resourceThresholds.minimumAvailableRamGb,
+        vramMinimumGb: trellis2Descriptor.resourceThresholds.vramMinGb,
+        vramRecommendedGb: trellis2Descriptor.resourceThresholds.vramRecommendedGb,
+        diskDownloadGb: trellis2Descriptor.resourceThresholds.diskDownloadBytes / 1_000_000_000,
+        storageDetectedGb: profile.storageGb ?? null,
+        storageFreeGb: profile.freeStorageGb ?? null,
+        storageRequiredGb: trellis2Descriptor.resourceThresholds.installedFootprintBytes / 1_000_000_000,
+        headroomStatus: profile.memoryGb >= 32 ? 'tight' : 'insufficient',
+        details: [
+          'Official TRELLIS.2 requires Linux x64, 32 GB+ RAM, and an NVIDIA GPU with 24 GB+ VRAM.',
+        ],
+      },
+      implemented: trellis2Descriptor.implemented,
     },
   ]
 }

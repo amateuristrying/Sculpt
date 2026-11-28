@@ -95,7 +95,58 @@ fn ubuntu_2204_cuda_shell_marks_triposr_experimental_and_recommends_demo() {
         catalog.iter().all(|e| e.implemented),
         "Engine catalogue must not expose fake unimplemented future model entries"
     );
-    assert!(catalog.iter().all(|e| e.id != "trellis-2"));
+    let trellis2 = catalog
+        .iter()
+        .find(|e| e.id == "trellis-2")
+        .expect("trellis-2 engine");
+    // 16 GB RTX 4080 in ubuntu_2204_cuda_profile is below TRELLIS.2's 24 GB VRAM floor
+    assert_eq!(
+        trellis2.compatibility_status,
+        engines::CompatibilityStatus::InsufficientResources
+    );
+    assert!(engines::resolve("trellis-2", &profile).is_err());
+}
+
+#[test]
+fn ubuntu_2204_trellis2_24gb_vram_experimental_and_insufficient_vram_gates() {
+    let high_vram_ubuntu = hardware::profile_from_linux_probes(&hardware::LinuxProbes {
+        os_release: Some(ubuntu_2204_os_release()),
+        cpuinfo: Some("model name\t: AMD Ryzen 9 7950X 16-Core Processor\n".into()),
+        meminfo: Some("MemTotal:       67108864 kB\nMemAvailable:   49152000 kB\n".into()),
+        df_output: None,
+        storage_total_bytes: Some(1000 * 1024 * 1024 * 1024),
+        storage_free_bytes: Some(250 * 1024 * 1024 * 1024),
+        cpu_cores: Some(16),
+        architecture: Some("x86_64".into()),
+        gpu_name: Some("NVIDIA RTX 6000 Ada".into()),
+        nvidia_driver_version: Some("560.35.03".into()),
+        nvidia_vram_bytes: Some(48 * 1024 * 1024 * 1024),
+        has_cuda_driver: Some(true),
+        vulkan_icd: Some("nvidia_icd.json".into()),
+        has_nvidia: true,
+        has_vulkan: true,
+        is_unified_memory: false,
+    });
+
+    let catalog = catalog::engines(&high_vram_ubuntu);
+    let trellis2 = catalog
+        .iter()
+        .find(|e| e.id == "trellis-2")
+        .expect("trellis-2 engine");
+    assert_eq!(trellis2.compatibility, "available");
+    assert_eq!(
+        trellis2.compatibility_status,
+        engines::CompatibilityStatus::Experimental
+    );
+    assert_eq!(trellis2.resource_preflight.vram_minimum_gb, Some(24.0));
+    assert_eq!(trellis2.resource_preflight.ram_minimum_gb, Some(32.0));
+    assert!(!trellis2.material_capabilities.claims_pbr);
+    assert!(engines::resolve("trellis-2", &high_vram_ubuntu).is_err());
+
+    let selected = engines::resolve_with_options("trellis-2", &high_vram_ubuntu, true, false)
+        .expect("opt-in experimental TRELLIS.2 CUDA selection");
+    assert_eq!(selected.adapter, engines::RuntimeAdapter::Trellis2);
+    assert_eq!(selected.device, engines::ComputeDevice::Cuda);
 }
 
 #[test]

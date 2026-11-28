@@ -26,10 +26,14 @@ describe('hardware-aware engine catalog', () => {
     expect((await detectHardware()).computeBackends).toContain('Metal')
   })
 
-  it('offers only explicit demo generation in a browser without fake future entries', async () => {
+  it('offers only implemented engines in browser preview without unimplemented entries', async () => {
     const catalog = await getEngines(previewHardware)
     expect(catalog.every(engine => engine.implemented)).toBe(true)
-    expect(catalog.find(engine => engine.id === 'trellis-2')).toBeUndefined()
+    const trellis2 = catalog.find(engine => engine.id === 'trellis-2')
+    expect(trellis2).toBeDefined()
+    expect(trellis2?.implemented).toBe(true)
+    expect(trellis2?.compatibility).toBe('unsupported')
+    expect(trellis2?.modelDownload?.optIn).toBe(true)
     expect(catalog.find(engine => engine.id === 'triposr')?.compatibility).toBe('unsupported')
     expect(catalog.find(engine => engine.id === 'demo')?.implemented).toBe(true)
     expect(catalog.find(engine => engine.id === 'triposr')?.reason).toMatch(/desktop app/)
@@ -339,6 +343,22 @@ describe('engine descriptor and capability contract', () => {
     expect(triposrDescriptor.modelDownload.weightLicenseIdentifier).toBe('MIT')
     expect(triposrDescriptor.modelDownload.artifacts.length).toBe(3)
     expect(triposrDescriptor.modelDownload.artifacts.every((a: any) => typeof a.sha256 === 'string' && a.sha256.length === 64)).toBe(true)
+
+    const trellis2Descriptor = (await import('../../backend/engines/trellis2.json')).default
+    expect(trellis2Descriptor.schemaVersion).toBe(1)
+    expect(trellis2Descriptor.id).toBe('trellis-2')
+    expect(trellis2Descriptor.adapter).toBe('trellis2')
+    expect(trellis2Descriptor.implemented).toBe(true)
+    expect(trellis2Descriptor.supportedInputs).toEqual(['single_image'])
+    expect(trellis2Descriptor.materialCapabilities.claimsPbr).toBe(false)
+    expect(trellis2Descriptor.materialCapabilities.channels).toEqual(['diffuse_color', 'roughness', 'metallic'])
+    expect(trellis2Descriptor.resourceThresholds.vramMinGb).toBe(24)
+    expect(trellis2Descriptor.resourceThresholds.ramMinGb).toBe(32)
+    expect(trellis2Descriptor.modelDownload.optIn).toBe(true)
+    expect(trellis2Descriptor.modelDownload.upstreamHost).toBe('huggingface.co')
+    expect(trellis2Descriptor.modelDownload.upstreamRepository).toBe('microsoft/TRELLIS.2-4B')
+    expect(trellis2Descriptor.targets.some((t: any) => t.platform === 'linux' && t.architecture === 'x86_64' && t.validationStatus === 'experimental' && !t.validated)).toBe(true)
+    expect(trellis2Descriptor.targets.some((t: any) => t.device === 'cpu' && t.validationStatus === 'unsupported' && !t.validated)).toBe(true)
   })
 
   it('validates engine-independent asset manifest contract structure', () => {
@@ -394,10 +414,14 @@ describe('engine descriptor and capability contract', () => {
 })
 
 describe('compatibility and recommendation state machine contract', () => {
-  it('wires full descriptor metadata and omits fake future model entries', async () => {
+  it('wires full descriptor metadata and omits unimplemented entries', async () => {
     const catalog = await getEngines(previewHardware)
-    expect(catalog).toHaveLength(2)
+    expect(catalog).toHaveLength(3)
     expect(catalog.every(engine => engine.implemented)).toBe(true)
+    const trellis2 = catalog.find(engine => engine.id === 'trellis-2')
+    expect(trellis2).toBeDefined()
+    expect(trellis2?.compatibilityStatus).toBe('unsupported')
+    expect(trellis2?.modelDownload?.optIn).toBe(true)
 
     const triposr = catalog.find(engine => engine.id === 'triposr')
     expect(triposr).toBeDefined()

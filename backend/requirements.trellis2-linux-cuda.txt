@@ -1,0 +1,35 @@
+# Pinned upstream dependencies for official Microsoft TRELLIS.2 (Linux x86_64 + CUDA 12.4)
+# Upstream source: https://github.com/microsoft/TRELLIS.2 @ 75fbf0183001ed9876c8dbb35de6b68552ee08bd (MIT)
+# Requires CUDA Toolkit >= 12.4 (nvcc) and NVIDIA GPU with >= 24 GB VRAM.
+# Not compiled into a wheel-only lockfile because CUDA extensions require source compilation (--no-build-isolation).
+
+# PyTorch CUDA 12.4 stack (--index-url https://download.pytorch.org/whl/cu124)
+torch==2.6.0+cu124
+torchvision==0.21.0+cu124
+
+# Pure Python dependencies (upstream setup.sh --basic)
+imageio
+imageio-ffmpeg
+easydict
+opencv-python-headless
+ninja
+trimesh
+transformers
+tqdm
+kornia
+timm
+lpips
+zstandard
+pandas
+pillow-simd
+
+# Pinned pure-Python git dependency (MIT)
+utils3d @ git+https://github.com/EasternJournalist/utils3d.git@9a4eb15e4021b67b12c460c7057d642626897ec8
+
+# Compiled CUDA operators (install with --no-build-isolation on Linux x86_64 + CUDA Toolkit 12.4):
+# - flash-attn==2.7.3 (BSD-3-Clause)
+# - nvdiffrast @ git+https://github.com/NVlabs/nvdiffrast.git@v0.4.0  [NVIDIA Source Code License - non-commercial]
+# - nvdiffrec @ git+https://github.com/JeffreyXiang/nvdiffrec.git@renderutils
+# - CuMesh @ git+https://github.com/JeffreyXiang/CuMesh.git
+# - FlexGEMM @ git+https://github.com/JeffreyXiang/FlexGEMM.git
+# - o-voxel (bundled subdirectory of microsoft/TRELLIS.2 @ 75fbf0183001ed9876c8dbb35de6b68552ee08bd, MIT)

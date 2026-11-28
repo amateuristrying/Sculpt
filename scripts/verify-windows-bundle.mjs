@@ -136,12 +136,15 @@ export function expectedResourceFiles(rootDir = root) {
     'LICENSE',
     'backend/TEXTURE-NOTICES.txt',
     'backend/worker.py',
+    'backend/trellis2_worker.py',
     'backend/setup_runtime.py',
     'backend/download_models.py',
     'backend/requirements.lock',
     'backend/requirements.windows-cuda.lock',
     'backend/requirements.linux-cuda.lock',
+    'backend/requirements.trellis2-linux-cuda.txt',
     'backend/runtime-spec.json',
+    'backend/trellis2-runtime-spec.json',
     ...readdirSync(join(rootDir, 'backend/sculpt_backend'))
       .filter(name => name.endsWith('.py'))
       .map(name => `backend/sculpt_backend/${name}`),

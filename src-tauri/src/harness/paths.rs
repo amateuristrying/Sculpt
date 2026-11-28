@@ -134,6 +134,23 @@ pub fn python_executable_for_platform(runtime_root: &Path, is_windows: bool) -> 
     }
 }
 
+/// Resolves the isolated Python executable for the optional TRELLIS.2 runtime.
+pub fn trellis2_python_executable(runtime_root: &Path) -> PathBuf {
+    if let Some(override_py) = std::env::var_os("SCULPT_TRELLIS2_PYTHON") {
+        let p = PathBuf::from(override_py);
+        if !p.as_os_str().is_empty() {
+            return p;
+        }
+    }
+    let dedicated =
+        python_executable_for_platform(&runtime_root.join("trellis2"), cfg!(target_os = "windows"));
+    if dedicated.exists() {
+        dedicated
+    } else {
+        python_executable(runtime_root)
+    }
+}
+
 /// Atomically replaces or creates `destination` with the contents of `temp`.
 ///
 /// - Fails if `temp` does not exist or is not a regular file.

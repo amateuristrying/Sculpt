@@ -1385,3 +1385,87 @@ test('optional upstream model download displays host/revision/size/licence and s
   expect(calls).toContain('repair_engine_models')
   expect(calls).toContain('remove_engine_models')
 })
+
+test('trellis-2 displays opt-in Experimental Linux CUDA 24GB+ VRAM gates and non-PBR material truth', async ({ page }) => {
+  await page.addInitScript(() => {
+    const host = window as any
+    host.isTauri = true
+    const callbacks = new Map<number, (event: any) => void>(), events = new Map<string, number>()
+    let next = 1
+    host.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_: string, id: number) => callbacks.delete(id) }
+    host.__TAURI_INTERNALS__ = {
+      transformCallback(callback: any) { const id = next++; callbacks.set(id, callback); return id },
+      async invoke(command: string, args: any) {
+        switch (command) {
+          case 'plugin:event|listen': events.set(args.event, args.handler); return args.handler
+          case 'plugin:event|unlisten': return
+          case 'detect_hardware':
+            return {
+              os: 'Ubuntu', osVersion: 'Ubuntu 22.04.5 LTS', chip: 'AMD Ryzen 9 7950X',
+              gpu: 'NVIDIA RTX 6000 Ada', memoryGb: 64, availableMemoryGb: 48,
+              architecture: 'x86_64', isAppleSilicon: false, unifiedMemory: false,
+              detectionSource: 'native', storageGb: 1000, freeStorageGb: 400,
+              computeBackends: ['CUDA', 'CPU'],
+            }
+          case 'get_engines':
+            return [
+              {
+                id: 'trellis-2', name: 'TRELLIS.2', subtitle: 'Local reconstruction · Experimental',
+                description: '4B O-Voxel reconstruction.', modelSizeGb: 16.4, runtime: 'PyTorch / CUDA (O-Voxel)',
+                compatibility: 'available', compatibilityStatus: 'experimental', installState: 'not_installed',
+                reason: 'Experimental support: NVIDIA RTX 6000 Ada (CUDA) detected, unverified on target.',
+                implemented: true, requiresConfirmation: false, requiresCpuConfirmation: false,
+                publisher: 'Microsoft Research', upstreamUrl: 'https://github.com/microsoft/TRELLIS.2',
+                licenseIdentifier: 'MIT', engineRevision: '75fbf0183001ed9876c8dbb35de6b68552ee08bd',
+                supportedInputs: ['single_image'],
+                materialCapabilities: { channels: ['diffuse_color', 'roughness', 'metallic'], claimsPbr: false },
+                capabilities: { progressReporting: true, cancellation: true, refinement: false, supportedOutputFormats: ['glb', 'stl'] },
+                resourceThresholds: { ramMinGb: 32, ramRecommendedGb: 64, vramMinGb: 24, vramRecommendedGb: 24, workingRamGb: 16, diskDownloadBytes: 16385069963, installedFootprintBytes: 30000000000 },
+                modelDownload: {
+                  optIn: true, upstreamHost: 'huggingface.co', upstreamRepository: 'microsoft/TRELLIS.2-4B',
+                  modelRevision: 'af44b45f2e35a493886929c6d786e563ec68364d', weightDownloadBytes: 16385069963,
+                  weightLicenseIdentifier: 'MIT',
+                  licenseNotes: 'Auxiliary nvdiffrast uses NVIDIA Source Code License.',
+                  artifacts: [],
+                },
+                targetBackends: [{ platform: 'linux', architecture: 'x86_64', computeBackend: 'CUDA', device: 'cuda', validationStatus: 'experimental', validated: false }],
+                knownLimits: ['Requires 24 GB+ VRAM and compiled CUDA extensions.'],
+                resourcePreflight: { passed: true, ramPassed: true, ramHeadroomPassed: true, vramPassed: true, storagePassed: true, ramDetectedGb: 64, ramMinimumGb: 32, vramDetectedGb: 48, vramMinimumGb: 24, storageRequiredGb: 30, headroomStatus: 'sufficient', details: [] },
+              },
+              {
+                id: 'demo', name: 'Workspace Demo', subtitle: 'Procedural sample · No AI',
+                description: 'Explore the viewport', modelSizeGb: null, runtime: 'Local simulator',
+                compatibility: 'recommended', compatibilityStatus: 'supported', installState: 'not_required',
+                reason: 'Procedural sample.', implemented: true, requiresConfirmation: false, requiresCpuConfirmation: false,
+                licenseIdentifier: 'MIT', supportedInputs: ['single_image'],
+                materialCapabilities: { channels: ['vertex_color'], claimsPbr: false },
+                resourcePreflight: { passed: true, ramPassed: true, storagePassed: true, ramDetectedGb: 64, details: [] },
+              },
+            ]
+          case 'backend_status':
+            return {
+              installed: false, state: 'missing', engine: 'TripoSR',
+              runtimePath: '/runtime', message: 'Missing', mpsAvailable: false, cudaAvailable: false,
+              downloadCacheBytes: 0, recommendedQuality: 'high', qualities: [],
+            }
+          case 'list_generation_jobs': return []
+          default: throw new Error(`Unexpected IPC command: ${command}`)
+        }
+      },
+    }
+  })
+
+  await page.goto('/')
+  const trellisCard = page.locator('.engine-catalogue-item', { hasText: 'TRELLIS.2' })
+  await expect(trellisCard.locator('.engine-tag')).toContainText('EXPERIMENTAL')
+  await expect(trellisCard.locator('.install-pill')).toContainText('Install to use')
+  await trellisCard.getByRole('button', { name: /TRELLIS\.2/ }).click()
+  await expect(page.locator('.runtime-provenance')).toContainText('huggingface.co/microsoft/TRELLIS.2-4B')
+  await expect(page.locator('.runtime-provenance')).toContainText('16.4 GB weights')
+  await expect(page.getByRole('button', { name: 'Install optional model' })).toBeVisible()
+
+  await trellisCard.locator('details.engine-details summary').click()
+  await expect(trellisCard.locator('details.engine-details')).toContainText('24 GB+ VRAM')
+  await expect(trellisCard.locator('details.engine-details')).toContainText('Colour texture · Not full PBR (Diffuse colour, Roughness, Metallic)')
+  await expect(trellisCard.locator('details.engine-details')).toContainText('Single image (No text prompt)')
+})

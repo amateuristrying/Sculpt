@@ -90,6 +90,7 @@ py_files = [
     backend_dir / "setup_runtime.py",
     backend_dir / "download_models.py",
     backend_dir / "worker.py",
+    backend_dir / "trellis2_worker.py",
     *sorted((backend_dir / "sculpt_backend").glob("*.py")),
 ]
 

@@ -169,10 +169,21 @@ pub async fn get_engines(
 ) -> Result<Vec<catalog::EngineProfile>, String> {
     let runtime_dir = paths::runtime_dir(&app).ok();
     tauri::async_runtime::spawn_blocking(move || {
-        let runtime_status = runtime_dir.map(|root| python::inspect(&root));
-        Ok(catalog::engines_with_runtime(
+        let runtime_status = runtime_dir.as_ref().map(|root| python::inspect(root));
+        let model_statuses: Vec<models::ModelInstallStatus> = runtime_dir
+            .as_ref()
+            .map(|root| {
+                engines::manifests()
+                    .iter()
+                    .filter(|m| m.model_download.as_ref().is_some_and(|d| d.opt_in))
+                    .map(|m| models::inspect_engine_models(root, m, false))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(catalog::engines_with_state(
             &profile,
             runtime_status.as_ref(),
+            &model_statuses,
         ))
     })
     .await
@@ -269,6 +280,39 @@ async fn run_asset(
                 source_sha256: source.asset.sha256,
                 output_dir: output_dir.clone(),
                 scene_cache,
+                device: selection.device.as_str().into(),
+                mask: if let Some(hash) = request.mask_sha256.clone() {
+                    let source_id = source.asset.id.clone();
+                    Some(
+                        harness
+                            .library_work(move |library| {
+                                masks::mask_path(library, &source_id, &hash)
+                            })
+                            .await?,
+                    )
+                } else {
+                    None
+                },
+            })
+        }
+        engines::RuntimeAdapter::Trellis2 => {
+            if request.refinement.is_some() {
+                return Err("Cached-scene refinement is not supported for TRELLIS.2 yet.".into());
+            }
+            let source_id = request
+                .source_id
+                .clone()
+                .ok_or("Import an image before generating")?;
+            let source = harness
+                .library_work(move |library| library.source(&source_id))
+                .await?;
+            let worker = paths::backend_file(&app, "trellis2_worker.py")?;
+            Box::new(python::Trellis2Runtime {
+                root: paths::runtime_dir(&app)?,
+                worker,
+                source: source.path,
+                source_sha256: source.asset.sha256,
+                output_dir: output_dir.clone(),
                 device: selection.device.as_str().into(),
                 mask: if let Some(hash) = request.mask_sha256.clone() {
                     let source_id = source.asset.id.clone();

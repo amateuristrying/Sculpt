@@ -54,8 +54,8 @@ commercial distribution.
    durable jobs, asset validation, and progress shared in the harness.
 
 This registry is an incremental boundary, not a completed multi-engine runtime
-system. The bundled catalogue exposes only implemented adapters (`triposr` and
-`demo`, with no placeholder future model entries) and wires descriptor metadata—
+system. The bundled catalogue exposes implemented adapters (`triposr`, `trellis-2`,
+and `demo`, with no unimplemented placeholder entries) and wires descriptor metadata—
 supported input modes, material/PBR channels, resource thresholds, licence,
 pinned revision, upstream URL, declared target backends, known limits, and live
 installation state (`installed`, `not_installed`, `repair_required`,
@@ -68,10 +68,42 @@ descriptor declares `text_prompt`, and full PBR is labelled only when
 The current Python installer and health checker still implement the
 TripoSR layout with profile-selected dependency locks (`requirements.lock` on
 macOS Apple Silicon, `requirements.windows-cuda.lock` for opt-in Windows x64
-CUDA, and `requirements.linux-cuda.lock` for opt-in Ubuntu x64 CUDA). Per-engine environment directories, separate install manifests, and
-full multi-backend process supervision remain future work. The procedural demo
-remains registered solely for the existing workspace preview and is explicitly
-not reconstruction.
+CUDA, and `requirements.linux-cuda.lock` for opt-in Ubuntu x64 CUDA). Per-engine
+environment directories and full multi-backend process supervision remain incremental
+work. The procedural demo remains registered solely for the existing workspace
+preview and is explicitly not reconstruction.
+
+## Official TRELLIS.2 Linux/NVIDIA experiment (`trellis-2`)
+
+`backend/engines/trellis2.json` and `backend/trellis2-runtime-spec.json` register
+Microsoft `TRELLIS.2` (`75fbf0183001ed9876c8dbb35de6b68552ee08bd`) and its
+`microsoft/TRELLIS.2-4B` checkpoints (`af44b45f2e35a493886929c6d786e563ec68364d`,
+plus `microsoft/TRELLIS-image-large` sparse structure decoder
+`25e0d31ffbebe4b5a97464dd851910efc3002d96`) as an **opt-in Experimental**
+adapter (`RuntimeAdapter::Trellis2` → `backend/trellis2_worker.py` →
+`backend/sculpt_backend/trellis2.py`):
+
+- **Platform & hardware gates:** Targets **Linux `x86_64` + NVIDIA CUDA** only,
+  enforcing a `24 GB+` dedicated VRAM floor, `32 GB+` RAM floor (`64 GB`
+  recommended, `12 GB` available RAM headroom), and `~30 GB` installed footprint
+  (`~16.4 GB` weight download). CPU execution, Windows, macOS, and ARM64 are
+  marked `Unsupported` with zero silent downgrade.
+- **CUDA operators & licence boundaries:** Pin definitions live in
+  `backend/requirements.trellis2-linux-cuda.txt` (`torch==2.6.0+cu124`,
+  `flash-attn==2.7.3`, `nvdiffrast@v0.4.0`, `nvdiffrec`, `CuMesh`, `FlexGEMM`,
+  and `o-voxel`). While TRELLIS.2 source and 4B weights are MIT-licensed,
+  `nvdiffrast` carries the non-commercial NVIDIA Source Code License, image
+  conditioning uses Meta DINOv3 (`facebook/dinov3-vitl16-pretrain-lvd1689m`),
+  and upstream automatic background removal uses `briaai/RMBG-2.0` (`CC-BY-NC 4.0`,
+  bypassed when Sculpt supplies a foreground mask).
+- **Truthful material reporting & validation status:** `o_voxel.postprocess.to_glb`
+  outputs `baseColorTexture` (`diffuse_color`), `metallicRoughnessTexture`
+  (`roughness`, `metallic`), and vertex normals without a separate tangent-space
+  normal map; `trellis2.json` therefore declares `claimsPbr: false` and the
+  worker inspects exported GLBs directly. Because no physical Linux x64 24 GB+
+  NVIDIA GPU is present on the development host, live TRELLIS.2 CUDA inference,
+  operator compilation, memory profiling, and exported GLB verification on real
+  hardware remain **Experimental / unverified**.
 
 ## Upstream model download policy
 

@@ -4,6 +4,7 @@ use super::engines::{
     ResourceThresholds, TargetValidationStatus,
 };
 use super::hardware::{BackendProbeStatus, HardwareProfile};
+use super::models::{ModelInstallState, ModelInstallStatus};
 use super::python::BackendStatus;
 use serde::{Deserialize, Serialize};
 
@@ -91,6 +92,11 @@ fn engine_metadata(id: &str) -> (&'static str, &'static str, &'static str) {
             "Reconstruct a single object with geometry and vertex colors.",
             "PyTorch / Metal",
         ),
+        "trellis-2" => (
+            "Local reconstruction · Experimental",
+            "High-resolution 4B O-Voxel reconstruction with colour, roughness, and metallic textures.",
+            "PyTorch / CUDA (O-Voxel)",
+        ),
         "demo" => (
             "Procedural sample · No AI",
             "Explore the viewport with a sample sculpture. Does not reconstruct your image.",
@@ -132,6 +138,7 @@ fn resolve_install_state(
     compatibility_status: CompatibilityStatus,
     candidate_target: Option<&super::engines::EngineTarget>,
     runtime: Option<&BackendStatus>,
+    model_statuses: &[ModelInstallStatus],
 ) -> EngineInstallState {
     if !manifest.implemented {
         return EngineInstallState::Unavailable;
@@ -147,6 +154,21 @@ fn resolve_install_state(
     }
     if compatibility_status == CompatibilityStatus::RuntimeMissing {
         return EngineInstallState::RepairRequired;
+    }
+    if manifest.model_download.as_ref().is_some_and(|d| d.opt_in) {
+        return match model_statuses
+            .iter()
+            .find(|status| status.engine_id == manifest.id)
+            .map(|status| status.state)
+        {
+            Some(ModelInstallState::Installed) => EngineInstallState::Installed,
+            Some(ModelInstallState::Partial | ModelInstallState::RepairRequired) => {
+                EngineInstallState::RepairRequired
+            }
+            Some(ModelInstallState::NotRequired) => EngineInstallState::NotRequired,
+            Some(ModelInstallState::Unavailable) => EngineInstallState::Unavailable,
+            Some(ModelInstallState::NotInstalled) | None => EngineInstallState::NotInstalled,
+        };
     }
     let Some(status) = runtime else {
         return EngineInstallState::NotInstalled;
@@ -170,20 +192,30 @@ fn resolve_install_state(
 
 #[cfg(test)]
 pub fn engines(profile: &HardwareProfile) -> Vec<EngineProfile> {
-    engines_with_runtime(profile, None)
+    engines_with_state(profile, None, &[])
 }
 
+#[cfg(test)]
 pub fn engines_with_runtime(
     profile: &HardwareProfile,
     runtime: Option<&BackendStatus>,
 ) -> Vec<EngineProfile> {
-    build_profiles(profile, manifests(), runtime)
+    engines_with_state(profile, runtime, &[])
+}
+
+pub fn engines_with_state(
+    profile: &HardwareProfile,
+    runtime: Option<&BackendStatus>,
+    model_statuses: &[ModelInstallStatus],
+) -> Vec<EngineProfile> {
+    build_profiles(profile, manifests(), runtime, model_statuses)
 }
 
 fn build_profiles(
     profile: &HardwareProfile,
     all_manifests: &[EngineManifest],
     runtime: Option<&BackendStatus>,
+    model_statuses: &[ModelInstallStatus],
 ) -> Vec<EngineProfile> {
     let evaluations: Vec<super::engines::EngineEvaluation> = all_manifests
         .iter()
@@ -224,9 +256,17 @@ fn build_profiles(
                 } else {
                     compatibility = "unsupported".into();
                 }
+            } else if manifest.id == "trellis-2" {
+                if eval.compatibility_status == CompatibilityStatus::Experimental
+                    || eval.compatibility_status == CompatibilityStatus::CompatibleUnverified
+                {
+                    compatibility = "available".into();
+                } else {
+                    compatibility = "unsupported".into();
+                }
             }
 
-            let subtitle = if manifest.id == "triposr" {
+            let subtitle = if manifest.id == "triposr" || manifest.id == "trellis-2" {
                 match eval.compatibility_status {
                     CompatibilityStatus::Supported => "Local reconstruction · Validated",
                     CompatibilityStatus::Experimental
@@ -252,6 +292,7 @@ fn build_profiles(
                 eval.compatibility_status,
                 eval.candidate_target.as_ref(),
                 runtime,
+                model_statuses,
             );
 
             let reason = if manifest.id == "demo" {
@@ -357,9 +398,23 @@ mod tests {
     #[test]
     fn m4_recommends_implemented_adapter_without_fake_future_entries() {
         let profiles = engines(&m4());
-        assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles.len(), 3);
         assert!(profiles.iter().all(|p| p.implemented));
-        assert!(profiles.iter().all(|p| p.id != "trellis-2"));
+
+        let trellis2 = profiles
+            .iter()
+            .find(|p| p.id == "trellis-2")
+            .expect("trellis-2");
+        assert!(trellis2.implemented);
+        assert_eq!(
+            trellis2.compatibility_status,
+            CompatibilityStatus::Unsupported
+        );
+        assert_eq!(trellis2.install_state, EngineInstallState::Unavailable);
+        assert!(trellis2
+            .model_download
+            .as_ref()
+            .is_some_and(|d| d.opt_in && d.upstream_host == "huggingface.co"));
 
         assert_eq!(profiles[0].compatibility, "recommended");
         assert_eq!(
@@ -828,7 +883,7 @@ mod tests {
             notes: Some("Test note".into()),
         };
 
-        let profiles = build_profiles(&m4(), &[pbr_prompt_manifest], None);
+        let profiles = build_profiles(&m4(), &[pbr_prompt_manifest], None, &[]);
         assert_eq!(profiles.len(), 1);
         assert_eq!(
             profiles[0].supported_inputs,
@@ -839,5 +894,90 @@ mod tests {
         assert_eq!(profiles[0].license_identifier, "Apache-2.0");
         assert_eq!(profiles[0].known_limits, vec!["Test limit"]);
         assert_eq!(profiles[0].notes.as_deref(), Some("Test note"));
+    }
+
+    #[test]
+    fn opt_in_trellis2_install_state_is_independent_of_triposr_runtime() {
+        let linux_48gb = HardwareProfile {
+            os: "Ubuntu".into(),
+            os_version: "22.04.5 LTS".into(),
+            architecture: "x86_64".into(),
+            chip: "AMD Ryzen 9 7950X".into(),
+            gpu: "NVIDIA RTX 6000 Ada".into(),
+            memory_gb: 64.0,
+            available_memory_gb: Some(48.0),
+            unified_memory: false,
+            is_apple_silicon: false,
+            compute_backends: vec!["CUDA".into(), "CPU".into()],
+            detection_source: "native".into(),
+            storage_gb: Some(1000.0),
+            free_storage_gb: Some(300.0),
+            cpu_cores: Some(16),
+            gpu_adapters: vec![super::super::hardware::GpuAdapterInfo {
+                name: "NVIDIA RTX 6000 Ada".into(),
+                vendor: super::super::hardware::AdapterVendor::Nvidia,
+                dedicated_vram_gb: Some(48.0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let triposr_ready = BackendStatus {
+            installed: true,
+            engine: "TripoSR".into(),
+            runtime_path: "/runtime".into(),
+            message: "Ready".into(),
+            mps_available: false,
+            cuda_available: true,
+            torch_version: Some("2.8.0+cu126".into()),
+            cuda_version: Some("12.6".into()),
+            cuda_device_name: Some("NVIDIA RTX 6000 Ada".into()),
+            runtime_profile: Some("linux-x64-cuda".into()),
+            python_platform: Some("linux-x86_64".into()),
+            recommended_quality: "high".into(),
+            qualities: serde_json::json!([]),
+            state: "ready".into(),
+            download_cache_bytes: 0,
+        };
+
+        // Even with TripoSR ready, opt-in TRELLIS.2 stays NotInstalled until its own models are installed
+        let profiles = engines_with_state(&linux_48gb, Some(&triposr_ready), &[]);
+        let trellis2 = profiles.iter().find(|p| p.id == "trellis-2").unwrap();
+        assert_eq!(trellis2.compatibility, "available");
+        assert_eq!(
+            trellis2.compatibility_status,
+            CompatibilityStatus::Experimental
+        );
+        assert_eq!(trellis2.install_state, EngineInstallState::NotInstalled);
+
+        let installed_status = ModelInstallStatus {
+            engine_id: "trellis-2".into(),
+            opt_in: true,
+            state: ModelInstallState::Installed,
+            upstream_host: Some("huggingface.co".into()),
+            upstream_repository: Some("microsoft/TRELLIS.2-4B".into()),
+            model_revision: None,
+            weight_download_bytes: None,
+            license_identifier: "MIT".into(),
+            weight_license_identifier: Some("MIT".into()),
+            installed_bytes: 1024,
+            partial_bytes: 0,
+            can_resume: false,
+            hash_verified: true,
+            verified_artifacts: vec![],
+            missing_artifacts: vec![],
+            damaged_artifacts: vec![],
+            unverified_artifacts: vec![],
+            message: "Installed".into(),
+        };
+        let installed_profiles =
+            engines_with_state(&linux_48gb, Some(&triposr_ready), &[installed_status]);
+        let installed_trellis2 = installed_profiles
+            .iter()
+            .find(|p| p.id == "trellis-2")
+            .unwrap();
+        assert_eq!(
+            installed_trellis2.install_state,
+            EngineInstallState::Installed
+        );
     }
 }

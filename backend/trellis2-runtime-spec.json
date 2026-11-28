@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "engine": "TRELLIS.2",
+  "engineId": "trellis-2",
+  "sourceRepository": "microsoft/TRELLIS.2",
+  "sourceRevision": "75fbf0183001ed9876c8dbb35de6b68552ee08bd",
+  "modelRepository": "microsoft/TRELLIS.2-4B",
+  "modelRevision": "af44b45f2e35a493886929c6d786e563ec68364d",
+  "auxiliaryModels": {
+    "sparseStructureDecoder": {
+      "repository": "microsoft/TRELLIS-image-large",
+      "revision": "25e0d31ffbebe4b5a97464dd851910efc3002d96",
+      "file": "ckpts/ss_dec_conv3d_16l8_fp16.safetensors",
+      "license": "MIT"
+    },
+    "imageConditioning": {
+      "repository": "facebook/dinov3-vitl16-pretrain-lvd1689m",
+      "license": "Meta DINOv3 License (review upstream terms before distribution)"
+    },
+    "backgroundRemoval": {
+      "repository": "briaai/RMBG-2.0",
+      "license": "CC-BY-NC-4.0 (non-commercial; bypassed when Sculpt supplies foreground alpha)"
+    }
+  },
+  "targetPlatform": "linux-x64-cuda",
+  "cudaToolkitRecommended": "12.4",
+  "torchVersion": "2.6.0+cu124",
+  "minimumVramGb": 24.0,
+  "minimumRamGb": 32.0,
+  "requiredOperators": [
+    "torch",
+    "trellis2",
+    "o_voxel",
+    "nvdiffrast",
+    "cumesh",
+    "flex_gemm",
+    "flash_attn"
+  ],
+  "artifacts": {
+    "models/trellis-2/ckpts/ss_flow_img_dit_1_3B_64_bf16.safetensors": "ca01377c485bec418076d38ee80166d32dc776d744f2553b835cba1e97a7abf6",
+    "models/trellis-2/ckpts/shape_enc_next_dc_f16c32_fp16.safetensors": "f37c5ff5b983b68e9946060000f09bc131f3e84318a2c8b7430a81e4b4636c41",
+    "models/trellis-2/ckpts/shape_dec_next_dc_f16c32_fp16.safetensors": "e3b718d3e43e4f8780e9a24ac6fff231811a67e3b058e336e10fe654c911d581",
+    "models/trellis-2/ckpts/slat_flow_img2shape_dit_1_3B_512_bf16.safetensors": "ec5e0917ef9b7e25ad51dffc7d19687a42019871f94239f2fa7f86264c55b70f",
+    "models/trellis-2/ckpts/slat_flow_img2shape_dit_1_3B_1024_bf16.safetensors": "07cd0596f634c5adc1890023d16023afc5eed02fb84b22bb23aff5bf0030fbbd",
+    "models/trellis-2/ckpts/tex_enc_next_dc_f16c32_fp16.safetensors": "dd109f75f84b90fa411554ed6b0e4a87f430841163156fc0ebda2ebdc4752493",
+    "models/trellis-2/ckpts/tex_dec_next_dc_f16c32_fp16.safetensors": "97ea69addea2ecd9312910f5f548234665eef51c088386180b7cd5b258645e3c",
+    "models/trellis-2/ckpts/slat_flow_imgshape2tex_dit_1_3B_512_bf16.safetensors": "8371aa1c5d13be79dcd5ddfd2cf3835e902e204dc34427169a1c702828e1a94d",
+    "models/trellis-2/ckpts/slat_flow_imgshape2tex_dit_1_3B_1024_bf16.safetensors": "580401269059a339b8318ab9ced459a13ba63391721c83a6c383198c29e77686",
+    "models/trellis-2/ckpts/ss_dec_conv3d_16l8_fp16.safetensors": "1c76d4a40519aa2d711cc263a8404105231ac26db31d946bed48b84fee79009a"
+  },
+  "qualities": [
+    {
+      "id": "draft",
+      "pipelineType": "512",
+      "textureSize": 2048,
+      "decimationTarget": 250000,
+      "estimatedVramGb": 24.0,
+      "estimatedMemoryGb": 14.0,
+      "minimumAvailableGb": 10.0,
+      "recommendedRamGb": 32
+    },
+    {
+      "id": "balanced",
+      "pipelineType": "512",
+      "textureSize": 2048,
+      "decimationTarget": 500000,
+      "estimatedVramGb": 24.0,
+      "estimatedMemoryGb": 16.0,
+      "minimumAvailableGb": 12.0,
+      "recommendedRamGb": 64
+    },
+    {
+      "id": "high",
+      "pipelineType": "1024",
+      "textureSize": 4096,
+      "decimationTarget": 1000000,
+      "estimatedVramGb": 24.0,
+      "estimatedMemoryGb": 20.0,
+      "minimumAvailableGb": 16.0,
+      "recommendedRamGb": 64
+    }
+  ]
+}
