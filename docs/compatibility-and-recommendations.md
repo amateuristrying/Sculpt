@@ -35,11 +35,19 @@ Sculpt evaluates local inference compatibility using strict separation of concer
 | `runtime_missing` | Target is supported, but local Python virtual environment, dependencies, or model weights require installation or repair. | Available with setup/repair prompt. |
 | `unsupported` | No compatible target exists for this OS/architecture, compute backend is absent, or engine adapter is unimplemented. | Disabled with clear explanation. |
 
-### 2.2 Recommendation Tiers (`compatibility`)
+### 2.2 Recommendation Tiers (`compatibility`) and Task-Aware Policy
 
-- **`recommended`:** The primary suggested engine for the detected device. On validated Apple Silicon hardware with $\ge 16\text{ GB}$ RAM, TripoSR is recommended. When no AI engine is validated for the current machine, the zero-dependency Workspace Demo is elevated to `recommended`.
-- **`available`:** The engine can execute on this machine (as a secondary supported adapter, an unverified candidate, or an experimental target), but is not the primary recommendation.
+- **`recommended`:** The primary suggested engine for the selected task (`GenerationTask`: `image_to_3d`, `image_and_prompt`, `text_to_3d`, or `text_to_image_to_3d`) and detected device. On validated Apple Silicon hardware with $\ge 16\text{ GB}$ RAM, TripoSR is recommended for `image_to_3d`. When no AI engine is validated for `image_to_3d` on the current machine, the zero-dependency Workspace Demo is elevated to `recommended`.
+- **Task + Device Alignment:** Recommendations depend on declared task capability (`promptCapabilities.workflows`) and validated hardware compatibility (`Supported` > `CompatibleUnverified` > `Experimental`, GPU before CPU) — never merely whether weights happen to be installed on disk. For prompt-based tasks (`image_and_prompt`, `text_to_3d`, `text_to_image_to_3d`), image-only engines (including TripoSR, TRELLIS.2, trellis.cpp, and Workspace Demo) are never recommended; if no compatible engine supports that prompt task on the device, no engine receives `recommended`.
+- **`available`:** The engine can execute on this machine (as a secondary supported adapter, an unverified candidate, or an experimental target), but is not the primary recommendation for the active task.
 - **`unsupported`:** The engine cannot run due to missing backends, insufficient resources, or missing implementation.
+
+### 2.3 Prompt Capability & Local Template Policy
+
+- **Explicit Workflow Declarations:** Every engine descriptor declares `promptCapabilities` with supported `workflows` (`image_only`, `image_prompt`, `text_only`, `multi_stage`), capability booleans (`supportsPromptConditioning`, `supportsTextOnly`, `supportsMultiStage`, `textToImageTo3dExperimental`, `localTemplatesSupported`), and optional `multiStagePipeline` disclosures.
+- **No Decorative or No-Op Prompt Controls:** Prompt inputs and local templates appear in the Workspace **only** when the active engine and workflow genuinely consume prompts. Both the Rust host (`validate_request_prompt_policy` / `library::validate_request`) and image-only workers reject any prompt payload on `image_only` engines (`triposr`, `trellis-2`, `trellis-cpp`, `demo`).
+- **Strictly Local Deterministic Templates:** When an engine declares prompt support, optional local templates (`Subject`, `Shape`, `Materials`, `Viewpoint`, `Exclusions`) compose deterministically on-device (`src/harness/promptTemplates.ts`), preserve both `originalPrompt` and `composedPrompt` in `GenerationRequest` and the local library (`library.json`), and allow one-click **Revert to original** without cloud LLM calls or network uploads.
+- **Experimental Text-to-Image-to-3D:** Any `multi_stage` text-to-image-to-3D pipeline must declare `textToImageTo3dExperimental: true`, disclose all local stage models and resource notes, and require explicit experimental opt-in (`allowExperimental: true`). Image-to-3D remains the primary workflow.
 
 ---
 
@@ -232,6 +240,12 @@ pub struct EngineProfile {
     #[serde(default)]
     pub supported_inputs: Vec<InputModality>,
     #[serde(default)]
+    pub prompt_capabilities: PromptCapabilities,
+    #[serde(default = "default_true_bool")]
+    pub task_compatible: bool,
+    #[serde(default)]
+    pub supported_tasks: Vec<GenerationTask>,
+    #[serde(default)]
     pub material_capabilities: MaterialCapabilities,
     #[serde(default)]
     pub capabilities: EngineCapabilities,
@@ -323,6 +337,9 @@ export interface EngineProfile {
   licenseIdentifier?: string
   engineRevision?: string | null
   supportedInputs?: InputModality[]
+  promptCapabilities?: PromptCapabilities
+  taskCompatible?: boolean
+  supportedTasks?: GenerationTask[]
   materialCapabilities?: MaterialCapabilities
   capabilities?: EngineCapabilities
   resourceThresholds?: ResourceThresholds | null

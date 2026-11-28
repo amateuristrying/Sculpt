@@ -9,7 +9,22 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptTemplateSelection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materials: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclusions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GenerationRequest {
     pub engine_id: String,
@@ -32,6 +47,14 @@ pub struct GenerationRequest {
     pub allow_experimental: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_cpu_fallback: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<super::engines::PromptWorkflowMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composed_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_template: Option<PromptTemplateSelection>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -86,10 +109,11 @@ pub enum BackgroundMode {
     Keep,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GeometryQuality {
     Draft,
+    #[default]
     Balanced,
     High,
 }
@@ -268,6 +292,7 @@ mod tests {
             refinement: None,
             allow_experimental: false,
             allow_cpu_fallback: false,
+            ..Default::default()
         };
         let result = tauri::async_runtime::block_on(MockRuntime.generate(request, context));
         assert_eq!(result.unwrap_err(), "Generation cancelled");

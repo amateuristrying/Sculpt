@@ -309,7 +309,7 @@ impl Library {
         }
         if let Some(source_id) = &request.source_id {
             self.source(source_id)?;
-        } else if request.engine_id != "demo" {
+        } else if !allows_prompt_without_source(&request) {
             return Err("Import an image before generating".into());
         }
         if let Some(hash) = &request.mask_sha256 {
@@ -396,12 +396,11 @@ impl Library {
             return Err("A completed generation cannot change state".into());
         }
         let artifact = if asset.as_ref().is_some_and(|asset| !asset.simulated) {
-            let source_id = old
-                .request
-                .source_id
-                .as_deref()
-                .ok_or("The job has no source image")?;
-            self.source(source_id)?;
+            if let Some(source_id) = old.request.source_id.as_deref() {
+                self.source(source_id)?;
+            } else if !allows_prompt_without_source(&old.request) {
+                return Err("The job has no source image".into());
+            }
             let path = self.mesh_path(id)?;
             let bytes = assets::read_valid_glb(&path)?;
             #[cfg(unix)]
@@ -606,7 +605,7 @@ fn validate_snapshot(snapshot: &Snapshot) -> Result<(), String> {
             if !snapshot.sources.contains_key(source_id) {
                 return Err("A saved generation refers to an unknown source".into());
             }
-        } else if job.request.engine_id != "demo" {
+        } else if !allows_prompt_without_source(&job.request) {
             return Err("A saved reconstruction has no source image".into());
         }
         if job.error.as_ref().is_some_and(|error| error.len() > 32_768) {
@@ -670,6 +669,17 @@ fn validate_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn allows_prompt_without_source(request: &GenerationRequest) -> bool {
+    request.engine_id == "demo"
+        || (matches!(
+            request.workflow,
+            Some(
+                super::engines::PromptWorkflowMode::TextOnly
+                    | super::engines::PromptWorkflowMode::MultiStage
+            )
+        ) && (request.original_prompt.is_some() || request.composed_prompt.is_some()))
+}
+
 fn validate_request(request: &GenerationRequest) -> Result<(), String> {
     if request.engine_id.is_empty()
         || request.engine_id.len() > 128
@@ -686,6 +696,46 @@ fn validate_request(request: &GenerationRequest) -> Result<(), String> {
         if request.source_id.is_none() {
             return Err("A mask requires a source image".into());
         }
+    }
+    if let Some(raw) = &request.original_prompt {
+        if raw.trim().is_empty() || raw.len() > 4096 {
+            return Err("Invalid original prompt".into());
+        }
+    }
+    if let Some(composed) = &request.composed_prompt {
+        if composed.trim().is_empty() || composed.len() > 8192 {
+            return Err("Invalid composed prompt".into());
+        }
+    }
+    if let Some(template) = &request.prompt_template {
+        for field in [
+            template.subject.as_deref(),
+            template.shape.as_deref(),
+            template.materials.as_deref(),
+            template.viewpoint.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if field.trim().is_empty() || field.len() > 256 {
+                return Err("Invalid prompt template field".into());
+            }
+        }
+        if template.exclusions.len() > 16
+            || template
+                .exclusions
+                .iter()
+                .any(|item| item.trim().is_empty() || item.len() > 256)
+        {
+            return Err("Invalid prompt template exclusions".into());
+        }
+    }
+    if request.workflow == Some(super::engines::PromptWorkflowMode::ImageOnly)
+        && (request.original_prompt.is_some()
+            || request.composed_prompt.is_some()
+            || request.prompt_template.is_some())
+    {
+        return Err("Image-only workflow cannot include text prompts".into());
     }
     if request.refinement.is_some() != request.parent_asset_id.is_some() {
         return Err("Refinement settings require a completed parent asset".into());
@@ -994,6 +1044,7 @@ mod tests {
             parent_asset_id: None,
             allow_experimental: false,
             allow_cpu_fallback: false,
+            ..Default::default()
         }
     }
     fn asset(job: &str, simulated: bool) -> GeneratedAsset {
@@ -1647,5 +1698,110 @@ mod tests {
 
         drop(recovered);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn library_preserves_raw_and_composed_prompts_and_rejects_image_only_prompts() {
+        let root = std::env::temp_dir().join(format!("sculpt-prompt-lib-{}", uuid::Uuid::new_v4()));
+        let mut library = Library::open(root.clone()).unwrap();
+        let src = source(&mut library);
+
+        // 1. Image-only workflow with prompt must be rejected
+        let invalid_img_only = GenerationRequest {
+            workflow: Some(super::super::engines::PromptWorkflowMode::ImageOnly),
+            original_prompt: Some("ceramic teapot".into()),
+            ..request(Some(&src))
+        };
+        assert!(library.begin_job(&id(), invalid_img_only).is_err());
+
+        // 2. Image+Prompt preserves both raw and composed prompts + template selections across reopen
+        let job_id = id();
+        let req = GenerationRequest {
+            engine_id: "prompt-engine".into(),
+            image_name: "banana.png".into(),
+            source_id: Some(src.id.clone()),
+            mask_sha256: None,
+            geometry: GeometryQuality::Balanced,
+            background: BackgroundMode::Auto,
+            parent_asset_id: None,
+            refinement: None,
+            allow_experimental: false,
+            allow_cpu_fallback: false,
+            workflow: Some(super::super::engines::PromptWorkflowMode::ImagePrompt),
+            original_prompt: Some("glazed ceramic owl".into()),
+            composed_prompt: Some(
+                "glazed ceramic owl, Single isolated object, Matte painted ceramic. Avoid: background clutter"
+                    .into(),
+            ),
+            prompt_template: Some(super::super::runtime::PromptTemplateSelection {
+                subject: Some("Single isolated object".into()),
+                shape: None,
+                materials: Some("Matte painted ceramic".into()),
+                viewpoint: None,
+                exclusions: vec!["background clutter".into()],
+            }),
+        };
+        library.begin_job(&job_id, req).unwrap();
+        write_mesh(&library, &job_id);
+        library
+            .finish_job(&job_id, Ok(asset(&job_id, false)), false)
+            .unwrap();
+
+        // 3. Text-only / multi-stage experimental job without source_id succeeds and persists
+        let t2i_id = id();
+        let t2i_req = GenerationRequest {
+            engine_id: "t2i-3d".into(),
+            image_name: "ceramic teapot".into(),
+            source_id: None,
+            mask_sha256: None,
+            geometry: GeometryQuality::Balanced,
+            background: BackgroundMode::Auto,
+            parent_asset_id: None,
+            refinement: None,
+            allow_experimental: true,
+            allow_cpu_fallback: false,
+            workflow: Some(super::super::engines::PromptWorkflowMode::MultiStage),
+            original_prompt: Some("ceramic teapot".into()),
+            composed_prompt: Some("ceramic teapot, Clean closed silhouette".into()),
+            prompt_template: None,
+        };
+        library.begin_job(&t2i_id, t2i_req).unwrap();
+        write_mesh(&library, &t2i_id);
+        library
+            .finish_job(&t2i_id, Ok(asset(&t2i_id, false)), false)
+            .unwrap();
+        drop(library);
+
+        let reopened = Library::open(root.clone()).unwrap();
+        let saved_img_prompt = reopened.job(&job_id).unwrap();
+        assert_eq!(
+            saved_img_prompt.request.workflow,
+            Some(super::super::engines::PromptWorkflowMode::ImagePrompt)
+        );
+        assert_eq!(
+            saved_img_prompt.request.original_prompt.as_deref(),
+            Some("glazed ceramic owl")
+        );
+        assert_eq!(
+            saved_img_prompt.request.composed_prompt.as_deref(),
+            Some("glazed ceramic owl, Single isolated object, Matte painted ceramic. Avoid: background clutter")
+        );
+        assert_eq!(
+            saved_img_prompt
+                .request
+                .prompt_template
+                .as_ref()
+                .and_then(|t| t.materials.as_deref()),
+            Some("Matte painted ceramic")
+        );
+        let saved_t2i = reopened.job(&t2i_id).unwrap();
+        assert_eq!(
+            saved_t2i.request.workflow,
+            Some(super::super::engines::PromptWorkflowMode::MultiStage)
+        );
+        assert!(saved_t2i.request.source_id.is_none());
+
+        drop(reopened);
+        let _ = fs::remove_dir_all(root);
     }
 }

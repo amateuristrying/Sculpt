@@ -6,6 +6,7 @@ import {
   formatMaterialSummary,
   formatOutputFormats,
   formatTargetValidation,
+  formatWorkflowSummary,
   resolveEngineInstallState,
   supportsTextPrompt,
 } from '../harness/engineCatalog'
@@ -37,7 +38,9 @@ export default function EngineDetails({
 }) {
   const installState = resolveEngineInstallState(engine, backend)
   const inputs = formatInputModes(engine.supportedInputs)
+  const workflows = formatWorkflowSummary(engine)
   const promptSupported = supportsTextPrompt(engine)
+  const multiStagePipeline = engine.promptCapabilities?.multiStagePipeline
   const material = formatMaterialSummary(engine.materialCapabilities)
   const outputs = formatOutputFormats(engine.capabilities?.supportedOutputFormats)
   const preflight = engine.resourcePreflight
@@ -81,6 +84,10 @@ export default function EngineDetails({
               <MessageSquare size={12} />
               <span>{inputs.join(', ')} ({promptSupported ? 'Text prompt supported' : 'No text prompt'})</span>
             </dd>
+          </div>
+          <div>
+            <dt>Workflows</dt>
+            <dd>{workflows.join(', ')}{engine.promptCapabilities?.localTemplatesSupported ? ' · Local prompt templates' : ''}</dd>
           </div>
           <div>
             <dt>Materials &amp; PBR</dt>
@@ -174,6 +181,21 @@ export default function EngineDetails({
               ))}
             </div>
             {modelDownload?.licenseNotes && <p className="engine-license-note">{modelDownload.licenseNotes}</p>}
+          </div>
+        )}
+
+        {multiStagePipeline && (
+          <div className="engine-details-section">
+            <strong>Experimental multi-stage pipeline ({multiStagePipeline.label})</strong>
+            <div className="engine-target-list">
+              {multiStagePipeline.disclosedModels.map((modelName) => (
+                <span key={modelName} className="engine-target-pill experimental">Local model: {modelName}</span>
+              ))}
+              {multiStagePipeline.stages.map((stageName) => (
+                <span key={stageName} className="engine-target-pill">{stageName}</span>
+              ))}
+            </div>
+            {multiStagePipeline.resourceNote && <p className="engine-license-note">{multiStagePipeline.resourceNote}</p>}
           </div>
         )}
 

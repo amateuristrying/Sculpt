@@ -409,6 +409,15 @@ pub fn run_trellis_cpp(
     if request.refinement.is_some() {
         return Err("Cached-scene refinement is not supported for trellis.cpp yet.".into());
     }
+    if request.original_prompt.is_some()
+        || request.composed_prompt.is_some()
+        || request.prompt_template.is_some()
+        || request
+            .workflow
+            .is_some_and(|w| w != engines::PromptWorkflowMode::ImageOnly)
+    {
+        return Err("trellis.cpp only supports single-image reconstruction and does not accept text prompts.".into());
+    }
     if device == "cpu" && !request.allow_cpu_fallback {
         return Err(
             "trellis.cpp CPU execution requires explicit user confirmation. Sculpt never silently falls back to CPU."
@@ -763,6 +772,7 @@ mod tests {
             refinement: None,
             allow_experimental: true,
             allow_cpu_fallback: false,
+            ..Default::default()
         };
 
         let (ctx_cpu, _) = test_context("tcpp-cpu");
@@ -1057,6 +1067,36 @@ mod tests {
             assert!(verify_native_cli_architecture(&x64_exe).is_err());
         }
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn trellis_cpp_rejects_prompts_before_launching_cli() {
+        let root =
+            std::env::temp_dir().join(format!("sculpt-tcpp-noprompt-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("src.png");
+        fs::write(&source, b"img").unwrap();
+        let req = GenerationRequest {
+            engine_id: "trellis-cpp".into(),
+            image_name: "src.png".into(),
+            original_prompt: Some("teapot".into()),
+            composed_prompt: Some("teapot".into()),
+            ..Default::default()
+        };
+        let (ctx, _) = test_context("tcpp-noprompt");
+        let err = run_trellis_cpp(
+            &root,
+            &source,
+            "abc",
+            &root.join("job"),
+            req,
+            ctx,
+            "vulkan",
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("does not accept text prompts"));
         let _ = fs::remove_dir_all(&root);
     }
 }

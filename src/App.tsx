@@ -12,8 +12,9 @@ import Viewport, { type AssetMetadata, type ViewportApi, type ViewportMode } fro
 import { readMask, backendStatus, installRuntime, repairRuntime, uninstallRuntime, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, readSource, listGenerationJobs, detectHardware, generate, refine, getEngines, saveGlb, saveGeneratedGlb, saveGeneratedStl } from './harness';
 import { parseGeneratedGlb, type ImportedAsset } from './geometry/importedAsset';
 import { canResumeWorkspace, readPreferredEngine, rememberEngine } from './harness/startup';
-import { engineStatusBadges, formatBytesGb, formatInputModes, formatMaterialSummary, supportsTextPrompt } from './harness/engineCatalog';
-import type { MaskPreview, RefinementSettings, GenerationJob, SetupProgress, BackendStatus, EngineProfile, GeneratedAsset, GenerationProgress, HardwareProfile } from './harness/types';
+import { engineStatusBadges, formatBytesGb, formatInputModes, formatMaterialSummary, supportedWorkflows, supportsTextPrompt } from './harness/engineCatalog';
+import { composeLocalPrompt, EMPTY_PROMPT_TEMPLATE, EXCLUSION_TEMPLATES, formatWorkflowLabel, hasTemplateSelections, MATERIAL_TEMPLATES, SHAPE_TEMPLATES, SUBJECT_TEMPLATES, VIEWPOINT_TEMPLATES } from './harness/promptTemplates';
+import type { MaskPreview, RefinementSettings, GenerationJob, GenerationTask, PromptTemplateSelection, PromptWorkflowMode, SetupProgress, BackendStatus, EngineProfile, GeneratedAsset, GenerationProgress, HardwareProfile } from './harness/types';
 
 type SourceImage = { name: string; url: string; width: number; height: number; size: number; sample: boolean; sourceId?: string };
 type Quality = 'draft' | 'balanced' | 'high';
@@ -30,8 +31,13 @@ export default function App() {
   const [libraryError, setLibraryError] = useState<string | null>(null);
   const [libraryBusy, setLibraryBusy] = useState(false);
   const [engineId, setEngineId] = useState('');
+  const [task, setTask] = useState<GenerationTask>('image_to_3d');
+  const taskRef = useRef<GenerationTask>('image_to_3d');
+  taskRef.current = task;
+  const [workflow, setWorkflow] = useState<PromptWorkflowMode>('image_only');
   const [cpuConfirmed, setCpuConfirmed] = useState(false);
   const [prompt, setPrompt] = useState('');
+  const [promptTemplate, setPromptTemplate] = useState<PromptTemplateSelection>(EMPTY_PROMPT_TEMPLATE);
   const [setupError, setSetupError] = useState<string | null>(null);
   const [setupComplete, setSetupComplete] = useState(false);
   const startupPending = useRef(true);
@@ -74,11 +80,25 @@ export default function App() {
   const sourceLoadingRef = useRef(false);
   const selectedEngine = engines.find((engine) => engine.id === engineId);
   const isMac = hardware ? /mac|darwin/i.test(hardware.os) : typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
-  const reconstructionUnavailable = !!source && !source.sample && (hardware?.detectionSource !== 'native' || engineId === 'demo');
   const cpuConfirmationRequired = !!selectedEngine?.requiresCpuConfirmation;
   const resourcesInsufficient = !!selectedEngine && (selectedEngine.compatibilityStatus === 'insufficient_resources' || selectedEngine.resourcePreflight?.passed === false);
   const selectedEngineInstalled = engineId === 'demo' ? true : selectedEngine?.modelDownload?.optIn ? selectedEngine.installState === 'installed' : !!backend?.installed;
   const promptSupported = supportsTextPrompt(selectedEngine);
+  const engineWorkflows = supportedWorkflows(selectedEngine);
+  const engineWorkflowsKey = engineWorkflows.join(',');
+  const activeWorkflow: PromptWorkflowMode = engineWorkflows.includes(workflow)
+    ? workflow
+    : (engineWorkflows.find((w) => w !== 'image_only') ?? engineWorkflows[0] ?? 'image_only');
+  const promptInputActive = promptSupported && activeWorkflow !== 'image_only';
+  const workflowRequiresImage = activeWorkflow === 'image_only' || activeWorkflow === 'image_prompt';
+  const composedPromptState = composeLocalPrompt(prompt, promptTemplate);
+  const reconstructionUnavailable = !!source && !source.sample && (hardware?.detectionSource !== 'native' || engineId === 'demo');
+  const hasPromptInput = !!(composedPromptState.composedPrompt || composedPromptState.originalPrompt);
+  const canGenerateForInputs = workflowRequiresImage
+    ? !!source && !reconstructionUnavailable
+    : (!!source ? !reconstructionUnavailable : hardware?.detectionSource === 'native' && engineId !== 'demo' && hasPromptInput);
+  const localTemplatesSupported = selectedEngine?.promptCapabilities?.localTemplatesSupported ?? promptSupported;
+  const multiStagePipeline = activeWorkflow === 'multi_stage' ? selectedEngine?.promptCapabilities?.multiStagePipeline ?? null : null;
   const selectedInputs = formatInputModes(selectedEngine?.supportedInputs);
   const selectedMaterial = formatMaterialSummary(selectedEngine?.materialCapabilities);
   const selectEngine = useCallback((nextId: string) => {
@@ -86,8 +106,15 @@ export default function App() {
   }, []);
   useEffect(() => {
     setCpuConfirmed(false);
-    if (!promptSupported) setPrompt('');
-  }, [engineId, promptSupported]);
+    const workflows = (engineWorkflowsKey ? engineWorkflowsKey.split(',') : ['image_only']) as PromptWorkflowMode[];
+    if (!promptSupported) {
+      setPrompt('');
+      setPromptTemplate(EMPTY_PROMPT_TEMPLATE);
+      setWorkflow('image_only');
+    } else if (!workflows.includes(workflow)) {
+      setWorkflow(workflows.find((w) => w !== 'image_only') ?? workflows[0] ?? 'image_only');
+    }
+  }, [engineId, promptSupported, engineWorkflowsKey, workflow]);
   const notify = useCallback((message: string) => setToast(message), []);
 
   const refreshLibrary = useCallback(async () => {
@@ -100,14 +127,21 @@ export default function App() {
   }, []);
   useEffect(() => { void refreshLibrary(); }, [refreshLibrary]);
 
-  const loadHardware = useCallback(async () => {
+  const loadHardware = useCallback(async (requestedTask: GenerationTask = taskRef.current) => {
     setSetupError(null);
     try {
       const profile = await detectHardware();
-      const [catalog, status] = await Promise.all([getEngines(profile), backendStatus()]);
+      const [catalog, status] = await Promise.all([getEngines(profile, requestedTask), backendStatus()]);
       setBackend(status);
       setHardware(profile); setEngines(catalog);
-      setEngineId((current) => current || catalog.find((engine) => engine.compatibility === 'recommended')?.id || catalog.find((engine) => engine.compatibility === 'available')?.id || '');
+      setEngineId((current) => {
+        const rec = catalog.find((engine) => engine.compatibility === 'recommended')?.id;
+        if (rec && requestedTask !== 'image_to_3d') return rec;
+        if (current && catalog.some((engine) => engine.id === current && engine.compatibility !== 'unsupported')) {
+          return current;
+        }
+        return rec || catalog.find((engine) => engine.compatibility === 'available')?.id || '';
+      });
       if (startupPending.current) {
         startupPending.current = false;
         const preferred = readPreferredEngine();
@@ -117,7 +151,16 @@ export default function App() {
       }
     } catch (error) { setSetupError(error instanceof Error ? error.message : 'Hardware detection could not complete.'); }
   }, []);
-  useEffect(() => { void loadHardware(); }, [loadHardware]);
+  useEffect(() => { void loadHardware('image_to_3d'); }, [loadHardware]);
+  const handleSelectTask = useCallback((nextTask: GenerationTask) => {
+    setTask(nextTask);
+    if (!hardware) return;
+    void getEngines(hardware, nextTask).then((catalog) => {
+      setEngines(catalog);
+      const recommended = catalog.find((engine) => engine.compatibility === 'recommended');
+      if (recommended) setEngineId(recommended.id);
+    }).catch((error) => setSetupError(error instanceof Error ? error.message : String(error)));
+  }, [hardware]);
   const enterWorkspace = () => {
     if (hardware?.detectionSource === 'native') rememberEngine(engineId);
     setCpuConfirmed(false);
@@ -212,13 +255,25 @@ export default function App() {
   };
 
   const startGeneration = useCallback(async () => {
-    if (!source || reconstructionUnavailable || resourcesInsufficient || (cpuConfirmationRequired && !cpuConfirmed) || abortRef.current || installAbort.current || sourceLoadingRef.current || !engineId) return;
-    if (source.sourceId && !mask && background === 'auto') { setModal('mask'); return; }
+    if (!canGenerateForInputs || resourcesInsufficient || (cpuConfirmationRequired && !cpuConfirmed) || abortRef.current || installAbort.current || sourceLoadingRef.current || !engineId) return;
+    if (source?.sourceId && !mask && background === 'auto') { setModal('mask'); return; }
     const revision = sourceRevision.current;
     const controller = new AbortController(); abortRef.current = controller;
     setGenerating(true); setJobError(null); setProgress({ jobId: '', stage: 'analyzing', progress: 0, message: STAGES[0] });
     try {
-      const result = await generate({ engineId, imageName: source.name, sourceId: source.sourceId, geometry: quality, background, maskSha256: mask?.sha256, allowExperimental: selectedEngine?.compatibilityStatus === 'experimental', allowCpuFallback: cpuConfirmationRequired ? cpuConfirmed : false }, setProgress, controller.signal);
+      const promptFields = promptInputActive
+        ? {
+            workflow: activeWorkflow,
+            ...(composedPromptState.originalPrompt ? { originalPrompt: composedPromptState.originalPrompt } : {}),
+            ...(composedPromptState.composedPrompt ? { composedPrompt: composedPromptState.composedPrompt } : {}),
+            ...(hasTemplateSelections(promptTemplate) ? { promptTemplate } : {}),
+          }
+        : {};
+      const imageName = source?.name
+        || composedPromptState.originalPrompt?.trim().slice(0, 60)
+        || composedPromptState.composedPrompt?.trim().slice(0, 60)
+        || 'Prompt asset';
+      const result = await generate({ engineId, imageName, sourceId: source?.sourceId, geometry: quality, background, maskSha256: mask?.sha256, allowExperimental: selectedEngine?.compatibilityStatus === 'experimental' || activeWorkflow === 'multi_stage', allowCpuFallback: cpuConfirmationRequired ? cpuConfirmed : false, ...promptFields }, setProgress, controller.signal);
       if (controller.signal.aborted || revision !== sourceRevision.current) return;
       const model = result.simulated ? null : await parseGeneratedGlb(await readGeneratedAsset(result.id));
       if (controller.signal.aborted || revision !== sourceRevision.current) { model?.dispose(); return; }
@@ -227,7 +282,7 @@ export default function App() {
       if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) { setProgress(null); notify('Generation cancelled. Your source image is ready when you are.'); }
       else { setProgress(null); setJobError(error instanceof Error ? error.message : String(error)); }
     } finally { setGenerating(false); abortRef.current = null; void refreshLibrary(); }
-  }, [source, mask, reconstructionUnavailable, resourcesInsufficient, cpuConfirmationRequired, cpuConfirmed, engineId, selectedEngine?.compatibilityStatus, quality, background, notify, refreshLibrary]);
+  }, [canGenerateForInputs, source, mask, resourcesInsufficient, cpuConfirmationRequired, cpuConfirmed, engineId, selectedEngine?.compatibilityStatus, quality, background, promptInputActive, activeWorkflow, composedPromptState, promptTemplate, notify, refreshLibrary]);
 
   const openJob = async (job: GenerationJob) => {
     if (abortRef.current || sourceLoadingRef.current) return;
@@ -246,6 +301,9 @@ export default function App() {
       setMask(restoredMask);
       setSource(saved ? { sourceId: saved.asset.id, name: saved.asset.name, url: saved.dataUrl, width: saved.asset.width, height: saved.asset.height, size: saved.size, sample: false } : null);
       setAsset(job.asset ?? null); setImportedAsset(model); selectEngine(job.request.engineId);
+      setWorkflow(job.request.workflow ?? 'image_only');
+      setPrompt(job.request.originalPrompt ?? '');
+      setPromptTemplate(job.request.promptTemplate ?? EMPTY_PROMPT_TEMPLATE);
       setQuality(job.request.geometry); setBackground(job.request.background ?? 'auto');
       setExportName(job.request.imageName.replace(/\.[^.]+$/, '')); setJobError(null); setProgress(null);
       setResetKey(key => key + 1); setModal(null);
@@ -273,7 +331,7 @@ export default function App() {
     } finally { setGenerating(false); abortRef.current = null; void refreshLibrary(); }
   };
 
-  const clearSource = () => { ++sourceRevision.current; sourceLoadingRef.current = false; setSourceLoading(false); setSource(null); setMask(null); setAsset(null); setImportedAsset(null); setJobError(null); setProgress(null); setPrompt(''); };
+  const clearSource = () => { ++sourceRevision.current; sourceLoadingRef.current = false; setSourceLoading(false); setSource(null); setMask(null); setAsset(null); setImportedAsset(null); setJobError(null); setProgress(null); setPrompt(''); setPromptTemplate(EMPTY_PROMPT_TEMPLATE); };
   const resetProject = () => { clearSource(); setMode('material'); setNavigationMode('orbit'); setQuality('balanced'); setBackground('auto'); setMaterialColor(COLORS[0].value); setAutoRotate(false); setGrid(true); setLightIntensity(1); setExportName('Sculpt — Loop study'); setResetKey((key) => key + 1); setModal(null); };
   const exportAsset = async (format: ExportFormat, heightMm: number) => {
     if (!viewportApi.current || exporting) return;
@@ -311,7 +369,7 @@ export default function App() {
   return <div className="app-shell" data-platform={isMac ? 'macos' : 'desktop'}>
     {modal === 'mask' && source?.sourceId && <MaskEditor sourceId={source.sourceId} background={background} initial={mask} onClose={() => setModal(null)} onSave={value => { setMask(value); setModal(null); notify('Foreground mask saved. Generate to reconstruct this selection.'); }} />}
     <div className="titlebar" data-tauri-drag-region><div className="titlebar-leading" data-tauri-drag-region><span className="titlebar-app">Sculpt</span><span className="titlebar-divider" /> <span>Local 3D studio</span></div><span className="titlebar-project" data-tauri-drag-region>{setupComplete ? source?.name.replace(/\.[^.]+$/, '') || 'Untitled project' : 'Welcome to Sculpt'}</span><span className="titlebar-status"><span className="live-dot" /> On your device</span></div>
-    {!setupComplete ? <Setup runtimeSetup={runtimeSetup} backend={backend} hardware={hardware} engines={engines} selectedEngine={engineId} onSelect={selectEngine} onContinue={enterWorkspace} error={setupError} onRetry={() => void loadHardware()} cpuConfirmed={cpuConfirmed} onConfirmCpu={setCpuConfirmed} /> : <>
+    {!setupComplete ? <Setup runtimeSetup={runtimeSetup} backend={backend} hardware={hardware} engines={engines} selectedEngine={engineId} task={task} onSelectTask={handleSelectTask} onSelect={selectEngine} onContinue={enterWorkspace} error={setupError} onRetry={() => void loadHardware()} cpuConfirmed={cpuConfirmed} onConfirmCpu={setCpuConfirmed} /> : <>
       <header className="workspace-header"><Brand compact /><nav className="workflow-nav" aria-label="Asset workflow"><button className={!asset ? 'current' : 'completed'} onClick={() => fileInput.current?.click()} disabled={generating}><span>01</span> Image</button><ChevronRight size={12} /><button className={asset ? 'current' : ''} onClick={() => { setPanelTab('stack'); setFocusViewport(false); }}><span>02</span> Geometry</button><ChevronRight size={12} /><button onClick={() => { setPanelTab('stack'); setFocusViewport(false); document.querySelector('.refine-panel')?.scrollIntoView({ block: 'nearest' }); }}><span>03</span> Refine</button><ChevronRight size={12} /><button onClick={() => setModal('export')} disabled={!viewportReady || generating}><span>04</span> Export</button></nav><div className="header-actions"><button className="hardware-button" onClick={() => setModal('hardware')}><Cpu size={14} />{hardware?.chip}<span className="live-dot" /></button><button className="export-button" onClick={() => setModal('export')} disabled={!viewportReady || generating}><ArrowDownToLine size={14} /> Export <ChevronDown size={12} /></button></div></header>
       <div className={`workspace ${focusViewport ? 'viewport-focused' : ''}`}>
         <aside className="source-panel"><div className="source-controls">
@@ -325,9 +383,52 @@ export default function App() {
             </div>
             {source ? <div className="source-file"><FileImage size={13} /><span>{source.name}</span><button className="icon-button" aria-label="Remove source image" disabled={generating} onClick={clearSource}><X size={12} /></button><small>{source.width} × {source.height} <span>·</span> {Math.max(1, Math.round(source.size / 1024)).toLocaleString()} KB</small></div> : <button className="sample-button" onClick={() => void useSample()} disabled={!viewportReady || sourceLoading}><Sparkles size={13} /> Explore the demo <ArrowRight size={12} /></button>}
           </div>
-          <div className="generation-settings"><div className="section-label">GENERATION <Settings2 size={13} /></div><label className="field-label">Geometry quality <Info size={12}><title>Controls extraction resolution. Higher quality uses more memory and takes longer.</title></Info></label><Segments options={['Draft', 'Balanced', 'High']} value={quality[0].toUpperCase() + quality.slice(1)} disabled={generating} onChange={(value) => setQuality(value.toLowerCase() as Quality)} /><div className="quality-caption">{quality === 'draft' ? 'Quick studies. A lighter mesh.' : quality === 'high' ? 'More detail. A denser mesh.' : 'A considered balance of detail and speed.'}</div><p className="quality-caption">{engineId !== 'demo' && backend?.qualities?.find(p => p.id === quality) && `Estimated working memory: ${backend.qualities.find(p => p.id === quality)!.estimatedMemoryGb} GB. ${quality === 'high' && (hardware?.memoryGb || 0) < 24 ? 'High is best on systems with 24 GB or more.' : 'Balanced is recommended on a 16 GB system.'}`}</p>{engineId !== 'demo' && selectedEngine?.resourcePreflight && <p className="quality-caption preflight-summary">{`Preflight: ${selectedEngine.resourcePreflight.headroomStatus === 'insufficient' ? 'Insufficient resources' : selectedEngine.resourcePreflight.headroomStatus === 'tight' ? 'Tight headroom' : 'Headroom OK'}${selectedEngine.resourcePreflight.ramAvailableGb != null ? ` · ${selectedEngine.resourcePreflight.ramAvailableGb} GB RAM free` : ''}${selectedEngine.resourcePreflight.storageFreeGb != null ? ` · ${selectedEngine.resourcePreflight.storageFreeGb} GB disk free` : ''}`}</p>}<label className="field-label spaced">Background</label><Segments options={['Auto remove', 'Keep']} value={background === 'auto' ? 'Auto remove' : 'Keep'} disabled={generating} onChange={value => { setBackground(value === 'Keep' ? 'keep' : 'auto'); setMask(null); }} /><p className="quality-caption">{background === 'keep' ? 'Keep preserves the background. Use a tightly cropped object on a plain background.' : 'Automatic masking works best with one clear, unobstructed object.'}</p>{source?.sourceId && !source.sample && <button className="mask-review-button" disabled={generating || !backend?.installed || sourceLoading} onClick={() => setModal('mask')}>{mask ? 'Edit foreground mask' : 'Review foreground'}<span>{mask ? '✓ Saved' : '→'}</span></button>}{promptSupported && <div className="prompt-control" aria-label="Engine prompt input"><label className="field-label spaced" htmlFor="workspace-prompt">Prompt <span className="tiny-pill">LOCAL ONLY</span></label><textarea id="workspace-prompt" value={prompt} disabled={generating} rows={2} placeholder={`Optional prompt for ${selectedEngine?.name || 'this engine'}…`} onChange={(event) => setPrompt(event.target.value)} /><p className="quality-caption">Shown because {selectedEngine?.name} supports text prompts. Prompts stay on this device.</p></div>}<label className="field-label engine-field">Engine profile <span className="tiny-pill">{engineId === 'demo' ? 'DEMO' : 'LOCAL AI'}</span></label><button className="selected-engine" onClick={() => setModal('hardware')} disabled={generating}><span className="engine-mini-icon"><Cpu size={15} /></span><span><strong>{selectedEngine?.name || 'Local simulator'}</strong><small>{selectedEngine?.subtitle || 'Sculpt Inference Harness'}</small></span><ChevronDown size={13} /></button><p className="quality-caption engine-workspace-caps">{selectedInputs.join(', ')} · {selectedMaterial.label}</p>
+          <div className="generation-settings"><div className="section-label">GENERATION <Settings2 size={13} /></div><label className="field-label">Geometry quality <Info size={12}><title>Controls extraction resolution. Higher quality uses more memory and takes longer.</title></Info></label><Segments options={['Draft', 'Balanced', 'High']} value={quality[0].toUpperCase() + quality.slice(1)} disabled={generating} onChange={(value) => setQuality(value.toLowerCase() as Quality)} /><div className="quality-caption">{quality === 'draft' ? 'Quick studies. A lighter mesh.' : quality === 'high' ? 'More detail. A denser mesh.' : 'A considered balance of detail and speed.'}</div><p className="quality-caption">{engineId !== 'demo' && backend?.qualities?.find(p => p.id === quality) && `Estimated working memory: ${backend.qualities.find(p => p.id === quality)!.estimatedMemoryGb} GB. ${quality === 'high' && (hardware?.memoryGb || 0) < 24 ? 'High is best on systems with 24 GB or more.' : 'Balanced is recommended on a 16 GB system.'}`}</p>{engineId !== 'demo' && selectedEngine?.resourcePreflight && <p className="quality-caption preflight-summary">{`Preflight: ${selectedEngine.resourcePreflight.headroomStatus === 'insufficient' ? 'Insufficient resources' : selectedEngine.resourcePreflight.headroomStatus === 'tight' ? 'Tight headroom' : 'Headroom OK'}${selectedEngine.resourcePreflight.ramAvailableGb != null ? ` · ${selectedEngine.resourcePreflight.ramAvailableGb} GB RAM free` : ''}${selectedEngine.resourcePreflight.storageFreeGb != null ? ` · ${selectedEngine.resourcePreflight.storageFreeGb} GB disk free` : ''}`}</p>}<label className="field-label spaced">Background</label><Segments options={['Auto remove', 'Keep']} value={background === 'auto' ? 'Auto remove' : 'Keep'} disabled={generating} onChange={value => { setBackground(value === 'Keep' ? 'keep' : 'auto'); setMask(null); }} /><p className="quality-caption">{background === 'keep' ? 'Keep preserves the background. Use a tightly cropped object on a plain background.' : 'Automatic masking works best with one clear, unobstructed object.'}</p>{source?.sourceId && !source.sample && <button className="mask-review-button" disabled={generating || !backend?.installed || sourceLoading} onClick={() => setModal('mask')}>{mask ? 'Edit foreground mask' : 'Review foreground'}<span>{mask ? '✓ Saved' : '→'}</span></button>}{promptSupported && <div className="prompt-control" aria-label="Engine prompt input">
+              {engineWorkflows.length > 1 && <>
+                <label className="field-label spaced" htmlFor="workspace-workflow">Workflow</label>
+                <select id="workspace-workflow" value={activeWorkflow} disabled={generating} onChange={(event) => setWorkflow(event.target.value as PromptWorkflowMode)}>
+                  {engineWorkflows.map((modeOption) => <option key={modeOption} value={modeOption}>{formatWorkflowLabel(modeOption)}</option>)}
+                </select>
+              </>}
+              {activeWorkflow === 'multi_stage' && <div className="multistage-disclosure" role="region" aria-label="Experimental multi-stage pipeline disclosure">
+                <strong>EXPERIMENTAL · TEXT → IMAGE → 3D</strong>
+                <p>Two-stage local pipeline (experimental). Image-to-3D remains the primary workflow.</p>
+                {multiStagePipeline && <>
+                  <p>{multiStagePipeline.stages.join(' → ')}</p>
+                  <p className="quality-caption">Local models: {multiStagePipeline.disclosedModels.join(', ')}{multiStagePipeline.resourceNote ? ` · ${multiStagePipeline.resourceNote}` : ''}</p>
+                </>}
+              </div>}
+              {promptInputActive && <>
+                <label className="field-label spaced" htmlFor="workspace-prompt">Prompt <span className="tiny-pill">LOCAL ONLY</span></label>
+                <textarea id="workspace-prompt" value={prompt} disabled={generating} rows={2} placeholder={`Optional prompt for ${selectedEngine?.name || 'this engine'}…`} onChange={(event) => setPrompt(event.target.value)} />
+                <p className="quality-caption">Shown because {selectedEngine?.name} supports text prompts ({formatWorkflowLabel(activeWorkflow)}). Prompts stay on this device.</p>
+                {localTemplatesSupported && <details className="prompt-templates">
+                  <summary>Local prompt templates</summary>
+                  <div className="prompt-template-grid">
+                    <label><span>Subject</span><select aria-label="Template subject" disabled={generating} value={promptTemplate.subject || ''} onChange={(e) => setPromptTemplate((prev) => ({ ...prev, subject: e.target.value || undefined }))}><option value="">None</option>{SUBJECT_TEMPLATES.map((opt) => <option key={opt} value={opt}>{opt}</option>)}</select></label>
+                    <label><span>Shape</span><select aria-label="Template shape" disabled={generating} value={promptTemplate.shape || ''} onChange={(e) => setPromptTemplate((prev) => ({ ...prev, shape: e.target.value || undefined }))}><option value="">None</option>{SHAPE_TEMPLATES.map((opt) => <option key={opt} value={opt}>{opt}</option>)}</select></label>
+                    <label><span>Materials</span><select aria-label="Template materials" disabled={generating} value={promptTemplate.materials || ''} onChange={(e) => setPromptTemplate((prev) => ({ ...prev, materials: e.target.value || undefined }))}><option value="">None</option>{MATERIAL_TEMPLATES.map((opt) => <option key={opt} value={opt}>{opt}</option>)}</select></label>
+                    <label><span>Viewpoint</span><select aria-label="Template viewpoint" disabled={generating} value={promptTemplate.viewpoint || ''} onChange={(e) => setPromptTemplate((prev) => ({ ...prev, viewpoint: e.target.value || undefined }))}><option value="">None</option>{VIEWPOINT_TEMPLATES.map((opt) => <option key={opt} value={opt}>{opt}</option>)}</select></label>
+                  </div>
+                  <div className="prompt-exclusions" role="group" aria-label="Template exclusions">
+                    <span>Exclusions</span>
+                    <div>{EXCLUSION_TEMPLATES.map((item) => {
+                      const checked = promptTemplate.exclusions.includes(item);
+                      return <label key={item} className="exclusion-check"><input type="checkbox" disabled={generating} checked={checked} onChange={(e) => setPromptTemplate((prev) => ({ ...prev, exclusions: e.target.checked ? [...prev.exclusions, item] : prev.exclusions.filter((x) => x !== item) }))} /><span>{item}</span></label>;
+                    })}</div>
+                  </div>
+                  <div className="prompt-template-actions">
+                    <button type="button" className="text-button" disabled={generating || !composedPromptState.hasTemplateAdditions} onClick={() => setPromptTemplate(EMPTY_PROMPT_TEMPLATE)}>Revert to original</button>
+                  </div>
+                </details>}
+                {(composedPromptState.hasTemplateAdditions || composedPromptState.composedPrompt) && <div className="prompt-preview" aria-label="Composed prompt preview">
+                  {composedPromptState.originalPrompt && <div><strong>Original:</strong> <span>{composedPromptState.originalPrompt}</span></div>}
+                  {composedPromptState.composedPrompt && <div><strong>Composed:</strong> <span>{composedPromptState.composedPrompt}</span></div>}
+                </div>}
+              </>}
+            </div>}<label className="field-label engine-field">Engine profile <span className="tiny-pill">{engineId === 'demo' ? 'DEMO' : 'LOCAL AI'}</span></label><button className="selected-engine" onClick={() => setModal('hardware')} disabled={generating}><span className="engine-mini-icon"><Cpu size={15} /></span><span><strong>{selectedEngine?.name || 'Local simulator'}</strong><small>{selectedEngine?.subtitle || 'Sculpt Inference Harness'}</small></span><ChevronDown size={13} /></button><p className="quality-caption engine-workspace-caps">{selectedInputs.join(', ')} · {selectedMaterial.label}</p>
           </div>
-          </div><div className="generation-bottom">{reconstructionUnavailable && <div role="status" className="generation-error"><strong>{hardware?.detectionSource === 'preview' ? 'Desktop app required' : 'Select a reconstruction engine'}</strong><p>{hardware?.detectionSource === 'preview' ? 'This browser preview cannot reconstruct your image. Open the Sculpt desktop app to generate with your local AI engine.' : 'Workspace Demo does not use your photo. Choose a supported local AI engine in the engine settings.'}</p></div>}{resourcesInsufficient && selectedEngine && <div role="status" className="generation-error"><strong>Insufficient resources</strong><p>{selectedEngine.reason}</p><button className="text-button" onClick={() => void loadHardware()}>Check again</button></div>}{!resourcesInsufficient && cpuConfirmationRequired && selectedEngine && <div role="region" aria-label="CPU fallback confirmation" className="cpu-confirmation-box"><strong>CPU fallback confirmation required</strong><p>{selectedEngine.confirmationReason || 'CPU execution is significantly slower than GPU acceleration and requires explicit confirmation.'}</p><label className="cpu-confirm-label"><input type="checkbox" checked={cpuConfirmed} onChange={(event) => setCpuConfirmed(event.target.checked)} /><span>Allow CPU fallback for this generation</span></label></div>}{jobError && <div role="alert" className="generation-error"><strong>Reconstruction stopped</strong><p>{jobError}</p><button className="text-button" onClick={() => setJobError(null)}>Dismiss</button></div>}{engineId !== 'demo' && !selectedEngineInstalled && !resourcesInsufficient && <div className="generation-error"><p>{selectedEngine?.modelDownload?.optIn ? 'Optional model weights are not installed yet. Open engine settings to install.' : backend?.message || 'Checking runtime…'}</p><button className="text-button" onClick={() => void loadHardware()}>Check again</button></div>}{generating ? <button className="primary-button generating-button" onClick={() => abortRef.current?.abort()}><LoaderCircle size={15} className="spin" /> Cancel generation <X size={13} /></button> : <button className="primary-button generate-button" disabled={!source || reconstructionUnavailable || resourcesInsufficient || (cpuConfirmationRequired && !cpuConfirmed) || !viewportReady || sourceLoading || installing || (engineId !== 'demo' && !selectedEngineInstalled)} onClick={() => void startGeneration()}><SculptMark size={16} />{sourceLoading ? 'Opening image…' : reconstructionUnavailable ? 'Reconstruction unavailable' : resourcesInsufficient ? 'Insufficient resources' : engineId === 'demo' ? 'Generate demo' : source?.sourceId && !mask && background === 'auto' ? 'Review foreground' : asset ? 'Generate again' : 'Generate 3D'}<ArrowRight size={14} /></button>}<p><LockKeyhole size={11} /> Your image stays on this device.</p></div>
+          </div><div className="generation-bottom">{reconstructionUnavailable && <div role="status" className="generation-error"><strong>{hardware?.detectionSource === 'preview' ? 'Desktop app required' : 'Select a reconstruction engine'}</strong><p>{hardware?.detectionSource === 'preview' ? 'This browser preview cannot reconstruct your image. Open the Sculpt desktop app to generate with your local AI engine.' : 'Workspace Demo does not use your photo. Choose a supported local AI engine in the engine settings.'}</p></div>}{resourcesInsufficient && selectedEngine && <div role="status" className="generation-error"><strong>Insufficient resources</strong><p>{selectedEngine.reason}</p><button className="text-button" onClick={() => void loadHardware()}>Check again</button></div>}{!resourcesInsufficient && cpuConfirmationRequired && selectedEngine && <div role="region" aria-label="CPU fallback confirmation" className="cpu-confirmation-box"><strong>CPU fallback confirmation required</strong><p>{selectedEngine.confirmationReason || 'CPU execution is significantly slower than GPU acceleration and requires explicit confirmation.'}</p><label className="cpu-confirm-label"><input type="checkbox" checked={cpuConfirmed} onChange={(event) => setCpuConfirmed(event.target.checked)} /><span>Allow CPU fallback for this generation</span></label></div>}{jobError && <div role="alert" className="generation-error"><strong>Reconstruction stopped</strong><p>{jobError}</p><button className="text-button" onClick={() => setJobError(null)}>Dismiss</button></div>}{engineId !== 'demo' && !selectedEngineInstalled && !resourcesInsufficient && <div className="generation-error"><p>{selectedEngine?.modelDownload?.optIn ? 'Optional model weights are not installed yet. Open engine settings to install.' : backend?.message || 'Checking runtime…'}</p><button className="text-button" onClick={() => void loadHardware()}>Check again</button></div>}{generating ? <button className="primary-button generating-button" onClick={() => abortRef.current?.abort()}><LoaderCircle size={15} className="spin" /> Cancel generation <X size={13} /></button> : <button className="primary-button generate-button" disabled={!canGenerateForInputs || resourcesInsufficient || (cpuConfirmationRequired && !cpuConfirmed) || !viewportReady || sourceLoading || installing || (engineId !== 'demo' && !selectedEngineInstalled)} onClick={() => void startGeneration()}><SculptMark size={16} />{sourceLoading ? 'Opening image…' : reconstructionUnavailable ? 'Reconstruction unavailable' : resourcesInsufficient ? 'Insufficient resources' : engineId === 'demo' ? 'Generate demo' : source?.sourceId && !mask && background === 'auto' ? 'Review foreground' : asset ? 'Generate again' : 'Generate 3D'}<ArrowRight size={14} /></button>}<p><LockKeyhole size={11} /> Your image stays on this device.</p></div>
           <div className="local-note"><ShieldCheck size={16} /><div><strong>A studio without a server.</strong><span>Built for your hardware.<br />Designed to stay yours.</span></div></div>
           <button className="help-button" onClick={() => setModal('help')}><HelpCircle size={14} /> A little guidance <span>?</span></button>
         </aside>

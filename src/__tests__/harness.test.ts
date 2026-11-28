@@ -835,3 +835,127 @@ describe('engine catalogue formatting and status rules', () => {
     expect(invoke).toHaveBeenCalledWith('uninstall_runtime')
   })
 })
+
+describe('prompt capability, deterministic local templates, and task recommendation policy', () => {
+  it('declares image_only on all bundled descriptors and omits demo recommendation for prompt tasks', async () => {
+    const triposrDescriptor = (await import('../../backend/engines/triposr.json')).default
+    const trellis2Descriptor = (await import('../../backend/engines/trellis2.json')).default
+    const trellisCppDescriptor = (await import('../../backend/engines/trellis-cpp.json')).default
+
+    for (const desc of [triposrDescriptor, trellis2Descriptor, trellisCppDescriptor]) {
+      expect(desc.promptCapabilities.workflows).toEqual(['image_only'])
+      expect(desc.promptCapabilities.supportsPromptConditioning).toBe(false)
+      expect(desc.promptCapabilities.supportsTextOnly).toBe(false)
+      expect(desc.promptCapabilities.supportsMultiStage).toBe(false)
+      expect(desc.promptCapabilities.localTemplatesSupported).toBe(false)
+    }
+
+    const imageCatalog = await getEngines(previewHardware, 'image_to_3d')
+    expect(imageCatalog.find((e) => e.id === 'demo')?.compatibility).toBe('recommended')
+    expect(imageCatalog.every((e) => e.taskCompatible === true)).toBe(true)
+
+    const promptCatalog = await getEngines(previewHardware, 'image_and_prompt')
+    expect(promptCatalog.some((e) => e.compatibility === 'recommended')).toBe(false)
+    expect(promptCatalog.every((e) => e.taskCompatible === false)).toBe(true)
+
+    const multiStageCatalog = await getEngines(previewHardware, 'text_to_image_to_3d')
+    expect(multiStageCatalog.some((e) => e.compatibility === 'recommended')).toBe(false)
+  })
+
+  it('forwards non-default generation task to native get_engines without changing default call', async () => {
+    vi.mocked(isTauri).mockReturnValue(true)
+    vi.mocked(invoke).mockResolvedValue([])
+    await getEngines(previewHardware, 'image_and_prompt')
+    expect(invoke).toHaveBeenCalledWith('get_engines', { profile: previewHardware, task: 'image_and_prompt' })
+  })
+
+  it('composes local prompt templates deterministically and preserves original text for revert', async () => {
+    const { composeLocalPrompt, EMPTY_PROMPT_TEMPLATE } = await import('../harness/promptTemplates')
+
+    const untouched = composeLocalPrompt('glazed ceramic owl', EMPTY_PROMPT_TEMPLATE)
+    expect(untouched.originalPrompt).toBe('glazed ceramic owl')
+    expect(untouched.composedPrompt).toBe('glazed ceramic owl')
+    expect(untouched.hasTemplateAdditions).toBe(false)
+    expect(untouched.differsFromOriginal).toBe(false)
+
+    const templated = composeLocalPrompt('glazed ceramic owl', {
+      subject: 'Single isolated object',
+      shape: 'Smooth organic curvature',
+      materials: 'Matte painted ceramic',
+      viewpoint: 'Front-three-quarter centered view',
+      exclusions: ['background clutter', 'floating fragments'],
+    })
+    expect(templated.originalPrompt).toBe('glazed ceramic owl')
+    expect(templated.composedPrompt).toBe(
+      'glazed ceramic owl, Single isolated object, Smooth organic curvature, Matte painted ceramic, Front-three-quarter centered view. Avoid: background clutter, floating fragments',
+    )
+    expect(templated.hasTemplateAdditions).toBe(true)
+    expect(templated.differsFromOriginal).toBe(true)
+
+    const reverted = composeLocalPrompt(templated.originalPrompt!, EMPTY_PROMPT_TEMPLATE)
+    expect(reverted.originalPrompt).toBe('glazed ceramic owl')
+    expect(reverted.composedPrompt).toBe('glazed ceramic owl')
+    expect(reverted.hasTemplateAdditions).toBe(false)
+  })
+
+  it('gates prompt support strictly on promptCapabilities and supportedInputs', async () => {
+    const { supportsTextPrompt, supportsTask, formatWorkflowSummary } = await import('../harness/engineCatalog')
+    const base: import('../harness/types').EngineProfile = {
+      id: 'img-only',
+      name: 'Image Only',
+      subtitle: 'Local',
+      description: 'Desc',
+      modelSizeGb: 1.8,
+      runtime: 'PyTorch',
+      compatibility: 'available',
+      compatibilityStatus: 'supported',
+      reason: 'Ready',
+      requiresConfirmation: false,
+      resourcePreflight: { passed: true, ramPassed: true, storagePassed: true, ramDetectedGb: 16, details: [] },
+      implemented: true,
+      supportedInputs: ['single_image'],
+      promptCapabilities: {
+        workflows: ['image_only'],
+        supportsPromptConditioning: false,
+        supportsTextOnly: false,
+        supportsMultiStage: false,
+        textToImageTo3dExperimental: false,
+        localTemplatesSupported: false,
+      },
+    }
+
+    expect(supportsTextPrompt(base)).toBe(false)
+    expect(supportsTask(base, 'image_to_3d')).toBe(true)
+    expect(supportsTask(base, 'image_and_prompt')).toBe(false)
+    expect(formatWorkflowSummary(base)).toEqual(['Image-only'])
+
+    const multiStageEngine: import('../harness/types').EngineProfile = {
+      ...base,
+      id: 'multi-stage',
+      supportedInputs: ['single_image', 'text_prompt'],
+      promptCapabilities: {
+        workflows: ['image_prompt', 'multi_stage'],
+        supportsPromptConditioning: true,
+        supportsTextOnly: false,
+        supportsMultiStage: true,
+        textToImageTo3dExperimental: true,
+        localTemplatesSupported: true,
+        multiStagePipeline: {
+          pipelineId: 't2i-3d',
+          label: 'Local T2I -> 3D',
+          experimental: true,
+          stages: ['1. Text-to-image', '2. Image-to-3D'],
+          disclosedModels: ['sd-local', 'triposr'],
+        },
+      },
+    }
+    expect(supportsTextPrompt(multiStageEngine)).toBe(true)
+    expect(supportsTask(multiStageEngine, 'image_and_prompt')).toBe(true)
+    expect(supportsTask(multiStageEngine, 'text_to_image_to_3d')).toBe(true)
+    expect(supportsTask(multiStageEngine, 'text_to_3d')).toBe(false)
+    expect(formatWorkflowSummary(multiStageEngine)).toEqual([
+      'Image + Prompt',
+      'Text → Image → 3D (Experimental)',
+    ])
+  })
+})

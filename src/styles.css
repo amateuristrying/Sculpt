@@ -136,4 +136,24 @@
 .dialog.dialog-wide { width: min(580px, calc(100vw - 48px)); }
 .prompt-control textarea { width: 100%; resize: vertical; min-height: 54px; color: var(--soft); background: #131616; border: 1px solid #323735; border-radius: 6px; padding: 8px 10px; font: inherit; line-height: 1.45; }
 .prompt-control textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.prompt-control select { width: 100%; color: var(--soft); background: #131616; border: 1px solid #323735; border-radius: 6px; padding: 6px 8px; font: inherit; }
+.prompt-templates { margin-top: 8px; border: 1px solid #2b3329; border-radius: 6px; background: #141815; padding: 6px 10px; font-size: 11px; }
+.prompt-templates summary { cursor: pointer; color: #a7b69d; user-select: none; }
+.prompt-template-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+.prompt-template-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: #909e89; }
+.prompt-exclusions { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; font-size: 10px; color: #909e89; }
+.prompt-exclusions > div { display: flex; flex-wrap: wrap; gap: 6px 10px; }
+.exclusion-check { display: inline-flex; align-items: center; gap: 4px; color: var(--soft); font-size: 11px; }
+.prompt-template-actions { display: flex; justify-content: flex-end; margin-top: 6px; }
+.prompt-preview { margin-top: 8px; padding: 8px 10px; border-radius: 6px; border: 1px solid #2b3329; background: #121513; font-size: 11px; display: flex; flex-direction: column; gap: 4px; }
+.prompt-preview strong { color: #9cb092; }
+.multistage-disclosure { margin-top: 8px; padding: 8px 10px; border-radius: 6px; border: 1px solid #594a29; background: #1e1b13; font-size: 11px; color: #e2c98d; display: flex; flex-direction: column; gap: 4px; }
+.task-selector { margin-bottom: 12px; display: flex; flex-direction: column; gap: 6px; }
+.task-selector-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.task-pill { border: 1px solid #303733; background: #161a18; color: #b7c2b2; border-radius: 999px; padding: 5px 11px; font-size: 11px; cursor: pointer; }
+.task-pill.selected { border-color: var(--accent); background: #202a1d; color: #e7f0de; }
+.task-selector-note { font-size: 11px; color: #929c8e; margin: 0; }
+.task-fit-notice { margin-bottom: 12px; padding: 10px 12px; border-radius: 6px; border: 1px solid #4d3e28; background: #1c1812; font-size: 11.5px; color: #e2c98d; display: flex; flex-direction: column; gap: 4px; }
+.engine-task-mismatch { font-size: 10.5px; color: #d5b274; }
+.library-prompt-lineage { font-size: 10.5px; color: #9cb092; margin: 3px 0 0; }
 @media (max-width: 640px) { .engine-spec-grid { grid-template-columns: 1fr; } }

@@ -175,6 +175,9 @@ export interface EngineProfile {
   licenseIdentifier?: string
   engineRevision?: string | null
   supportedInputs?: InputModality[]
+  promptCapabilities?: PromptCapabilities
+  taskCompatible?: boolean
+  supportedTasks?: GenerationTask[]
   materialCapabilities?: MaterialCapabilities
   capabilities?: EngineCapabilities
   resourceThresholds?: ResourceThresholds | null
@@ -192,6 +195,37 @@ export type RuntimeAdapter = 'triposr' | 'trellis2' | 'trelliscpp' | 'demo'
 export type ComputeDevice = 'mps' | 'cuda' | 'vulkan' | 'directml' | 'winml' | 'cpu'
 
 export type InputModality = 'single_image' | 'multi_image' | 'text_prompt'
+
+export type PromptWorkflowMode = 'image_only' | 'image_prompt' | 'text_only' | 'multi_stage'
+
+export type GenerationTask = 'image_to_3d' | 'image_and_prompt' | 'text_to_3d' | 'text_to_image_to_3d'
+
+export interface MultiStagePipelineSpec {
+  pipelineId: string
+  label: string
+  experimental: boolean
+  stages: string[]
+  disclosedModels: string[]
+  resourceNote?: string | null
+}
+
+export interface PromptCapabilities {
+  workflows: PromptWorkflowMode[]
+  supportsPromptConditioning: boolean
+  supportsTextOnly: boolean
+  supportsMultiStage: boolean
+  textToImageTo3dExperimental: boolean
+  localTemplatesSupported: boolean
+  multiStagePipeline?: MultiStagePipelineSpec | null
+}
+
+export interface PromptTemplateSelection {
+  subject?: string
+  shape?: string
+  materials?: string
+  viewpoint?: string
+  exclusions: string[]
+}
 
 export type MaterialChannel =
   | 'vertex_color'
@@ -261,6 +295,7 @@ export interface EngineManifest {
   implemented: boolean
   nativeHardwareRequired: boolean
   supportedInputs: InputModality[]
+  promptCapabilities?: PromptCapabilities
   materialCapabilities: MaterialCapabilities
   resourceThresholds?: ResourceThresholds | null
   capabilities: EngineCapabilities
@@ -312,6 +347,10 @@ export interface GenerationRequest {
   refinement?: RefinementSettings | null
   allowExperimental?: boolean
   allowCpuFallback?: boolean
+  workflow?: PromptWorkflowMode
+  originalPrompt?: string
+  composedPrompt?: string
+  promptTemplate?: PromptTemplateSelection
 }
 
 export interface RefinementSettings {
@@ -495,7 +534,7 @@ export interface SculptHarness {
   saveMask(sourceId: string, dataUrl: string): Promise<MaskPreview>
   readMask(sourceId: string, sha256: string): Promise<MaskPreview>
   detectHardware(): Promise<HardwareProfile>
-  getEngines(profile: HardwareProfile): Promise<EngineProfile[]>
+  getEngines(profile: HardwareProfile, task?: GenerationTask): Promise<EngineProfile[]>
   backendStatus(): Promise<BackendStatus>
   installRuntime(onProgress: (progress: SetupProgress) => void, signal?: AbortSignal): Promise<BackendStatus>
   repairRuntime(onProgress: (progress: SetupProgress) => void, signal?: AbortSignal): Promise<BackendStatus>

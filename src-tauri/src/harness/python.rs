@@ -318,6 +318,18 @@ fn run_worker(
     if context.cancelled.load(Ordering::Relaxed) {
         return Err("Generation cancelled".into());
     }
+    if request.original_prompt.is_some()
+        || request.composed_prompt.is_some()
+        || request.prompt_template.is_some()
+        || request
+            .workflow
+            .is_some_and(|w| w != super::engines::PromptWorkflowMode::ImageOnly)
+    {
+        return Err(
+            "TripoSR only supports single-image reconstruction and does not accept text prompts."
+                .into(),
+        );
+    }
     let status = inspect(root);
     if !status.installed {
         return Err(
@@ -407,6 +419,18 @@ fn run_trellis2_worker(
 ) -> Result<GeneratedAsset, String> {
     if context.cancelled.load(Ordering::Relaxed) {
         return Err("Generation cancelled".into());
+    }
+    if request.original_prompt.is_some()
+        || request.composed_prompt.is_some()
+        || request.prompt_template.is_some()
+        || request
+            .workflow
+            .is_some_and(|w| w != super::engines::PromptWorkflowMode::ImageOnly)
+    {
+        return Err(
+            "TRELLIS.2 only supports single-image reconstruction and does not accept text prompts."
+                .into(),
+        );
     }
     if device != "cuda" {
         return Err(
@@ -785,6 +809,7 @@ print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': req['jobId'], 'art
             refinement: None,
             allow_experimental: true,
             allow_cpu_fallback: false,
+            ..Default::default()
         };
 
         let asset = run_worker(
@@ -896,6 +921,7 @@ print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': req['jobId'], 'art
             refinement: None,
             allow_experimental: true,
             allow_cpu_fallback: true,
+            ..Default::default()
         };
         let err = run_worker(
             &root,
@@ -964,6 +990,7 @@ print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': req['jobId'], 'art
             refinement: None,
             allow_experimental: true,
             allow_cpu_fallback: false,
+            ..Default::default()
         };
         library.begin_job(&job_id, request.clone()).unwrap();
 
@@ -1110,6 +1137,7 @@ print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': jid, 'artifacts': 
             refinement: None,
             allow_experimental: true,
             allow_cpu_fallback: false,
+            ..Default::default()
         };
         library.begin_job(&job_id, request.clone()).unwrap();
 
@@ -1297,6 +1325,7 @@ print(json.dumps({'protocol': 1, 'type': 'result', 'job_id': req['jobId'], 'arti
                 refinement: None,
                 allow_experimental: true,
                 allow_cpu_fallback: false,
+                ..Default::default()
             };
             let err = run_worker(
                 &temp_root,
@@ -1370,6 +1399,7 @@ print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': req['jobId'], 'art
             refinement: None,
             allow_experimental: true,
             allow_cpu_fallback: false,
+            ..Default::default()
         };
         let asset = run_worker(
             &runtime_root,
@@ -1442,6 +1472,7 @@ print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': req['jobId'], 'art
             refinement: None,
             allow_experimental: false,
             allow_cpu_fallback: false,
+            ..Default::default()
         };
         library.begin_job(&id, request.clone()).unwrap();
         let asset = run_worker(
@@ -1575,6 +1606,7 @@ print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': req['jobId'], 'art
             refinement: None,
             allow_experimental: true,
             allow_cpu_fallback: false,
+            ..Default::default()
         };
         let make_ctx = || JobContext {
             id: uuid::Uuid::new_v4().to_string(),
@@ -1708,6 +1740,65 @@ print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': req['jobId'], 'art
         assert_eq!(metrics["pbr"], false);
         assert_eq!(metrics["sourceSha256"], source_sha);
         assert!(job_dir.join("metrics.json").is_file());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn image_only_python_workers_reject_prompts_before_launching() {
+        use std::sync::{atomic::AtomicBool, Arc};
+
+        let root =
+            std::env::temp_dir().join(format!("sculpt-py-noprompt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let job_dir = root.join("job");
+        let source_path = root.join("source.png");
+        let worker_script = root.join("worker.py");
+        std::fs::write(&source_path, b"img").unwrap();
+        std::fs::write(&worker_script, b"# unused").unwrap();
+
+        let req = GenerationRequest {
+            engine_id: "triposr".into(),
+            image_name: "source.png".into(),
+            source_id: Some("src-1".into()),
+            original_prompt: Some("prompt".into()),
+            composed_prompt: Some("prompt".into()),
+            ..Default::default()
+        };
+        let ctx = || JobContext {
+            id: uuid::Uuid::new_v4().to_string(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new(|_| {}),
+        };
+
+        let triposr_err = run_worker(
+            &root,
+            &worker_script,
+            &source_path,
+            "abc",
+            &job_dir,
+            req.clone(),
+            ctx(),
+            None,
+            "mps",
+            None,
+        )
+        .unwrap_err();
+        assert!(triposr_err.contains("does not accept text prompts"));
+
+        let t2_err = run_trellis2_worker(
+            &root,
+            &worker_script,
+            &source_path,
+            "abc",
+            &job_dir,
+            req,
+            ctx(),
+            "cuda",
+            None,
+        )
+        .unwrap_err();
+        assert!(t2_err.contains("does not accept text prompts"));
 
         let _ = std::fs::remove_dir_all(root);
     }

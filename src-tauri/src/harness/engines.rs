@@ -59,6 +59,269 @@ fn default_supported_inputs() -> Vec<InputModality> {
     vec![InputModality::SingleImage]
 }
 
+/// Explicit prompt/workflow capabilities supported by an engine.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptWorkflowMode {
+    ImageOnly,
+    ImagePrompt,
+    TextOnly,
+    MultiStage,
+}
+
+impl PromptWorkflowMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ImageOnly => "image_only",
+            Self::ImagePrompt => "image_prompt",
+            Self::TextOnly => "text_only",
+            Self::MultiStage => "multi_stage",
+        }
+    }
+
+    pub fn is_prompt_workflow(self) -> bool {
+        !matches!(self, Self::ImageOnly)
+    }
+
+    pub fn requires_source_image(self) -> bool {
+        matches!(self, Self::ImageOnly | Self::ImagePrompt)
+    }
+}
+
+/// User generation task intent used by the recommendation policy.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GenerationTask {
+    #[default]
+    ImageTo3d,
+    ImageAndPrompt,
+    TextTo3d,
+    TextToImageTo3d,
+}
+
+impl GenerationTask {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ImageTo3d => "Image-to-3D",
+            Self::ImageAndPrompt => "Image + Prompt",
+            Self::TextTo3d => "Text-only 3D",
+            Self::TextToImageTo3d => "Text-to-Image-to-3D (Experimental)",
+        }
+    }
+}
+
+/// Disclosure metadata for an optional, explicitly experimental text-to-image-to-3D pipeline.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MultiStagePipelineSpec {
+    pub pipeline_id: String,
+    pub label: String,
+    #[serde(default = "default_true")]
+    pub experimental: bool,
+    pub stages: Vec<String>,
+    pub disclosed_models: Vec<String>,
+    #[serde(default)]
+    pub resource_note: Option<String>,
+}
+
+/// Explicit prompt and workflow declaration on each engine descriptor.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PromptCapabilities {
+    pub workflows: Vec<PromptWorkflowMode>,
+    #[serde(default)]
+    pub supports_prompt_conditioning: bool,
+    #[serde(default)]
+    pub supports_text_only: bool,
+    #[serde(default)]
+    pub supports_multi_stage: bool,
+    #[serde(default)]
+    pub text_to_image_to_3d_experimental: bool,
+    #[serde(default)]
+    pub local_templates_supported: bool,
+    #[serde(default)]
+    pub multi_stage_pipeline: Option<MultiStagePipelineSpec>,
+}
+
+impl Default for PromptCapabilities {
+    fn default() -> Self {
+        Self::image_only()
+    }
+}
+
+impl PromptCapabilities {
+    pub fn image_only() -> Self {
+        Self {
+            workflows: vec![PromptWorkflowMode::ImageOnly],
+            supports_prompt_conditioning: false,
+            supports_text_only: false,
+            supports_multi_stage: false,
+            text_to_image_to_3d_experimental: false,
+            local_templates_supported: false,
+            multi_stage_pipeline: None,
+        }
+    }
+
+    pub fn supports_workflow(&self, mode: PromptWorkflowMode) -> bool {
+        self.workflows.contains(&mode)
+    }
+
+    pub fn supports_any_prompt(&self) -> bool {
+        self.workflows
+            .iter()
+            .any(|workflow| workflow.is_prompt_workflow())
+    }
+
+    pub fn supports_task(&self, task: GenerationTask) -> bool {
+        match task {
+            GenerationTask::ImageTo3d => {
+                self.supports_workflow(PromptWorkflowMode::ImageOnly)
+                    || self.supports_workflow(PromptWorkflowMode::ImagePrompt)
+            }
+            GenerationTask::ImageAndPrompt => {
+                self.supports_workflow(PromptWorkflowMode::ImagePrompt)
+            }
+            GenerationTask::TextTo3d => self.supports_workflow(PromptWorkflowMode::TextOnly),
+            GenerationTask::TextToImageTo3d => {
+                self.supports_workflow(PromptWorkflowMode::MultiStage)
+            }
+        }
+    }
+
+    pub fn supported_tasks(&self) -> Vec<GenerationTask> {
+        let mut tasks = Vec::new();
+        for task in [
+            GenerationTask::ImageTo3d,
+            GenerationTask::ImageAndPrompt,
+            GenerationTask::TextTo3d,
+            GenerationTask::TextToImageTo3d,
+        ] {
+            if self.supports_task(task) {
+                tasks.push(task);
+            }
+        }
+        tasks
+    }
+
+    pub fn validate(&self, supported_inputs: &[InputModality]) -> Result<(), String> {
+        if self.workflows.is_empty() {
+            return Err("promptCapabilities.workflows must declare at least one workflow".into());
+        }
+        let mut seen = std::collections::HashSet::new();
+        for workflow in &self.workflows {
+            if !seen.insert(*workflow) {
+                return Err(format!(
+                    "Duplicate workflow '{}' in promptCapabilities.workflows",
+                    workflow.as_str()
+                ));
+            }
+        }
+        let has_image = supported_inputs.contains(&InputModality::SingleImage)
+            || supported_inputs.contains(&InputModality::MultiImage);
+        let has_text = supported_inputs.contains(&InputModality::TextPrompt);
+
+        if !has_text {
+            if self.supports_any_prompt()
+                || self.supports_prompt_conditioning
+                || self.supports_text_only
+                || self.supports_multi_stage
+                || self.text_to_image_to_3d_experimental
+                || self.local_templates_supported
+                || self.multi_stage_pipeline.is_some()
+            {
+                return Err(
+                    "Image-only engine cannot declare prompt workflows or prompt capabilities without 'text_prompt' in supportedInputs"
+                        .into(),
+                );
+            }
+            return Ok(());
+        }
+
+        if !self.supports_any_prompt() {
+            return Err(
+                "Engine with 'text_prompt' in supportedInputs must declare at least one prompt workflow"
+                    .into(),
+            );
+        }
+        if self.supports_workflow(PromptWorkflowMode::ImageOnly) && !has_image {
+            return Err(
+                "Workflow 'image_only' requires an image modality in supportedInputs".into(),
+            );
+        }
+        if self.supports_workflow(PromptWorkflowMode::ImagePrompt) {
+            if !has_image {
+                return Err(
+                    "Workflow 'image_prompt' requires an image modality in supportedInputs".into(),
+                );
+            }
+            if !self.supports_prompt_conditioning {
+                return Err(
+                    "Workflow 'image_prompt' requires supportsPromptConditioning=true".into(),
+                );
+            }
+        } else if self.supports_prompt_conditioning {
+            return Err(
+                "supportsPromptConditioning=true requires 'image_prompt' in promptCapabilities.workflows"
+                    .into(),
+            );
+        }
+
+        if self.supports_workflow(PromptWorkflowMode::TextOnly) != self.supports_text_only {
+            return Err(
+                "supportsTextOnly must match whether 'text_only' is declared in promptCapabilities.workflows"
+                    .into(),
+            );
+        }
+
+        if self.supports_workflow(PromptWorkflowMode::MultiStage) != self.supports_multi_stage {
+            return Err(
+                "supportsMultiStage must match whether 'multi_stage' is declared in promptCapabilities.workflows"
+                    .into(),
+            );
+        }
+
+        if self.supports_multi_stage {
+            if !self.text_to_image_to_3d_experimental {
+                return Err(
+                    "Text-to-image-to-3D multi-stage workflows must set textToImageTo3dExperimental=true"
+                        .into(),
+                );
+            }
+            let pipeline = self.multi_stage_pipeline.as_ref().ok_or(
+                "Multi-stage workflows must disclose local models and stages in multiStagePipeline",
+            )?;
+            if !pipeline.experimental {
+                return Err(
+                    "multiStagePipeline.experimental must remain true for text-to-image-to-3D"
+                        .into(),
+                );
+            }
+            if pipeline.pipeline_id.trim().is_empty()
+                || pipeline.label.trim().is_empty()
+                || pipeline.stages.len() < 2
+                || pipeline.stages.iter().any(|s| s.trim().is_empty())
+                || pipeline.disclosed_models.is_empty()
+                || pipeline
+                    .disclosed_models
+                    .iter()
+                    .any(|m| m.trim().is_empty())
+            {
+                return Err(
+                    "multiStagePipeline must declare a non-empty id, label, at least two stages, and disclosed local models"
+                        .into(),
+                );
+            }
+        } else if self.multi_stage_pipeline.is_some() || self.text_to_image_to_3d_experimental {
+            return Err(
+                "multiStagePipeline and textToImageTo3dExperimental require 'multi_stage' workflow"
+                    .into(),
+            );
+        }
+
+        Ok(())
+    }
+}
+
 /// Explicit material channels produced by an engine.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -892,6 +1155,8 @@ pub struct EngineManifest {
     #[serde(default = "default_supported_inputs")]
     pub supported_inputs: Vec<InputModality>,
     #[serde(default)]
+    pub prompt_capabilities: PromptCapabilities,
+    #[serde(default)]
     pub material_capabilities: MaterialCapabilities,
     #[serde(default)]
     pub resource_thresholds: Option<ResourceThresholds>,
@@ -952,6 +1217,7 @@ impl EngineManifest {
         if self.implemented && self.supported_inputs.is_empty() {
             return Err("An implemented engine must support at least one input modality".into());
         }
+        self.prompt_capabilities.validate(&self.supported_inputs)?;
         self.material_capabilities.validate()?;
         if let Some(thresholds) = &self.resource_thresholds {
             thresholds.validate()?;
@@ -1162,6 +1428,14 @@ pub fn manifests() -> &'static [EngineManifest] {
             "implemented": true,
             "nativeHardwareRequired": false,
             "supportedInputs": ["single_image"],
+            "promptCapabilities": {
+                "workflows": ["image_only"],
+                "supportsPromptConditioning": false,
+                "supportsTextOnly": false,
+                "supportsMultiStage": false,
+                "textToImageTo3dExperimental": false,
+                "localTemplatesSupported": false
+            },
             "materialCapabilities": {
                 "channels": ["vertex_color"],
                 "claimsPbr": false
@@ -1971,6 +2245,101 @@ pub fn resolve_manifest_with_options(
     })
 }
 
+/// Validates prompt, workflow, and source-image inputs against an engine's declared prompt capabilities.
+pub fn validate_request_prompt_policy(
+    manifest: &EngineManifest,
+    workflow: Option<PromptWorkflowMode>,
+    has_source: bool,
+    original_prompt: Option<&str>,
+    composed_prompt: Option<&str>,
+    has_prompt_template: bool,
+    allow_experimental: bool,
+) -> Result<PromptWorkflowMode, String> {
+    let effective_workflow = match workflow {
+        Some(wf) => {
+            if !manifest.prompt_capabilities.supports_workflow(wf) {
+                return Err(format!(
+                    "Engine '{}' does not support workflow '{}'.",
+                    manifest.name,
+                    wf.as_str()
+                ));
+            }
+            wf
+        }
+        None => {
+            if manifest
+                .prompt_capabilities
+                .supports_workflow(PromptWorkflowMode::ImageOnly)
+            {
+                PromptWorkflowMode::ImageOnly
+            } else {
+                manifest
+                    .prompt_capabilities
+                    .workflows
+                    .first()
+                    .copied()
+                    .unwrap_or(PromptWorkflowMode::ImageOnly)
+            }
+        }
+    };
+
+    if let Some(raw) = original_prompt {
+        if raw.trim().is_empty() {
+            return Err("Original prompt cannot be blank.".into());
+        }
+    }
+    if let Some(composed) = composed_prompt {
+        if composed.trim().is_empty() {
+            return Err("Composed prompt cannot be blank.".into());
+        }
+    }
+
+    let has_prompt = original_prompt.is_some() || composed_prompt.is_some() || has_prompt_template;
+    if has_prompt
+        && (!manifest.prompt_capabilities.supports_any_prompt()
+            || !effective_workflow.is_prompt_workflow())
+    {
+        return Err(format!(
+            "Engine '{}' does not support text prompts for the '{}' workflow.",
+            manifest.name,
+            effective_workflow.as_str()
+        ));
+    }
+
+    if effective_workflow.requires_source_image()
+        && manifest.adapter != Some(RuntimeAdapter::Demo)
+        && !has_source
+    {
+        return Err("Import an image before generating".into());
+    }
+
+    if matches!(
+        effective_workflow,
+        PromptWorkflowMode::TextOnly | PromptWorkflowMode::MultiStage
+    ) && original_prompt.is_none()
+        && composed_prompt.is_none()
+    {
+        return Err("Enter a prompt or choose local prompt templates before generating.".into());
+    }
+
+    if effective_workflow == PromptWorkflowMode::MultiStage {
+        if !manifest
+            .prompt_capabilities
+            .text_to_image_to_3d_experimental
+        {
+            return Err("Text-to-image-to-3D workflow must remain explicitly experimental.".into());
+        }
+        if !allow_experimental {
+            return Err(
+                "Text-to-image-to-3D is an experimental multi-stage local pipeline and requires explicit opt-in."
+                    .into(),
+            );
+        }
+    }
+
+    Ok(effective_workflow)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2350,6 +2719,18 @@ mod tests {
             implemented: false,
             native_hardware_required: true,
             supported_inputs: vec![InputModality::SingleImage, InputModality::TextPrompt],
+            prompt_capabilities: PromptCapabilities {
+                workflows: vec![
+                    PromptWorkflowMode::ImageOnly,
+                    PromptWorkflowMode::ImagePrompt,
+                ],
+                supports_prompt_conditioning: true,
+                supports_text_only: false,
+                supports_multi_stage: false,
+                text_to_image_to_3d_experimental: false,
+                local_templates_supported: true,
+                multi_stage_pipeline: None,
+            },
             material_capabilities: MaterialCapabilities {
                 channels: vec![
                     MaterialChannel::DiffuseColor,
@@ -2568,6 +2949,7 @@ mod tests {
             implemented: true,
             native_hardware_required: true,
             supported_inputs: vec![InputModality::SingleImage],
+            prompt_capabilities: PromptCapabilities::image_only(),
             material_capabilities: MaterialCapabilities::vertex_color_only(),
             resource_thresholds: None,
             model_download: None,
@@ -2637,6 +3019,7 @@ mod tests {
             implemented: true,
             native_hardware_required: true,
             supported_inputs: vec![InputModality::SingleImage],
+            prompt_capabilities: PromptCapabilities::image_only(),
             material_capabilities: MaterialCapabilities::vertex_color_only(),
             resource_thresholds: Some(ResourceThresholds {
                 ram_min_gb: Some(16.0),
@@ -2977,6 +3360,214 @@ mod tests {
         assert_eq!(
             evaluate_manifest(&linux_arm, trellis_cpp).compatibility_status,
             CompatibilityStatus::Unsupported
+        );
+    }
+
+    #[test]
+    fn prompt_capabilities_declarations_and_experimental_multi_stage_validation() {
+        // All bundled engines declare image_only with zero prompt support
+        for manifest in manifests() {
+            assert_eq!(
+                manifest.prompt_capabilities.workflows,
+                vec![PromptWorkflowMode::ImageOnly]
+            );
+            assert!(!manifest.prompt_capabilities.supports_any_prompt());
+            assert!(!manifest.prompt_capabilities.supports_prompt_conditioning);
+            assert!(!manifest.prompt_capabilities.supports_text_only);
+            assert!(!manifest.prompt_capabilities.supports_multi_stage);
+            assert!(!manifest.prompt_capabilities.local_templates_supported);
+            assert!(manifest
+                .prompt_capabilities
+                .supports_task(GenerationTask::ImageTo3d));
+            assert!(!manifest
+                .prompt_capabilities
+                .supports_task(GenerationTask::ImageAndPrompt));
+            assert!(!manifest
+                .prompt_capabilities
+                .supports_task(GenerationTask::TextTo3d));
+            assert!(!manifest
+                .prompt_capabilities
+                .supports_task(GenerationTask::TextToImageTo3d));
+        }
+
+        // Image-only engine declaring prompt workflow must fail validation
+        let invalid_image_only = PromptCapabilities {
+            workflows: vec![PromptWorkflowMode::ImagePrompt],
+            supports_prompt_conditioning: true,
+            ..Default::default()
+        };
+        assert!(invalid_image_only
+            .validate(&[InputModality::SingleImage])
+            .is_err());
+
+        // Multi-stage text-to-image-to-3D MUST remain experimental and disclose models/stages
+        let non_exp_multistage = PromptCapabilities {
+            workflows: vec![PromptWorkflowMode::MultiStage],
+            supports_multi_stage: true,
+            text_to_image_to_3d_experimental: false,
+            local_templates_supported: true,
+            multi_stage_pipeline: Some(MultiStagePipelineSpec {
+                pipeline_id: "t2i-3d".into(),
+                label: "Local Text -> Image -> 3D".into(),
+                experimental: true,
+                stages: vec![
+                    "Stage 1: Local text-to-image".into(),
+                    "Stage 2: Local image-to-3D".into(),
+                ],
+                disclosed_models: vec!["local-sdxl-turbo".into(), "triposr".into()],
+                resource_note: Some("Requires 16 GB+ VRAM".into()),
+            }),
+            ..Default::default()
+        };
+        assert!(non_exp_multistage
+            .validate(&[InputModality::TextPrompt])
+            .unwrap_err()
+            .contains("textToImageTo3dExperimental=true"));
+
+        let valid_multistage = PromptCapabilities {
+            text_to_image_to_3d_experimental: true,
+            ..non_exp_multistage
+        };
+        assert!(valid_multistage
+            .validate(&[InputModality::TextPrompt])
+            .is_ok());
+        assert!(valid_multistage.supports_task(GenerationTask::TextToImageTo3d));
+        assert!(!valid_multistage.supports_task(GenerationTask::ImageTo3d));
+    }
+
+    #[test]
+    fn validate_request_prompt_policy_enforces_no_op_and_experimental_gates() {
+        let triposr = manifests().iter().find(|m| m.id == "triposr").unwrap();
+
+        // Image-only engine rejects any prompt or template (never a decorative/no-op field)
+        let err = validate_request_prompt_policy(
+            triposr,
+            None,
+            true,
+            Some("ceramic owl"),
+            Some("ceramic owl"),
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("does not support text prompts"));
+
+        let err_tpl = validate_request_prompt_policy(triposr, None, true, None, None, true, false)
+            .unwrap_err();
+        assert!(err_tpl.contains("does not support text prompts"));
+
+        let wf = validate_request_prompt_policy(
+            triposr,
+            Some(PromptWorkflowMode::ImageOnly),
+            true,
+            None,
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(wf, PromptWorkflowMode::ImageOnly);
+
+        // Prompt-capable + experimental multi-stage manifest
+        let prompt_manifest = EngineManifest {
+            schema_version: 1,
+            id: "prompt-multistage".into(),
+            name: "Prompt + Multi-Stage Test".into(),
+            description: None,
+            publisher: None,
+            upstream_url: None,
+            license_identifier: "MIT".into(),
+            engine_revision: None,
+            runtime_spec_path: None,
+            adapter: Some(RuntimeAdapter::TripoSr),
+            implemented: true,
+            native_hardware_required: true,
+            supported_inputs: vec![InputModality::SingleImage, InputModality::TextPrompt],
+            prompt_capabilities: PromptCapabilities {
+                workflows: vec![
+                    PromptWorkflowMode::ImagePrompt,
+                    PromptWorkflowMode::TextOnly,
+                    PromptWorkflowMode::MultiStage,
+                ],
+                supports_prompt_conditioning: true,
+                supports_text_only: true,
+                supports_multi_stage: true,
+                text_to_image_to_3d_experimental: true,
+                local_templates_supported: true,
+                multi_stage_pipeline: Some(MultiStagePipelineSpec {
+                    pipeline_id: "local-t2i-3d".into(),
+                    label: "Local Text -> Image -> 3D".into(),
+                    experimental: true,
+                    stages: vec!["1. Local T2I".into(), "2. Local I2-3D".into()],
+                    disclosed_models: vec!["local-t2i".into(), "local-3d".into()],
+                    resource_note: None,
+                }),
+            },
+            material_capabilities: MaterialCapabilities::vertex_color_only(),
+            resource_thresholds: None,
+            model_download: None,
+            capabilities: EngineCapabilities::default(),
+            targets: vec![],
+            known_limits: vec![],
+            notes: None,
+        };
+        assert!(prompt_manifest
+            .prompt_capabilities
+            .validate(&prompt_manifest.supported_inputs)
+            .is_ok());
+
+        // Image+Prompt requires source image
+        assert!(validate_request_prompt_policy(
+            &prompt_manifest,
+            Some(PromptWorkflowMode::ImagePrompt),
+            false,
+            Some("owl"),
+            Some("owl"),
+            false,
+            false,
+        )
+        .is_err());
+
+        // Text-only works without image when prompt is provided
+        assert_eq!(
+            validate_request_prompt_policy(
+                &prompt_manifest,
+                Some(PromptWorkflowMode::TextOnly),
+                false,
+                Some("owl"),
+                Some("owl, Matte painted ceramic"),
+                true,
+                false,
+            )
+            .unwrap(),
+            PromptWorkflowMode::TextOnly
+        );
+
+        // Multi-stage text-to-image-to-3D requires explicit experimental opt-in
+        assert!(validate_request_prompt_policy(
+            &prompt_manifest,
+            Some(PromptWorkflowMode::MultiStage),
+            false,
+            Some("owl"),
+            Some("owl"),
+            false,
+            false,
+        )
+        .unwrap_err()
+        .contains("experimental"));
+
+        assert_eq!(
+            validate_request_prompt_policy(
+                &prompt_manifest,
+                Some(PromptWorkflowMode::MultiStage),
+                false,
+                Some("owl"),
+                Some("owl"),
+                false,
+                true,
+            )
+            .unwrap(),
+            PromptWorkflowMode::MultiStage
         );
     }
 }

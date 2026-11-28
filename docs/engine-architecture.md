@@ -61,9 +61,16 @@ pinned revision, upstream URL, declared target backends, known limits, and live
 installation state (`installed`, `not_installed`, `repair_required`,
 `not_required`, `unavailable`)—into both the Setup chooser and the Workspace
 environment dialog. Prompt inputs are rendered only when the selected engine's
-descriptor declares `text_prompt`, and full PBR is labelled only when
-`claimsPbr` and required channels (`diffuse_color`/`vertex_color`, `normal`,
-`roughness`, `metallic`) are present.
+descriptor declares `text_prompt` and a prompt-consuming workflow in
+`promptCapabilities.workflows` (`image_prompt`, `text_only`, or explicitly
+experimental `multi_stage` text-to-image-to-3D), and full PBR is labelled only
+when `claimsPbr` and required channels (`diffuse_color`/`vertex_color`,
+`normal`, `roughness`, `metallic`) are present. All four currently bundled
+adapters (`triposr`, `trellis-2`, `trellis-cpp`, and `demo`) explicitly declare
+`image_only` and reject prompt payloads across Rust request validation and
+worker entry points; when a prompt-capable adapter is registered, local
+deterministic templates preserve both `originalPrompt` and `composedPrompt` in
+`library.json` with zero cloud prompt processing.
 
 The current Python installer and health checker still implement the
 TripoSR layout with profile-selected dependency locks (`requirements.lock` on

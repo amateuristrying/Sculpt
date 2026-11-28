@@ -2,12 +2,15 @@ import type {
   BackendStatus,
   EngineInstallState,
   EngineProfile,
+  GenerationTask,
   InputModality,
   MaterialCapabilities,
   MaterialChannel,
   OutputFormat,
+  PromptWorkflowMode,
   TargetValidationStatus,
 } from './types'
+import { formatTaskLabel, formatWorkflowLabel } from './promptTemplates'
 
 export type StatusTone = 'recommended' | 'ready' | 'action' | 'warning' | 'insufficient' | 'muted' | 'neutral'
 
@@ -85,8 +88,54 @@ export function formatInputModes(inputs?: InputModality[] | null): string[] {
   return inputs.map((mode) => INPUT_LABELS[mode] ?? mode)
 }
 
+export function supportedWorkflows(engine?: EngineProfile | null): PromptWorkflowMode[] {
+  if (engine?.promptCapabilities?.workflows?.length) {
+    return engine.promptCapabilities.workflows
+  }
+  if (engine?.supportedInputs?.includes('text_prompt')) {
+    return ['image_prompt']
+  }
+  return ['image_only']
+}
+
 export function supportsTextPrompt(engine?: EngineProfile | null): boolean {
-  return !!engine?.supportedInputs?.includes('text_prompt')
+  if (!engine) return false
+  if (engine.promptCapabilities) {
+    return (
+      !!engine.supportedInputs?.includes('text_prompt') &&
+      engine.promptCapabilities.workflows.some((workflow) => workflow !== 'image_only')
+    )
+  }
+  return !!engine.supportedInputs?.includes('text_prompt')
+}
+
+export function supportsTask(
+  engine: EngineProfile | null | undefined,
+  task: GenerationTask,
+): boolean {
+  if (!engine) return false
+  if (typeof engine.taskCompatible === 'boolean') return engine.taskCompatible
+  if (engine.supportedTasks?.length) return engine.supportedTasks.includes(task)
+  const workflows = supportedWorkflows(engine)
+  switch (task) {
+    case 'image_to_3d':
+      return workflows.includes('image_only') || workflows.includes('image_prompt')
+    case 'image_and_prompt':
+      return workflows.includes('image_prompt')
+    case 'text_to_3d':
+      return workflows.includes('text_only')
+    case 'text_to_image_to_3d':
+      return workflows.includes('multi_stage')
+  }
+}
+
+export function formatWorkflowSummary(engine?: EngineProfile | null): string[] {
+  return supportedWorkflows(engine).map((workflow) => formatWorkflowLabel(workflow))
+}
+
+export function formatTaskFitNote(engine: EngineProfile, task: GenerationTask): string | null {
+  if (supportsTask(engine, task)) return null
+  return `Supports ${formatWorkflowSummary(engine).join(' / ')} only (not ${formatTaskLabel(task)}).`
 }
 
 const CHANNEL_LABELS: Record<MaterialChannel, string> = {

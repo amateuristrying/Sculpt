@@ -1,7 +1,7 @@
 use super::engines::{
     evaluate_manifest, manifests, CompatibilityStatus, ComputeDevice, EngineCapabilities,
-    EngineManifest, InputModality, MaterialCapabilities, ModelDownloadSpec, ResourcePreflight,
-    ResourceThresholds, TargetValidationStatus,
+    EngineManifest, GenerationTask, InputModality, MaterialCapabilities, ModelDownloadSpec,
+    PromptCapabilities, ResourcePreflight, ResourceThresholds, TargetValidationStatus,
 };
 use super::hardware::{BackendProbeStatus, HardwareProfile};
 use super::models::{ModelInstallState, ModelInstallStatus};
@@ -70,6 +70,12 @@ pub struct EngineProfile {
     #[serde(default)]
     pub supported_inputs: Vec<InputModality>,
     #[serde(default)]
+    pub prompt_capabilities: PromptCapabilities,
+    #[serde(default = "default_true_bool")]
+    pub task_compatible: bool,
+    #[serde(default)]
+    pub supported_tasks: Vec<GenerationTask>,
+    #[serde(default)]
     pub material_capabilities: MaterialCapabilities,
     #[serde(default)]
     pub capabilities: EngineCapabilities,
@@ -83,6 +89,10 @@ pub struct EngineProfile {
     pub known_limits: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+}
+
+fn default_true_bool() -> bool {
+    true
 }
 
 fn engine_metadata(id: &str) -> (&'static str, &'static str, &'static str) {
@@ -248,24 +258,61 @@ pub fn engines_with_state(
     engines_with_state_and_native(profile, runtime, model_statuses, false)
 }
 
+#[cfg(test)]
 pub fn engines_with_state_and_native(
     profile: &HardwareProfile,
     runtime: Option<&BackendStatus>,
     model_statuses: &[ModelInstallStatus],
     trellis_cpp_binary_ready: bool,
 ) -> Vec<EngineProfile> {
-    build_profiles(
+    engines_for_task(
         profile,
-        manifests(),
+        GenerationTask::ImageTo3d,
         runtime,
         model_statuses,
         trellis_cpp_binary_ready,
     )
 }
 
+pub fn engines_for_task(
+    profile: &HardwareProfile,
+    task: GenerationTask,
+    runtime: Option<&BackendStatus>,
+    model_statuses: &[ModelInstallStatus],
+    trellis_cpp_binary_ready: bool,
+) -> Vec<EngineProfile> {
+    build_profiles_for_task(
+        profile,
+        manifests(),
+        task,
+        runtime,
+        model_statuses,
+        trellis_cpp_binary_ready,
+    )
+}
+
+#[cfg(test)]
 fn build_profiles(
     profile: &HardwareProfile,
     all_manifests: &[EngineManifest],
+    runtime: Option<&BackendStatus>,
+    model_statuses: &[ModelInstallStatus],
+    trellis_cpp_binary_ready: bool,
+) -> Vec<EngineProfile> {
+    build_profiles_for_task(
+        profile,
+        all_manifests,
+        GenerationTask::ImageTo3d,
+        runtime,
+        model_statuses,
+        trellis_cpp_binary_ready,
+    )
+}
+
+fn build_profiles_for_task(
+    profile: &HardwareProfile,
+    all_manifests: &[EngineManifest],
+    task: GenerationTask,
     runtime: Option<&BackendStatus>,
     model_statuses: &[ModelInstallStatus],
     trellis_cpp_binary_ready: bool,
@@ -275,47 +322,131 @@ fn build_profiles(
         .map(|manifest| evaluate_manifest(profile, manifest))
         .collect();
 
-    let triposr_supported = evaluations
+    // Task- and device-aware recommendation policy:
+    // 1. Hardware compatibility and resource preflight gate eligibility first.
+    // 2. Engine must declare support for the requested task (never recommend an image-only engine for prompt tasks).
+    // 3. Validated support ranks ahead of unverified/experimental; GPU ranks ahead of CPU;
+    //    never choose recommendation solely from whether weights/runtime are already installed.
+    // 4. For Image-to-3D only, if no validated AI engine exists on the device, Workspace Demo
+    //    remains the recommended zero-dependency fallback.
+    let recommended_index: Option<usize> = evaluations
         .iter()
-        .find(|e| e.engine_id == "triposr")
-        .map(|e| e.compatibility_status == CompatibilityStatus::Supported)
-        .unwrap_or(false);
+        .zip(all_manifests.iter())
+        .enumerate()
+        .filter(|(_, (eval, manifest))| {
+            if !manifest.implemented || !manifest.prompt_capabilities.supports_task(task) {
+                return false;
+            }
+            if matches!(
+                eval.compatibility_status,
+                CompatibilityStatus::Unsupported | CompatibilityStatus::InsufficientResources
+            ) {
+                return false;
+            }
+            if task == GenerationTask::ImageTo3d {
+                eval.compatibility_status == CompatibilityStatus::Supported
+            } else {
+                manifest.id != "demo"
+            }
+        })
+        .min_by_key(|(idx, (eval, manifest))| {
+            let is_demo = manifest.id == "demo";
+            let validation_rank = match eval.compatibility_status {
+                CompatibilityStatus::Supported => 0,
+                CompatibilityStatus::CompatibleUnverified => 1,
+                CompatibilityStatus::Experimental => 2,
+                CompatibilityStatus::RuntimeMissing => 3,
+                CompatibilityStatus::InsufficientResources | CompatibilityStatus::Unsupported => 99,
+            };
+            let cpu_rank = if eval.requires_cpu_confirmation { 1 } else { 0 };
+            let exact_task_rank = match task {
+                GenerationTask::ImageTo3d
+                    if manifest
+                        .prompt_capabilities
+                        .supports_workflow(super::engines::PromptWorkflowMode::ImageOnly) =>
+                {
+                    0
+                }
+                GenerationTask::ImageTo3d => 1,
+                _ => 0,
+            };
+            (
+                if is_demo { 1 } else { 0 },
+                validation_rank,
+                cpu_rank,
+                exact_task_rank,
+                *idx,
+            )
+        })
+        .map(|(idx, _)| idx);
 
     evaluations
         .into_iter()
         .zip(all_manifests.iter())
-        .map(|(eval, manifest)| {
+        .enumerate()
+        .map(|(idx, (eval, manifest))| {
             let (default_subtitle, default_desc, default_runtime) = engine_metadata(&manifest.id);
-            let mut compatibility = eval.compatibility;
-            let mut recommendation_reason = eval.recommendation_reason;
+            let task_compatible = manifest.prompt_capabilities.supports_task(task);
+            let supported_tasks = manifest.prompt_capabilities.supported_tasks();
+            let is_recommended = recommended_index == Some(idx);
 
-            if manifest.id == "demo" {
-                if triposr_supported {
-                    compatibility = "available".into();
+            let mut compatibility = if matches!(
+                eval.compatibility_status,
+                CompatibilityStatus::Unsupported | CompatibilityStatus::InsufficientResources
+            ) {
+                "unsupported".to_string()
+            } else if is_recommended {
+                "recommended".to_string()
+            } else {
+                "available".to_string()
+            };
+
+            let mut recommendation_reason = if !task_compatible
+                && !matches!(
+                    eval.compatibility_status,
+                    CompatibilityStatus::Unsupported | CompatibilityStatus::InsufficientResources
+                ) {
+                Some(format!(
+                    "{} supports {} and does not support {}.",
+                    manifest.name,
+                    supported_tasks
+                        .iter()
+                        .map(|t| t.label())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    task.label()
+                ))
+            } else if is_recommended {
+                match (&manifest.id[..], eval.compatibility_status) {
+                    ("demo", _) => {
+                        Some("Recommended zero-dependency fallback workspace demo.".into())
+                    }
+                    (_, CompatibilityStatus::Experimental) => Some(format!(
+                        "Recommended experimental match for {} on {} (unverified end-to-end).",
+                        task.label(),
+                        eval.matched_backend.as_deref().unwrap_or("detected hardware")
+                    )),
+                    (_, CompatibilityStatus::CompatibleUnverified) => Some(format!(
+                        "Best compatible unverified candidate for {} on {}.",
+                        task.label(),
+                        eval.matched_backend.as_deref().unwrap_or("detected hardware")
+                    )),
+                    _ if task == GenerationTask::ImageTo3d => eval.recommendation_reason,
+                    _ => Some(format!(
+                        "Recommended for {} on {} (validated).",
+                        task.label(),
+                        eval.matched_backend.as_deref().unwrap_or("this device")
+                    )),
+                }
+            } else {
+                eval.recommendation_reason
+            };
+
+            if manifest.id == "demo" && !is_recommended && compatibility != "unsupported" {
+                compatibility = "available".into();
+                if task == GenerationTask::ImageTo3d {
                     recommendation_reason =
                         Some("Procedural sample available for exploration.".into());
-                } else {
-                    compatibility = "recommended".into();
-                    recommendation_reason =
-                        Some("Recommended zero-dependency fallback workspace demo.".into());
-                }
-            } else if manifest.id == "triposr" {
-                if eval.compatibility_status == CompatibilityStatus::Supported {
-                    compatibility = "recommended".into();
-                } else if eval.compatibility_status == CompatibilityStatus::Experimental
-                    || eval.compatibility_status == CompatibilityStatus::CompatibleUnverified
-                {
-                    compatibility = "available".into();
-                } else {
-                    compatibility = "unsupported".into();
-                }
-            } else if manifest.id == "trellis-2" || manifest.id == "trellis-cpp" {
-                if eval.compatibility_status == CompatibilityStatus::Experimental
-                    || eval.compatibility_status == CompatibilityStatus::CompatibleUnverified
-                {
-                    compatibility = "available".into();
-                } else {
-                    compatibility = "unsupported".into();
                 }
             }
 
@@ -424,6 +555,9 @@ fn build_profiles(
                 license_identifier: manifest.license_identifier.clone(),
                 engine_revision: manifest.engine_revision.clone(),
                 supported_inputs: manifest.supported_inputs.clone(),
+                prompt_capabilities: manifest.prompt_capabilities.clone(),
+                task_compatible,
+                supported_tasks,
                 material_capabilities: manifest.material_capabilities.clone(),
                 capabilities: manifest.capabilities.clone(),
                 resource_thresholds: manifest.resource_thresholds.clone(),
@@ -672,6 +806,7 @@ mod tests {
             implemented: true,
             native_hardware_required: true,
             supported_inputs: vec![InputModality::SingleImage],
+            prompt_capabilities: PromptCapabilities::image_only(),
             material_capabilities: MaterialCapabilities::vertex_color_only(),
             resource_thresholds: Some(ResourceThresholds {
                 ram_min_gb: Some(16.0),
@@ -779,6 +914,7 @@ mod tests {
             implemented: true,
             native_hardware_required: true,
             supported_inputs: vec![InputModality::SingleImage],
+            prompt_capabilities: PromptCapabilities::image_only(),
             material_capabilities: MaterialCapabilities::vertex_color_only(),
             resource_thresholds: None,
             model_download: None,
@@ -919,6 +1055,18 @@ mod tests {
             implemented: true,
             native_hardware_required: true,
             supported_inputs: vec![InputModality::SingleImage, InputModality::TextPrompt],
+            prompt_capabilities: PromptCapabilities {
+                workflows: vec![
+                    crate::harness::engines::PromptWorkflowMode::ImageOnly,
+                    crate::harness::engines::PromptWorkflowMode::ImagePrompt,
+                ],
+                supports_prompt_conditioning: true,
+                supports_text_only: false,
+                supports_multi_stage: false,
+                text_to_image_to_3d_experimental: false,
+                local_templates_supported: true,
+                multi_stage_pipeline: None,
+            },
             material_capabilities: MaterialCapabilities {
                 channels: vec![
                     MaterialChannel::DiffuseColor,
@@ -1110,5 +1258,133 @@ mod tests {
         let ready = engines_with_state_and_native(&win_vulkan, None, &[installed_weights], true);
         let tcpp_ready = ready.iter().find(|p| p.id == "trellis-cpp").unwrap();
         assert_eq!(tcpp_ready.install_state, EngineInstallState::Installed);
+    }
+
+    #[test]
+    fn task_and_device_recommendation_policy_fits_both_task_and_hardware() {
+        use super::super::engines::{
+            MultiStagePipelineSpec, PromptCapabilities, PromptWorkflowMode, RuntimeAdapter,
+        };
+
+        // 1. Bundled image-only catalogue never recommends Demo or TripoSR for prompt tasks
+        let prompt_task_profiles =
+            engines_for_task(&m4(), GenerationTask::ImageAndPrompt, None, &[], false);
+        assert!(prompt_task_profiles
+            .iter()
+            .all(|p| p.compatibility != "recommended" && !p.task_compatible));
+        let t2i_profiles =
+            engines_for_task(&m4(), GenerationTask::TextToImageTo3d, None, &[], false);
+        assert!(t2i_profiles
+            .iter()
+            .all(|p| p.compatibility != "recommended" && !p.task_compatible));
+
+        // 2. Installed status alone must NOT beat task fit + validated device compatibility
+        let triposr_manifest = manifests()
+            .iter()
+            .find(|m| m.id == "triposr")
+            .unwrap()
+            .clone();
+        let demo_manifest = manifests().iter().find(|m| m.id == "demo").unwrap().clone();
+        let prompt_capable_uninstalled = EngineManifest {
+            schema_version: 1,
+            id: "prompt-engine".into(),
+            name: "Prompt Engine".into(),
+            description: Some("Image + Prompt and Experimental Multi-stage".into()),
+            publisher: Some("Sculpt Test".into()),
+            upstream_url: None,
+            license_identifier: "MIT".into(),
+            engine_revision: None,
+            runtime_spec_path: None,
+            adapter: Some(RuntimeAdapter::TripoSr),
+            implemented: true,
+            native_hardware_required: true,
+            supported_inputs: vec![InputModality::SingleImage, InputModality::TextPrompt],
+            prompt_capabilities: PromptCapabilities {
+                workflows: vec![
+                    PromptWorkflowMode::ImagePrompt,
+                    PromptWorkflowMode::MultiStage,
+                ],
+                supports_prompt_conditioning: true,
+                supports_text_only: false,
+                supports_multi_stage: true,
+                text_to_image_to_3d_experimental: true,
+                local_templates_supported: true,
+                multi_stage_pipeline: Some(MultiStagePipelineSpec {
+                    pipeline_id: "local-t2i-3d".into(),
+                    label: "Local Text -> Image -> 3D".into(),
+                    experimental: true,
+                    stages: vec!["Stage 1: Local T2I".into(), "Stage 2: Local 3D".into()],
+                    disclosed_models: vec!["sd-local".into(), "mesh-local".into()],
+                    resource_note: Some("Requires 16 GB+ RAM".into()),
+                }),
+            },
+            material_capabilities: MaterialCapabilities::vertex_color_only(),
+            resource_thresholds: None,
+            model_download: None,
+            capabilities: EngineCapabilities::default(),
+            targets: vec![EngineTarget {
+                platform: "macos".into(),
+                architecture: "arm64".into(),
+                compute_backend: "Metal".into(),
+                device: ComputeDevice::Mps,
+                minimum_ram_gb: Some(16.0),
+                recommended_ram_gb: None,
+                minimum_vram_gb: None,
+                estimated_working_ram_gb: None,
+                minimum_available_ram_gb: None,
+                minimum_cpu_cores: None,
+                requires_apple_silicon: true,
+                validated: true,
+                validation_status: Some(TargetValidationStatus::Validated),
+            }],
+            known_limits: vec![],
+            notes: None,
+        };
+
+        let all = vec![triposr_manifest, demo_manifest, prompt_capable_uninstalled];
+
+        // Even if TripoSR is installed and Prompt Engine is not, ImageAndPrompt recommends Prompt Engine
+        let image_and_prompt = build_profiles_for_task(
+            &m4(),
+            &all,
+            GenerationTask::ImageAndPrompt,
+            None,
+            &[],
+            false,
+        );
+        assert_eq!(image_and_prompt[0].compatibility, "available");
+        assert!(!image_and_prompt[0].task_compatible);
+        assert_eq!(image_and_prompt[2].compatibility, "recommended");
+        assert!(image_and_prompt[2].task_compatible);
+
+        // TextToImageTo3d recommends the multi-stage engine on compatible hardware, never on low-RAM hardware
+        let multi_ok = build_profiles_for_task(
+            &m4(),
+            &all,
+            GenerationTask::TextToImageTo3d,
+            None,
+            &[],
+            false,
+        );
+        assert_eq!(multi_ok[2].compatibility, "recommended");
+
+        let mut low_ram = m4();
+        low_ram.memory_gb = 8.0;
+        let multi_low_ram = build_profiles_for_task(
+            &low_ram,
+            &all,
+            GenerationTask::TextToImageTo3d,
+            None,
+            &[],
+            false,
+        );
+        assert_eq!(multi_low_ram[2].compatibility, "unsupported");
+        assert_eq!(
+            multi_low_ram[2].compatibility_status,
+            CompatibilityStatus::InsufficientResources
+        );
+        assert!(multi_low_ram
+            .iter()
+            .all(|p| p.compatibility != "recommended"));
     }
 }

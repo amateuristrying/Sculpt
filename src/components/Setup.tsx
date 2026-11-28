@@ -1,15 +1,26 @@
 import { AlertTriangle, ArrowRight, Check, ChevronRight, Cpu, Download, FlaskConical, HardDrive, LoaderCircle, LockKeyhole, Monitor, ShieldCheck, Wrench, XCircle, Zap } from 'lucide-react';
-import type { BackendProbeStatus, BackendStatus, EngineProfile, HardwareProfile } from '../harness/types';
+import type { BackendProbeStatus, BackendStatus, EngineProfile, GenerationTask, HardwareProfile } from '../harness/types';
 import {
   engineStatusBadges,
   formatInputModes,
   formatMaterialSummary,
+  formatTaskFitNote,
+  formatWorkflowSummary,
   shortRevision,
+  supportsTask,
   type StatusBadge,
 } from '../harness/engineCatalog';
+import { formatTaskLabel, taskDescription } from '../harness/promptTemplates';
 import { Brand, SculptMark } from './Brand';
 import EngineDetails from './EngineDetails';
 import RuntimeSetup, { type RuntimeSetupProps } from './RuntimeSetup';
+
+const TASK_OPTIONS: GenerationTask[] = [
+  'image_to_3d',
+  'image_and_prompt',
+  'text_to_3d',
+  'text_to_image_to_3d',
+];
 
 function BadgeIcon({ kind }: { kind: StatusBadge['kind'] }) {
   switch (kind) {
@@ -69,12 +80,14 @@ function resourceSummary(engine: EngineProfile): string | null {
   return parts.length ? parts.join(' · ') : null;
 }
 
-export default function Setup({ hardware, engines, selectedEngine, onSelect, onContinue, error, onRetry, backend, runtimeSetup, cpuConfirmed = false, onConfirmCpu }: {
+export default function Setup({ hardware, engines, selectedEngine, task = 'image_to_3d', onSelectTask, onSelect, onContinue, error, onRetry, backend, runtimeSetup, cpuConfirmed = false, onConfirmCpu }: {
   hardware: HardwareProfile | null;
   backend: BackendStatus | null;
   runtimeSetup: RuntimeSetupProps;
   engines: EngineProfile[];
   selectedEngine: string;
+  task?: GenerationTask;
+  onSelectTask?: (task: GenerationTask) => void;
   onSelect: (id: string) => void;
   onContinue: () => void;
   error: string | null;
@@ -88,6 +101,9 @@ export default function Setup({ hardware, engines, selectedEngine, onSelect, onC
   const hasProbeDetails = !!(hardware?.gpuAdapters?.length || hardware?.backendProbes?.length);
   const activeEngine = engines.find((engine) => engine.id === selectedEngine);
   const needsCpuConfirm = !!activeEngine?.requiresCpuConfirmation;
+  const hasTaskMatchOnDevice = engines.some(
+    (engine) => engine.compatibility !== 'unsupported' && supportsTask(engine, task),
+  );
   return <main className="setup-screen">
     <header className="setup-header"><Brand /><span className="eyebrow">YOUR LOCAL 3D STUDIO</span><span className="version-tag">EARLY ACCESS <span>0.1</span></span></header>
     <div className="setup-content">
@@ -125,11 +141,40 @@ export default function Setup({ hardware, engines, selectedEngine, onSelect, onC
         </section>
         <section className="engine-setup">
           <div className="card-heading"><span>02</span> YOUR ENGINE</div><h2>The right fit for your hardware.</h2><p className="engine-intro">One thoughtful starting point. Room to grow.</p>
+          {onSelectTask && <div className="task-selector" role="group" aria-label="Workflow task intent">
+            <div className="task-selector-pills">
+              {TASK_OPTIONS.map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  aria-pressed={task === option}
+                  className={`task-pill ${task === option ? 'selected' : ''}`}
+                  onClick={() => onSelectTask(option)}
+                >
+                  {formatTaskLabel(option)}
+                </button>
+              ))}
+            </div>
+            <p className="task-selector-note">{taskDescription(task)}</p>
+          </div>}
+          {!hasTaskMatchOnDevice && engines.length > 0 && (
+            <div className="task-fit-notice" role="status">
+              <strong>No local engine on this device supports {formatTaskLabel(task)}.</strong>
+              <p>Prompt workflows are exposed only when an installed or compatible local engine supports them. Image-to-3D remains the primary workflow.</p>
+              {onSelectTask && task !== 'image_to_3d' && (
+                <button type="button" className="text-button" onClick={() => onSelectTask('image_to_3d')}>
+                  Switch to Image-to-3D (Primary)
+                </button>
+              )}
+            </div>
+          )}
           <div className="engine-options">{engines.map((engine) => {
             const badges = engineStatusBadges(engine, backend);
             const headroom = headroomLabel(engine);
             const summary = resourceSummary(engine);
             const inputs = formatInputModes(engine.supportedInputs);
+            const workflows = formatWorkflowSummary(engine);
+            const taskFitNote = formatTaskFitNote(engine, task);
             const material = formatMaterialSummary(engine.materialCapabilities);
             const rev = shortRevision(engine.engineRevision);
             return <div key={engine.id} className="engine-catalogue-item">
@@ -144,7 +189,8 @@ export default function Setup({ hardware, engines, selectedEngine, onSelect, onC
                   <span className="engine-subtitle">{engine.subtitle}</span>
                   <span className="engine-description">{engine.description}</span>
                   {(engine.id !== 'demo' || engine.compatibility === 'unsupported') && <span className="engine-reason">{engine.reason}</span>}
-                  <span className="engine-capabilities-line">{inputs.join(' + ')} <span>·</span> {material.label}</span>
+                  {taskFitNote && <span className="engine-task-mismatch">{taskFitNote}</span>}
+                  <span className="engine-capabilities-line">{inputs.join(' + ')} <span>·</span> {workflows.join(' / ')} <span>·</span> {material.label}</span>
                   {(summary || headroom) && <span className="engine-resources">{headroom && <span className={`headroom-pill ${headroom.tone}`}>{headroom.text}</span>}{summary && <span>{summary}</span>}</span>}
                   <span className="engine-footnote">
                     {engine.modelSizeGb ? `~${engine.modelSizeGb} GB download` : 'No model download'}

@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import triposrDescriptor from '../../backend/engines/triposr.json'
 import trellis2Descriptor from '../../backend/engines/trellis2.json'
 import trellisCppDescriptor from '../../backend/engines/trellis-cpp.json'
-import type { MaskPreview, RefinementSettings, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus, ModelInstallStatus } from './types'
+import type { MaskPreview, RefinementSettings, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, GenerationTask, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus, ModelInstallStatus, PromptCapabilities } from './types'
 
 export type * from './types'
 
@@ -19,7 +19,8 @@ export async function detectHardware(): Promise<HardwareProfile> {
   return { ...previewHardware, computeBackends: [...previewHardware.computeBackends] }
 }
 
-function previewEngines(profile: HardwareProfile): EngineProfile[] {
+function previewEngines(profile: HardwareProfile, task: GenerationTask = 'image_to_3d'): EngineProfile[] {
+  const isImageTo3d = task === 'image_to_3d'
   return [
     {
       id: triposrDescriptor.id,
@@ -41,6 +42,9 @@ function previewEngines(profile: HardwareProfile): EngineProfile[] {
       licenseIdentifier: triposrDescriptor.licenseIdentifier,
       engineRevision: triposrDescriptor.engineRevision,
       supportedInputs: triposrDescriptor.supportedInputs as InputModality[],
+      promptCapabilities: triposrDescriptor.promptCapabilities as PromptCapabilities,
+      taskCompatible: isImageTo3d,
+      supportedTasks: ['image_to_3d'],
       materialCapabilities: {
         channels: triposrDescriptor.materialCapabilities.channels as MaterialChannel[],
         claimsPbr: triposrDescriptor.materialCapabilities.claimsPbr,
@@ -92,10 +96,12 @@ function previewEngines(profile: HardwareProfile): EngineProfile[] {
     {
       id: 'demo', name: 'Workspace Demo', subtitle: 'Procedural sample · No AI',
       description: 'Explore the viewport. Does not reconstruct your image.',
-      modelSizeGb: null, runtime: 'Local simulator', compatibility: 'recommended',
+      modelSizeGb: null, runtime: 'Local simulator', compatibility: isImageTo3d ? 'recommended' : 'available',
       compatibilityStatus: 'supported',
       reason: 'An explicit workspace demonstration using a procedural sculpture.',
-      recommendationReason: 'Recommended zero-dependency fallback workspace demo.',
+      recommendationReason: isImageTo3d
+        ? 'Recommended zero-dependency fallback workspace demo for Image-to-3D.'
+        : 'Workspace Demo supports Image-to-3D procedural exploration only and does not consume prompts.',
       requiresConfirmation: false,
       confirmationReason: null,
       requiresCpuConfirmation: false,
@@ -105,6 +111,16 @@ function previewEngines(profile: HardwareProfile): EngineProfile[] {
       licenseIdentifier: 'MIT',
       engineRevision: null,
       supportedInputs: ['single_image'],
+      promptCapabilities: {
+        workflows: ['image_only'],
+        supportsPromptConditioning: false,
+        supportsTextOnly: false,
+        supportsMultiStage: false,
+        textToImageTo3dExperimental: false,
+        localTemplatesSupported: false,
+      },
+      taskCompatible: isImageTo3d,
+      supportedTasks: ['image_to_3d'],
       materialCapabilities: { channels: ['vertex_color'], claimsPbr: false },
       capabilities: {
         progressReporting: true,
@@ -158,6 +174,9 @@ function previewEngines(profile: HardwareProfile): EngineProfile[] {
       licenseIdentifier: trellis2Descriptor.licenseIdentifier,
       engineRevision: trellis2Descriptor.engineRevision,
       supportedInputs: trellis2Descriptor.supportedInputs as InputModality[],
+      promptCapabilities: trellis2Descriptor.promptCapabilities as PromptCapabilities,
+      taskCompatible: isImageTo3d,
+      supportedTasks: ['image_to_3d'],
       materialCapabilities: {
         channels: trellis2Descriptor.materialCapabilities.channels as MaterialChannel[],
         claimsPbr: trellis2Descriptor.materialCapabilities.claimsPbr,
@@ -225,6 +244,9 @@ function previewEngines(profile: HardwareProfile): EngineProfile[] {
       licenseIdentifier: trellisCppDescriptor.licenseIdentifier,
       engineRevision: trellisCppDescriptor.engineRevision,
       supportedInputs: trellisCppDescriptor.supportedInputs as InputModality[],
+      promptCapabilities: trellisCppDescriptor.promptCapabilities as PromptCapabilities,
+      taskCompatible: isImageTo3d,
+      supportedTasks: ['image_to_3d'],
       materialCapabilities: {
         channels: trellisCppDescriptor.materialCapabilities.channels as MaterialChannel[],
         claimsPbr: trellisCppDescriptor.materialCapabilities.claimsPbr,
@@ -408,9 +430,11 @@ export async function listGenerationJobs(): Promise<GenerationJob[]> {
     updatedAt: new Date(Number(job.updatedAt)).toISOString(), asset: job.asset ? nativeAsset(job.asset) : null }))
 }
 
-export async function getEngines(profile: HardwareProfile): Promise<EngineProfile[]> {
-  if (isTauri()) return invoke<EngineProfile[]>('get_engines', { profile })
-  return previewEngines(profile)
+export async function getEngines(profile: HardwareProfile, task: GenerationTask = 'image_to_3d'): Promise<EngineProfile[]> {
+  if (isTauri()) {
+    return invoke<EngineProfile[]>('get_engines', task === 'image_to_3d' ? { profile } : { profile, task })
+  }
+  return previewEngines(profile, task)
 }
 
 const abortError = () => new DOMException('Generation cancelled', 'AbortError')

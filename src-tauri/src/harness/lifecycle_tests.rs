@@ -58,6 +58,7 @@ impl Fixture {
                 refinement: None,
                 allow_experimental: false,
                 allow_cpu_fallback: false,
+                ..Default::default()
             },
         }
     }

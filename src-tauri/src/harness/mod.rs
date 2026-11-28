@@ -167,8 +167,10 @@ pub async fn detect_hardware(app: AppHandle) -> Result<hardware::HardwareProfile
 pub async fn get_engines(
     app: AppHandle,
     profile: hardware::HardwareProfile,
+    task: Option<engines::GenerationTask>,
 ) -> Result<Vec<catalog::EngineProfile>, String> {
     let runtime_dir = paths::runtime_dir(&app).ok();
+    let requested_task = task.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
         let runtime_status = runtime_dir.as_ref().map(|root| python::inspect(root));
         let model_statuses: Vec<models::ModelInstallStatus> = runtime_dir
@@ -184,8 +186,9 @@ pub async fn get_engines(
         let trellis_cpp_binary_ready = runtime_dir
             .as_ref()
             .is_some_and(|root| trellis_cpp::is_native_cli_ready(root));
-        Ok(catalog::engines_with_state_and_native(
+        Ok(catalog::engines_for_task(
             &profile,
+            requested_task,
             runtime_status.as_ref(),
             &model_statuses,
             trellis_cpp_binary_ready,
@@ -236,14 +239,11 @@ pub async fn refine_asset(
 async fn run_asset(
     app: AppHandle,
     harness: State<'_, SculptInferenceHarness>,
-    request: GenerationRequest,
+    mut request: GenerationRequest,
     job_id: String,
 ) -> Result<GeneratedAsset, String> {
     if !uuid::Uuid::parse_str(&job_id).is_ok_and(|id| id.to_string() == job_id) {
         return Err("Invalid job identifier".into());
-    }
-    if request.image_name.trim().is_empty() {
-        return Err("Select a source image first".into());
     }
     let profile = tauri::async_runtime::spawn_blocking(hardware::detect)
         .await
@@ -254,6 +254,23 @@ async fn run_asset(
         request.allow_experimental,
         request.allow_cpu_fallback,
     )?;
+    let effective_workflow = engines::validate_request_prompt_policy(
+        selection.manifest,
+        request.workflow,
+        request.source_id.is_some(),
+        request.original_prompt.as_deref(),
+        request.composed_prompt.as_deref(),
+        request.prompt_template.is_some(),
+        request.allow_experimental,
+    )?;
+    request.workflow = Some(effective_workflow);
+    if request.image_name.trim().is_empty() {
+        return Err(if effective_workflow.requires_source_image() {
+            "Select a source image first".into()
+        } else {
+            "Provide a label or prompt before generating".into()
+        });
+    }
     let output_id = job_id.clone();
     let output_dir = harness
         .library_work(move |library| library.job_directory(&output_id))

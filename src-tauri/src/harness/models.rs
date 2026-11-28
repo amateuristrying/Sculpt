@@ -1214,6 +1214,7 @@ mod tests {
             implemented: true,
             native_hardware_required: true,
             supported_inputs: vec![InputModality::SingleImage],
+            prompt_capabilities: super::engines::PromptCapabilities::image_only(),
             material_capabilities: MaterialCapabilities::vertex_color_only(),
             resource_thresholds: Some(ResourceThresholds {
                 ram_min_gb: Some(16.0),

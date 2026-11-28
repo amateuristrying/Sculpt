@@ -253,6 +253,7 @@ fn windows_shell_import_demo_library_and_logging_smoke() {
         refinement: None,
         allow_experimental: false,
         allow_cpu_fallback: false,
+        ..Default::default()
     };
     library.begin_job(&job_id, request.clone()).unwrap();
     let context = JobContext {
@@ -539,6 +540,7 @@ fn windows_library_reopen_and_glb_stl_export_with_spaces_and_unicode() {
         refinement: None,
         allow_experimental: true,
         allow_cpu_fallback: false,
+        ..Default::default()
     };
     library.begin_job(&job_id, request).unwrap();
     let job_dir = library.job_directory(&job_id).unwrap();

@@ -288,6 +288,7 @@ fn linux_shell_import_demo_library_and_logging_smoke() {
         refinement: None,
         allow_experimental: false,
         allow_cpu_fallback: false,
+        ..Default::default()
     };
     library.begin_job(&job_id, request.clone()).unwrap();
     let context = JobContext {
@@ -466,6 +467,7 @@ fn ubuntu_xdg_library_reopen_refine_and_glb_stl_export() {
         refinement: None,
         allow_experimental: true,
         allow_cpu_fallback: false,
+        ..Default::default()
     };
     library.begin_job(&parent_id, parent_request).unwrap();
     let parent_dir = library.job_directory(&parent_id).unwrap();
@@ -512,6 +514,7 @@ fn ubuntu_xdg_library_reopen_refine_and_glb_stl_export() {
         }),
         allow_experimental: true,
         allow_cpu_fallback: false,
+        ..Default::default()
     };
     library.begin_job(&refined_id, refined_request).unwrap();
     let refined_dir = library.job_directory(&refined_id).unwrap();

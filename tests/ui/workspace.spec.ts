@@ -1558,3 +1558,192 @@ test('trellis-cpp displays community C++/GGML metadata, opt-in Q4 weights, and n
   await expect(tcppCard.locator('details.engine-details')).toContainText('Colour texture · Not full PBR (Diffuse colour, Roughness, Metallic)')
   await expect(tcppCard.locator('details.engine-details')).toContainText('Windows · arm64 · Vulkan (Unsupported)')
 })
+
+test('prompt capability gating, task recommendation, local templates, composed preview/revert, and experimental multi-stage disclosure', async ({ page }) => {
+  const fixture = fixtureGlb()
+  await page.addInitScript(({ fixture }) => {
+    const host = window as any
+    host.isTauri = true
+    const callbacks = new Map<number, (event: any) => void>(), events = new Map<string, number>()
+    let next = 1
+    const saved = { jobs: [] as any[], sources: {} as Record<string, any> }
+    host.__sculptPromptTest = { calls: [] as any[], saved }
+    host.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_: string, id: number) => callbacks.delete(id) }
+    host.__TAURI_INTERNALS__ = {
+      transformCallback(callback: any) { const id = next++; callbacks.set(id, callback); return id },
+      async invoke(command: string, args: any) {
+        host.__sculptPromptTest.calls.push({ command, args })
+        switch (command) {
+          case 'plugin:event|listen': events.set(args.event, args.handler); return args.handler
+          case 'plugin:event|unlisten': return
+          case 'detect_hardware':
+            return {
+              os: 'macOS', osVersion: '15.2', chip: 'Apple M4', gpu: 'Apple M4',
+              memoryGb: 32, availableMemoryGb: 24, architecture: 'arm64',
+              isAppleSilicon: true, unifiedMemory: true, detectionSource: 'native',
+              storageGb: 512, freeStorageGb: 200, computeBackends: ['Metal', 'CPU'],
+            }
+          case 'get_engines': {
+            const task = args?.task || 'image_to_3d'
+            const isImageTask = task === 'image_to_3d'
+            const isPromptTask = task === 'image_and_prompt' || task === 'text_to_image_to_3d'
+            return [
+              {
+                id: 'triposr', name: 'TripoSR', subtitle: 'Local reconstruction · Validated',
+                description: 'Image-only baseline.', modelSizeGb: 1.8, runtime: 'PyTorch / Metal',
+                compatibility: isImageTask ? 'recommended' : 'available',
+                compatibilityStatus: 'supported', installState: 'installed',
+                taskCompatible: isImageTask,
+                supportedTasks: ['image_to_3d'],
+                reason: 'Validated Metal baseline.', implemented: true,
+                requiresConfirmation: false, requiresCpuConfirmation: false,
+                supportedInputs: ['single_image'],
+                promptCapabilities: {
+                  workflows: ['image_only'],
+                  supportsPromptConditioning: false,
+                  supportsTextOnly: false,
+                  supportsMultiStage: false,
+                  textToImageTo3dExperimental: false,
+                  localTemplatesSupported: false,
+                },
+                materialCapabilities: { channels: ['vertex_color'], claimsPbr: false },
+                resourcePreflight: { passed: true, ramPassed: true, storagePassed: true, ramDetectedGb: 32, details: [] },
+              },
+              {
+                id: 'prompt-3d', name: 'Local Prompt + Multi-Stage Studio', subtitle: 'Opt-in · Experimental',
+                description: 'Supports Image+Prompt and experimental Text->Image->3D.',
+                modelSizeGb: 4.5, runtime: 'PyTorch / Metal',
+                compatibility: isPromptTask ? 'recommended' : 'available',
+                compatibilityStatus: 'experimental', installState: 'installed',
+                taskCompatible: isImageTask || isPromptTask,
+                supportedTasks: ['image_to_3d', 'image_and_prompt', 'text_to_image_to_3d'],
+                reason: 'Prompt-capable experimental adapter.', implemented: true,
+                requiresConfirmation: false, requiresCpuConfirmation: false,
+                supportedInputs: ['single_image', 'text_prompt'],
+                promptCapabilities: {
+                  workflows: ['image_prompt', 'multi_stage'],
+                  supportsPromptConditioning: true,
+                  supportsTextOnly: false,
+                  supportsMultiStage: true,
+                  textToImageTo3dExperimental: true,
+                  localTemplatesSupported: true,
+                  multiStagePipeline: {
+                    pipelineId: 'local-sd-to-3d',
+                    label: 'Local Text -> Image -> 3D',
+                    experimental: true,
+                    stages: ['Stage 1: Local text-to-image', 'Stage 2: Local image-to-3D'],
+                    disclosedModels: ['local-t2i-sd', 'local-mesh-3d'],
+                    resourceNote: 'Requires 24 GB+ unified memory for both stages.',
+                  },
+                },
+                modelDownload: {
+                  optIn: true, upstreamHost: 'huggingface.co', upstreamRepository: 'example/prompt-3d',
+                  artifacts: [],
+                },
+                materialCapabilities: { channels: ['diffuse_color', 'normal', 'roughness', 'metallic'], claimsPbr: true },
+                resourcePreflight: { passed: true, ramPassed: true, storagePassed: true, ramDetectedGb: 32, details: [] },
+              },
+              {
+                id: 'demo', name: 'Workspace Demo', subtitle: 'Procedural sample · No AI',
+                description: 'Explore the viewport.', modelSizeGb: null, runtime: 'Local simulator',
+                compatibility: 'available', compatibilityStatus: 'supported', installState: 'not_required',
+                taskCompatible: isImageTask,
+                supportedTasks: ['image_to_3d'],
+                reason: 'Procedural sample.', implemented: true,
+                requiresConfirmation: false, requiresCpuConfirmation: false,
+                supportedInputs: ['single_image'],
+                promptCapabilities: {
+                  workflows: ['image_only'],
+                  supportsPromptConditioning: false,
+                  supportsTextOnly: false,
+                  supportsMultiStage: false,
+                  textToImageTo3dExperimental: false,
+                  localTemplatesSupported: false,
+                },
+                materialCapabilities: { channels: ['vertex_color'], claimsPbr: false },
+                resourcePreflight: { passed: true, ramPassed: true, storagePassed: true, ramDetectedGb: 32, details: [] },
+              },
+            ]
+          }
+          case 'backend_status':
+            return {
+              installed: true, state: 'ready', engine: 'TripoSR', runtimePath: '/runtime',
+              message: 'Ready', mpsAvailable: true, cudaAvailable: false,
+              downloadCacheBytes: 0, recommendedQuality: 'balanced', qualities: [],
+            }
+          case 'list_generation_jobs': return [...saved.jobs]
+          case 'import_source': {
+            const asset = { id: 'prompt-src-1', name: args.name, sha256: 'abc', mimeType: 'image/png', width: 64, height: 64 }
+            saved.sources[asset.id] = { asset, dataUrl: args.dataUrl, size: 1024 }
+            return asset
+          }
+          case 'read_source': return saved.sources[args.sourceId]
+          case 'generate_asset': {
+            const asset = { id: args.jobId, seed: 5, simulated: false, generatedAt: String(Date.now()), metrics: { faces: 4, vertices: 12, totalSeconds: 1, device: 'mps' } }
+            saved.jobs.unshift({ id: args.jobId, request: args.request, state: 'succeeded', createdAt: asset.generatedAt, updatedAt: asset.generatedAt, error: null, asset })
+            return asset
+          }
+          case 'read_generated_asset': return Uint8Array.from(fixture).buffer
+          default: throw new Error(`Unexpected IPC command: ${command}`)
+        }
+      },
+    }
+  }, { fixture })
+
+  await page.goto('/')
+  // 1. Default task is Image-to-3D -> TripoSR is recommended, and Text-only has no compatible engine on device
+  await expect(page.getByRole('button', { name: 'Image-to-3D', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('button', { name: 'Text-only 3D', exact: true }).click()
+  await expect(page.locator('.task-fit-notice')).toContainText('No local engine on this device supports Text-only 3D')
+  await page.getByRole('button', { name: 'Image + Prompt', exact: true }).click()
+  const promptCard = page.locator('.engine-catalogue-item', { hasText: 'Local Prompt + Multi-Stage Studio' })
+  await expect(promptCard.locator('.engine-tag')).toContainText('RECOMMENDED')
+
+  // Open workspace on the recommended prompt-capable engine
+  await page.getByRole('button', { name: 'Open Sculpt', exact: true }).click()
+  await expect(page.locator('#workspace-prompt')).toBeVisible()
+
+  // 2. Compose local prompt templates, verify original + composed preview, and verify revert
+  await page.locator('#workspace-prompt').fill('carved jade dragon')
+  await page.locator('.prompt-templates summary').click()
+  await page.getByLabel('Template subject').selectOption('Single isolated object')
+  await page.getByLabel('Template materials').selectOption('Matte painted ceramic')
+  await page.getByLabel('background clutter').check()
+  await expect(page.locator('.prompt-preview')).toContainText('Original: carved jade dragon')
+  await expect(page.locator('.prompt-preview')).toContainText('Composed: carved jade dragon, Single isolated object, Matte painted ceramic. Avoid: background clutter')
+
+  await page.getByRole('button', { name: 'Revert to original' }).click()
+  await expect(page.locator('#workspace-prompt')).toHaveValue('carved jade dragon')
+  await expect(page.locator('.prompt-preview')).not.toContainText('Avoid: background clutter')
+
+  // Re-apply a template and test experimental multi-stage text-to-image-to-3D disclosure & generation
+  await page.getByLabel('Template shape').selectOption('Clean closed silhouette')
+  await page.locator('#workspace-workflow').selectOption('multi_stage')
+  await expect(page.locator('.multistage-disclosure')).toContainText('EXPERIMENTAL · TEXT → IMAGE → 3D')
+  await expect(page.locator('.multistage-disclosure')).toContainText('local-t2i-sd, local-mesh-3d')
+  await page.getByRole('button', { name: 'Generate 3D', exact: true }).click()
+  await expect(page.locator('.viewport-title-tag')).toHaveText('RECONSTRUCTED')
+
+  const calls = await page.evaluate(() => (window as any).__sculptPromptTest.calls)
+  const genCall = calls.findLast((c: any) => c.command === 'generate_asset')
+  expect(genCall.args.request).toMatchObject({
+    engineId: 'prompt-3d',
+    workflow: 'multi_stage',
+    originalPrompt: 'carved jade dragon',
+    composedPrompt: 'carved jade dragon, Clean closed silhouette',
+    allowExperimental: true,
+    promptTemplate: { shape: 'Clean closed silhouette', exclusions: [] },
+  })
+
+  // 3. Library displays workflow + prompt lineage and switching back to image-only engine hides prompt controls completely
+  await page.getByRole('button', { name: /Local library/ }).click()
+  await expect(page.locator('.library-jobs')).toContainText('Text → Image → 3D (Experimental)')
+  await expect(page.locator('.library-jobs')).toContainText('Prompt: carved jade dragon')
+  await page.getByRole('button', { name: 'Close dialog' }).click()
+
+  await page.locator('.selected-engine').click()
+  await page.locator('#engine-profile').selectOption('triposr')
+  await page.getByRole('button', { name: 'Close dialog' }).click()
+  await expect(page.locator('#workspace-prompt')).toHaveCount(0)
+  await expect(page.locator('.prompt-control')).toHaveCount(0)
+})
