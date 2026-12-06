@@ -235,3 +235,17 @@
 .mesh-health-warnings { margin-top: 9px; display: flex; flex-direction: column; gap: 5px; border: 1px solid #634f31; border-radius: 6px; background: #1d1912; padding: 8px 9px; }
 .mesh-health-warning-line { display: flex; align-items: flex-start; gap: 6px; font-size: 10.5px; color: #e2c18a; line-height: 1.4; }
 .mesh-health-warning-line svg { flex-shrink: 0; margin-top: 2px; }
+.export-unit-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.export-scale-note { font-size: 11px; color: #8ead78; margin: 8px 0 0; line-height: 1.45; }
+.export-material-card { margin-top: 12px; border: 1px solid #354731; border-radius: 6px; background: #161e15; padding: 9px 10px; display: flex; flex-direction: column; gap: 6px; font-size: 11px; }
+.export-material-card.pbr { border-color: #4b6e42; }
+.export-material-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.export-material-header strong { color: #cfe0c4; font-weight: 550; }
+.export-channel-list { display: flex; flex-wrap: wrap; gap: 5px; }
+.export-muted { color: #8a9b81; font-size: 10.5px; line-height: 1.4; }
+.export-sidecar-box { display: flex; flex-direction: column; gap: 4px; border-top: 1px solid #2b3a27; padding-top: 6px; color: #a7bb9c; }
+.export-sidecar-list { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 2px; font-family: var(--mono); font-size: 10.5px; color: #c7dab9; }
+.export-warnings-box { margin-top: 10px; border: 1px solid #634f31; border-radius: 6px; background: #1d1912; padding: 8px 10px; font-size: 10.5px; color: #e2c18a; display: flex; flex-direction: column; gap: 4px; }
+.export-warnings-heading, .export-unknown-heading { display: flex; align-items: center; gap: 6px; font-weight: 550; font-size: 11px; }
+.export-warnings-box ul, .export-unknown-box ul { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 3px; line-height: 1.4; }
+.export-unknown-box { margin-top: 8px; border: 1px solid #373d3b; border-radius: 6px; background: #161818; padding: 8px 10px; font-size: 10.5px; color: #9ea8a4; display: flex; flex-direction: column; gap: 4px; }

@@ -149,6 +149,7 @@
     "refinement": false,
     "supportedOutputFormats": [
       "glb",
+      "obj",
       "stl"
     ]
   },

@@ -37,6 +37,34 @@ export async function parseGeneratedGlb(bytes: ArrayBuffer): Promise<ImportedAss
     for (const value of Object.values(material)) if (value instanceof Texture) textures.add(value)
   }
   const colorMaps = [...materials].flatMap(material => material instanceof MeshStandardMaterial && material.map ? [material.map] : [])
+  const hasNormalMap = [...materials].some(material => material instanceof MeshStandardMaterial && !!material.normalMap)
+  const hasRoughnessMap = [...materials].some(material => material instanceof MeshStandardMaterial && !!material.roughnessMap)
+  const hasMetalnessMap = [...materials].some(material => material instanceof MeshStandardMaterial && !!material.metalnessMap)
+  const hasAoMap = [...materials].some(material => material instanceof MeshStandardMaterial && !!material.aoMap)
+  const hasEmissiveMap = [...materials].some(material => material instanceof MeshStandardMaterial && !!material.emissiveMap)
+  const hasVertexColor = parts.some(part => part.geometry.hasAttribute('color'))
+  const hasColorTexture = colorMaps.length > 0
+  const materialChannels: string[] = []
+  if (hasVertexColor) materialChannels.push('vertex_color')
+  if (hasColorTexture) materialChannels.push('diffuse_texture')
+  else if (materials.size > 0 && !hasVertexColor) materialChannels.push('diffuse_color')
+  if (hasNormalMap) materialChannels.push('normal')
+  if (hasRoughnessMap) materialChannels.push('roughness')
+  if (hasMetalnessMap) materialChannels.push('metallic')
+  if (hasAoMap) materialChannels.push('ambient_occlusion')
+  if (hasEmissiveMap) materialChannels.push('emissive')
+  const isFullPbr = (hasColorTexture || hasVertexColor || materials.size > 0) && hasNormalMap && hasRoughnessMap && hasMetalnessMap
+  const materialLabel = isFullPbr
+    ? 'Full PBR'
+    : hasColorTexture && (hasNormalMap || hasRoughnessMap || hasMetalnessMap)
+    ? 'Colour texture + partial PBR maps (not full PBR)'
+    : hasColorTexture && hasVertexColor
+    ? 'Colour texture + vertex colour (not full PBR)'
+    : hasColorTexture
+    ? 'Colour texture (not full PBR)'
+    : hasVertexColor
+    ? 'Vertex colour (not full PBR)'
+    : 'Base material factor only (not full PBR)'
   const resolutions = [...new Set(colorMaps.map(map => {
     const image = map.image as { width?: number; height?: number } | undefined
     return image?.width && image.height ? `${image.width} × ${image.height}` : 'Baked color'
@@ -45,8 +73,12 @@ export async function parseGeneratedGlb(bytes: ArrayBuffer): Promise<ImportedAss
     vertices: parts.reduce((sum, part) => sum + part.geometry.getAttribute('position').count, 0),
     faces: parts.reduce((sum, part) => sum + (part.geometry.index?.count ?? part.geometry.getAttribute('position').count) / 3, 0),
     materials: materials.size,
-    textureResolution: resolutions.length ? resolutions.join(', ') : parts.some(part => part.geometry.hasAttribute('color')) ? 'Vertex colors' : 'None',
+    textureResolution: resolutions.length ? resolutions.join(', ') : hasVertexColor ? 'Vertex colors' : 'None',
     format: 'GLB',
+    materialChannels,
+    isFullPbr,
+    materialLabel,
+    coordinateSystem: 'glTF Y-up',
   }
   return { bytes, parts, metadata, dispose() {
     parts.forEach(part => part.geometry.dispose())

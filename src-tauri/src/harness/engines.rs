@@ -1445,7 +1445,7 @@ pub fn manifests() -> &'static [EngineManifest] {
                 "progressReporting": true,
                 "cancellation": true,
                 "refinement": false,
-                "supportedOutputFormats": ["glb", "stl"]
+                "supportedOutputFormats": ["glb", "obj", "stl"]
             },
             "targets": [
                 {
@@ -2383,7 +2383,7 @@ mod tests {
         assert!(selected.manifest.capabilities.refinement);
         assert_eq!(
             selected.manifest.capabilities.supported_output_formats,
-            vec![OutputFormat::Glb, OutputFormat::Stl]
+            vec![OutputFormat::Glb, OutputFormat::Obj, OutputFormat::Stl]
         );
         assert!(plan(&m4(), manifests())[0].available);
     }

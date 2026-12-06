@@ -403,7 +403,7 @@ fn parse_glb_scene(glb: &[u8]) -> Result<ParsedGlbScene, String> {
                 });
                 let uv = uv_acc.as_ref().and_then(|acc| {
                     if i < acc.count {
-                        let p = acc.position(i);
+                        let p = acc.uv(i);
                         Some([p[0] as f32, p[1] as f32])
                     } else {
                         None

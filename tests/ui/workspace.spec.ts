@@ -302,9 +302,66 @@ async function nativeBridge(page: Page, installed: boolean) {
               sceneExtractionNote: null,
             }
           }
+          case 'inspect_export_asset': {
+            if (!saved.jobs.some((job: any) => job.id === args.assetId)) throw new Error('Asset unavailable')
+            const base = (args.defaultName || 'sculpt_asset').replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'sculpt_asset'
+            return host.__sculptTest.exportInspection ?? {
+              vertexCount: 4,
+              faceCount: 4,
+              bounds: [-0.5, 0, -0.5, 0.5, 1, 0.5],
+              dimensions: [1, 1, 1],
+              coordinateSystem: 'glTF Y-up',
+              unit: 'meters',
+              material: {
+                channels: ['diffuse_texture'],
+                isFullPbr: false,
+                materialLabel: 'Colour texture (not full PBR)',
+                missingPbrChannels: ['normal map', 'roughness map', 'metallic map'],
+                hasBaseColorTexture: true,
+                hasBaseColorFactor: false,
+                hasVertexColor: false,
+                hasNormalMap: false,
+                hasMetallicRoughnessMap: false,
+                hasOcclusionMap: false,
+                hasEmissiveMap: false,
+                hasOpacityAlpha: false,
+                hasUvs: true,
+                materialCount: 1,
+                textureCount: 1,
+                textureWidth: 1024,
+                textureHeight: 1024,
+                textureDimensions: ['1024 × 1024'],
+                textureColorSpace: 'sRGB',
+                unknownChannels: [],
+              },
+              objSidecarsPreview: [`${base}.mtl`, `${base}_m0_baseColor.png`],
+              warnings: ['Material is Colour texture (not full PBR) — missing normal map, roughness map, metallic map.'],
+              unknownChecks: [
+                'Self-intersections: Unknown (not measured by Sculpt)',
+                'Slicer printability: Unknown (verify STL in external slicer)',
+              ],
+              watertight: true,
+              manifold: true,
+              connectedComponents: 1,
+              degenerateFaces: 0,
+              boundaryEdges: 0,
+            }
+          }
           case 'save_generated_glb': {
             if (!saved.jobs.some((job: any) => job.id === args.assetId)) throw new Error('Asset unavailable')
             host.__sculptTest.exported = [...(assets.get(args.assetId) || fixture)]; return '/test/export.glb'
+          }
+          case 'save_generated_obj': {
+            if (!saved.jobs.some((job: any) => job.id === args.assetId)) throw new Error('Asset unavailable')
+            if (host.__sculptTest.cancelExport) return null
+            const stem = String(args.defaultName || 'export.obj').replace(/\.obj$/i, '').replace(/[^a-zA-Z0-9_-]+/g, '_')
+            return {
+              objPath: `/test/${args.defaultName}`,
+              mtlPath: `/test/${stem}.mtl`,
+              sidecarFiles: [`${stem}.mtl`, `${stem}_m0_baseColor.png`],
+              channelsExported: ['diffuse_texture'],
+              warnings: [],
+            }
           }
           case 'save_generated_stl': {
             if (!saved.jobs.some((job: any) => job.id === args.assetId)) throw new Error('Asset unavailable')
@@ -1182,9 +1239,48 @@ test('windows x64 job lifecycle streams progress, supports cancel and retry, reo
           }
           case 'read_generated_asset':
             return Uint8Array.from(fixture).buffer
+          case 'inspect_export_asset':
+            return {
+              vertexCount: 12,
+              faceCount: 4,
+              bounds: [-0.5, 0, -0.5, 0.5, 1, 0.5],
+              dimensions: [1, 1, 1],
+              coordinateSystem: 'glTF Y-up',
+              unit: 'meters',
+              material: {
+                channels: ['vertex_color'],
+                isFullPbr: false,
+                materialLabel: 'Vertex colour (not full PBR)',
+                missingPbrChannels: ['normal map', 'roughness map', 'metallic map'],
+                hasBaseColorTexture: false,
+                hasBaseColorFactor: false,
+                hasVertexColor: true,
+                hasNormalMap: false,
+                hasMetallicRoughnessMap: false,
+                hasOcclusionMap: false,
+                hasEmissiveMap: false,
+                hasOpacityAlpha: false,
+                hasUvs: false,
+                materialCount: 1,
+                textureCount: 0,
+                textureDimensions: [],
+                unknownChannels: [],
+              },
+              objSidecarsPreview: ['win-study.mtl'],
+              warnings: [],
+              unknownChecks: ['Slicer printability: Unknown (verify STL in external slicer)'],
+            }
           case 'save_generated_glb':
             host.__sculptWinTest.exported = [...fixture]
             return 'C:\\Users\\Test\\Exports\\win-study.glb'
+          case 'save_generated_obj':
+            return {
+              objPath: 'C:\\Users\\Test\\Exports\\win-study.obj',
+              mtlPath: 'C:\\Users\\Test\\Exports\\win_study.mtl',
+              sidecarFiles: ['win_study.mtl'],
+              channelsExported: ['vertex_color'],
+              warnings: [],
+            }
           case 'save_generated_stl':
             return 'C:\\Users\\Test\\Exports\\win-study.stl'
           default: throw new Error(`Unexpected IPC command: ${command}`)
@@ -2109,5 +2205,59 @@ test('non-destructive refinement preview displays trade-offs, preserves parent v
     rotationDeg: [0, 90, 0],
     centerOnFloor: true,
     fixNormals: true,
+  })
+})
+
+test('export panel shows truthful GLB material channels, OBJ+MTL+texture sidecars, and STL units/up-axis/unknowns', async ({ page }) => {
+  await nativeBridge(page, true)
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Open Sculpt', exact: true }).click()
+  await page.locator('input[type=file]').setInputFiles(await imageFixture(page, 'ceramic-mug.png'))
+  await approveMask(page)
+  await page.getByRole('button', { name: 'Generate 3D', exact: true }).click()
+  await expect(page.locator('.viewport-title-tag')).toHaveText('RECONSTRUCTED')
+  const assetId = await page.evaluate(() => (window as any).__sculptTest.saved.jobs[0].id)
+
+  // Open Export modal and inspect GLB material truth (not claiming full PBR)
+  await page.getByRole('button', { name: 'Export', exact: true }).last().click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('Colour texture (not full PBR)')
+  await expect(dialog).toContainText('Missing for full PBR: normal map, roughness map, metallic map')
+  await expect(dialog).toContainText('Self-intersections: Unknown')
+  await expect(dialog).toContainText('Slicer printability: Unknown')
+
+  // Switch to OBJ and verify MTL + texture sidecars preview + scale/up-axis dispatch
+  await page.getByRole('button', { name: /OBJ/ }).click()
+  await expect(dialog).toContainText('ceramic-mug.mtl')
+  await expect(dialog).toContainText('ceramic-mug_m0_baseColor.png')
+  await dialog.getByLabel('Scale factor').fill('2')
+  await dialog.getByLabel('Up-axis', { exact: true }).selectOption('z_up')
+  await dialog.getByRole('button', { name: 'Export OBJ', exact: true }).click()
+  await expect(page.getByText(/OBJ exported/)).toBeVisible()
+  const objCall = await page.evaluate(() => (window as any).__sculptTest.calls.findLast((call: any) => call.command === 'save_generated_obj'))
+  expect(objCall.args).toEqual({
+    assetId,
+    defaultName: 'ceramic-mug.obj',
+    options: { scaleFactor: 2, upAxis: 'z_up' },
+  })
+
+  // Switch to STL and verify geometry-only notice, units (cm), and up-axis selection
+  await page.getByRole('button', { name: 'Export', exact: true }).last().click()
+  await dialog.getByRole('button', { name: 'STL Geometry for printing' }).click()
+  await expect(dialog).toContainText('Geometry only (no materials or colours)')
+  await expect(dialog).toContainText('STL contains geometry only')
+  await dialog.getByLabel('Scale unit').selectOption('cm')
+  await dialog.getByLabel('Object height (cm)').fill('12')
+  await dialog.getByLabel('Up-axis handling').selectOption('keep_z_up')
+  await expect(dialog).toContainText('120.0 mm tall')
+  await dialog.getByRole('button', { name: 'Export STL', exact: true }).click()
+  await expect(page.getByText('STL exported · /test/export.stl')).toBeVisible()
+  const stlCall = await page.evaluate(() => (window as any).__sculptTest.calls.findLast((call: any) => call.command === 'save_generated_stl'))
+  expect(stlCall.args).toEqual({
+    assetId,
+    defaultName: 'ceramic-mug.stl',
+    heightMm: 12,
+    unit: 'cm',
+    upAxis: 'keep_z_up',
   })
 })

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { backendStatus, installRuntime, repairRuntime, uninstallRuntime, modelStatus, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, detectHardware, generate, getEngines, previewHardware, saveGlb, saveGeneratedGlb, saveGeneratedStl, refine, readSource, listGenerationJobs } from '../harness'
+import { backendStatus, installRuntime, repairRuntime, uninstallRuntime, modelStatus, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, inspectExportAsset, detectHardware, generate, getEngines, previewHardware, saveGlb, saveGeneratedGlb, saveGeneratedObj, saveGeneratedStl, refine, readSource, listGenerationJobs } from '../harness'
 import type { GenerationProgress, GenerationRequest, HardwareProfile } from '../harness'
 
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: vi.fn(() => false), invoke: vi.fn() }))
@@ -266,6 +266,40 @@ describe('saved assets and refinement boundary', () => {
     expect(await saveGeneratedStl('asset-1', 'banana.stl', 120)).toBe('/exports/banana.stl')
     expect(invoke).toHaveBeenCalledWith('save_generated_stl', { assetId: 'asset-1', defaultName: 'banana.stl', heightMm: 120 })
     expect(await saveGeneratedStl('asset-1', 'banana.stl', 120)).toBeNull()
+
+    vi.mocked(invoke).mockResolvedValueOnce('/exports/banana-cm.stl')
+    expect(await saveGeneratedStl('asset-1', 'banana.stl', 12, { unit: 'cm', upAxis: 'keep_z_up' })).toBe('/exports/banana-cm.stl')
+    expect(invoke).toHaveBeenCalledWith('save_generated_stl', { assetId: 'asset-1', defaultName: 'banana.stl', heightMm: 12, unit: 'cm', upAxis: 'keep_z_up' })
+  })
+
+  it('inspects export materials and exports OBJ + MTL + texture sidecars via native IPC', async () => {
+    await expect(inspectExportAsset('asset-1')).rejects.toThrow(/desktop/)
+    await expect(saveGeneratedObj('asset-1', 'banana.obj')).rejects.toThrow(/desktop/)
+
+    vi.mocked(isTauri).mockReturnValue(true)
+    vi.mocked(invoke)
+      .mockResolvedValueOnce({
+        vertexCount: 3,
+        faceCount: 1,
+        material: { channels: ['diffuse_texture'], isFullPbr: false, materialLabel: 'Colour texture (not full PBR)', missingPbrChannels: ['normal map'] },
+        objSidecarsPreview: ['banana.mtl', 'banana_m0_baseColor.png'],
+      })
+      .mockResolvedValueOnce({
+        objPath: '/exports/banana.obj',
+        mtlPath: '/exports/banana.mtl',
+        sidecarFiles: ['banana.mtl', 'banana_m0_baseColor.png'],
+        channelsExported: ['diffuse_texture'],
+        warnings: [],
+      })
+
+    const inspected = await inspectExportAsset('asset-1', 'banana')
+    expect(inspected.material.isFullPbr).toBe(false)
+    expect(inspected.objSidecarsPreview).toEqual(['banana.mtl', 'banana_m0_baseColor.png'])
+    expect(invoke).toHaveBeenCalledWith('inspect_export_asset', { assetId: 'asset-1', defaultName: 'banana' })
+
+    const objResult = await saveGeneratedObj('asset-1', 'banana.obj', { scaleFactor: 2, upAxis: 'z_up' })
+    expect(objResult?.sidecarFiles).toContain('banana_m0_baseColor.png')
+    expect(invoke).toHaveBeenCalledWith('save_generated_obj', { assetId: 'asset-1', defaultName: 'banana.obj', options: { scaleFactor: 2, upAxis: 'z_up' } })
   })
 
   it('dispatches refinement settings against an existing asset and never starts image generation', async () => {
@@ -334,7 +368,7 @@ describe('engine descriptor and capability contract', () => {
     expect(triposrDescriptor.supportedInputs).toEqual(['single_image'])
     expect(triposrDescriptor.materialCapabilities.claimsPbr).toBe(false)
     expect(triposrDescriptor.materialCapabilities.channels).toContain('vertex_color')
-    expect(triposrDescriptor.capabilities.supportedOutputFormats).toEqual(['glb', 'stl'])
+    expect(triposrDescriptor.capabilities.supportedOutputFormats).toEqual(['glb', 'obj', 'stl'])
     expect(triposrDescriptor.targets.some((t: any) => t.platform === 'macos' && t.validated)).toBe(true)
     expect(triposrDescriptor.targets.some((t: any) => t.platform === 'windows' && !t.validated)).toBe(true)
     expect(triposrDescriptor.modelDownload.optIn).toBe(false)

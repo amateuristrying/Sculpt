@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import triposrDescriptor from '../../backend/engines/triposr.json'
 import trellis2Descriptor from '../../backend/engines/trellis2.json'
 import trellisCppDescriptor from '../../backend/engines/trellis-cpp.json'
-import type { AssetManifest, MaskPreview, MaskVersion, MeshHealthReport, RefinementPreview, RefinementSettings, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, GenerationTask, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus, ModelInstallStatus, PromptCapabilities } from './types'
+import type { AssetManifest, ExportAssetInspection, MaskPreview, MaskVersion, MeshHealthReport, ObjExportOptions, ObjExportResult, RefinementPreview, RefinementSettings, StlExportOptions, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, GenerationTask, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus, ModelInstallStatus, PromptCapabilities } from './types'
 
 export type * from './types'
 
@@ -126,7 +126,7 @@ function previewEngines(profile: HardwareProfile, task: GenerationTask = 'image_
         progressReporting: true,
         cancellation: true,
         refinement: false,
-        supportedOutputFormats: ['glb', 'stl'],
+        supportedOutputFormats: ['glb', 'obj', 'stl'],
       },
       resourceThresholds: null,
       targetBackends: [
@@ -416,6 +416,11 @@ export async function inspectMeshHealth(assetId: string): Promise<MeshHealthRepo
   return invoke<MeshHealthReport>('inspect_mesh_health', { assetId })
 }
 
+export async function inspectExportAsset(assetId: string, defaultName?: string): Promise<ExportAssetInspection> {
+  if (!isTauri()) throw new Error('Export inspection requires the desktop app')
+  return invoke<ExportAssetInspection>('inspect_export_asset', defaultName ? { assetId, defaultName } : { assetId })
+}
+
 export async function previewRefinement(parentAssetId: string, settings: RefinementSettings): Promise<RefinementPreview> {
   if (!isTauri()) throw new Error('Refinement preview requires the Sculpt desktop app')
   return invoke<RefinementPreview>('preview_refinement', { parentAssetId, settings })
@@ -426,9 +431,17 @@ export async function saveGeneratedGlb(assetId: string, defaultName: string): Pr
   return invoke<string | null>('save_generated_glb', { assetId, defaultName })
 }
 
-export async function saveGeneratedStl(assetId: string, defaultName: string, heightMm: number): Promise<string | null> {
+export async function saveGeneratedObj(assetId: string, defaultName: string, options?: ObjExportOptions): Promise<ObjExportResult | null> {
   if (!isTauri()) throw new Error('Saved asset export requires the Sculpt desktop app')
-  return invoke<string | null>('save_generated_stl', { assetId, defaultName, heightMm })
+  return invoke<ObjExportResult | null>('save_generated_obj', options ? { assetId, defaultName, options } : { assetId, defaultName })
+}
+
+export async function saveGeneratedStl(assetId: string, defaultName: string, heightMm: number, options?: StlExportOptions): Promise<string | null> {
+  if (!isTauri()) throw new Error('Saved asset export requires the Sculpt desktop app')
+  const payload: Record<string, unknown> = { assetId, defaultName, heightMm }
+  if (options?.upAxis && options.upAxis !== 'auto') payload.upAxis = options.upAxis
+  if (options?.unit && options.unit !== 'mm') payload.unit = options.unit
+  return invoke<string | null>('save_generated_stl', payload)
 }
 
 const nativeAsset = (asset: GeneratedAsset): GeneratedAsset => ({ ...asset, generatedAt: new Date(Number(asset.generatedAt)).toISOString() })
@@ -592,4 +605,4 @@ export async function listMasks(sourceId: string): Promise<MaskVersion[]> {
   return invoke<MaskVersion[]>('list_masks', { sourceId })
 }
 
-export const sculptHarness: SculptHarness = { prepareMask, saveMask, readMask, listMasks, detectHardware, getEngines, backendStatus, installRuntime, repairRuntime, uninstallRuntime, modelStatus, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, readAssetManifest, inspectMeshHealth, previewRefinement, readSource, listGenerationJobs, generate, refine, saveGeneratedGlb, saveGeneratedStl, saveGlb }
+export const sculptHarness: SculptHarness = { prepareMask, saveMask, readMask, listMasks, detectHardware, getEngines, backendStatus, installRuntime, repairRuntime, uninstallRuntime, modelStatus, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, readAssetManifest, inspectMeshHealth, inspectExportAsset, previewRefinement, readSource, listGenerationJobs, generate, refine, saveGeneratedGlb, saveGeneratedObj, saveGeneratedStl, saveGlb }

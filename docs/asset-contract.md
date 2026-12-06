@@ -123,8 +123,9 @@ The manifest is stored as formatted JSON adhering to schema version 1.
 
 ### 3.3 Material Capabilities & Truthful PBR Declarations
 - **Channels:** Explicitly enumerates all active channels: `vertex_color`, `diffuse_texture`, `diffuse_color`, `normal`, `roughness`, `metallic`, `ao`, `ambient_occlusion`, `emissive`, `opacity`.
-- **Strict PBR Gate:** `pbr` is strictly **`false`** unless all core physically-based rendering channels are present (`normal`, `roughness`, `metallic`, and `diffuse_color` or `diffuse_texture`). TripoSR outputs vertex colors or baked diffuse albedo and is therefore declared with `pbr: false`.
-- **Unknown Channels:** Any unconventional or engine-specific material maps must be explicitly enumerated in `unknownChannels` rather than discarded or misrepresented.
+- **GLB Channel Inspection & Strict PBR Gate:** On job completion and before export, Sculpt inspects the saved `mesh.glb` binary directly (verifying `baseColorTexture`, `metallicRoughnessTexture`, `normalTexture`, `occlusionTexture`, `emissiveTexture`, `COLOR_0`, and `TEXCOORD_0`). `pbr` is strictly **`false`** unless all core physically-based rendering channels are present (`normal`, `roughness`, `metallic`, and `diffuse_texture` / `diffuse_color` / `vertex_color`). TripoSR outputs vertex colors or baked diffuse albedo and is therefore declared with `pbr: false`.
+- **Unknown Channels:** Any unconventional or engine-specific material maps or glTF material extensions (`KHR_materials_*`) must be explicitly enumerated in `unknownChannels` rather than discarded or misrepresented.
+- **Export Sidecars:** See [export format notes](export-formats.md) for GLB, OBJ+MTL+texture sidecar mapping, and geometry-only STL rules.
 
 ### 3.4 Artifact Path Safety
 - All artifact paths within `artifacts` must be **relative paths** pointing within the asset's assigned job directory.

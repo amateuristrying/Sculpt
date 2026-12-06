@@ -82,6 +82,7 @@
     "refinement": true,
     "supportedOutputFormats": [
       "glb",
+      "obj",
       "stl"
     ]
   },

@@ -8,16 +8,20 @@ large mesh through JSON and a cancelled save cannot mutate the library.
 The exporter walks the selected glTF scene, applies node matrix or TRS
 transforms, rejects skinned or morph-target meshes, and writes each triangle as
 the 50-byte little-endian binary STL record. STL has no unit or material
-metadata; Sculpt therefore asks for an explicit object height in millimetres,
-uses a uniform scale, converts the glTF Y-up coordinates to Z-up, centers X/Y,
-and places the lowest point at Z=0. Reflected transforms reverse triangle
-winding so the exported normals keep the source orientation.
+metadata; Sculpt therefore asks for an explicit object height (`mm`, `cm`, or
+`in`, always written in millimetres), uses a uniform scale, handles up-axis
+orientation (`Auto` checks whether the asset is `glTF Y-up` or already `Z-up`,
+with explicit `Y-up → Z-up` and `Keep Z-up` overrides), centers X/Y, and places
+the lowest point at Z=0. Reflected transforms reverse triangle winding so the
+exported normals keep the source orientation.
 
 The output is deliberately geometry-preserving. It does not weld vertices,
 fill holes, discard components, or claim that a TripoSR result is printable.
-The export panel calls out that open or disconnected surfaces should be checked
-in a slicer. OBJ, PLY and 3MF are separate planned formats because they have
-different material, unit, and metadata requirements.
+The export panel explicitly notes that STL is geometry-only (no colours,
+materials, UVs, or textures) and surfaces mesh-health warnings plus unverified
+`Unknown` checks (`Self-intersections`, `Slicer printability`). Wavefront
+OBJ+MTL+textures is documented in [export format notes](export-formats.md); PLY
+and 3MF remain planned formats.
 
 ## Verification
 

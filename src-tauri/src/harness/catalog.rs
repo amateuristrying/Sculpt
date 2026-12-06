@@ -1022,6 +1022,7 @@ mod tests {
             ready[0].capabilities.supported_output_formats,
             vec![
                 super::super::engines::OutputFormat::Glb,
+                super::super::engines::OutputFormat::Obj,
                 super::super::engines::OutputFormat::Stl
             ]
         );

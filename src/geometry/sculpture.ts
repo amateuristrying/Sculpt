@@ -16,6 +16,10 @@ export interface AssetMetadata {
   materials: number
   textureResolution: string
   format: string
+  materialChannels?: string[]
+  isFullPbr?: boolean
+  materialLabel?: string
+  coordinateSystem?: string
 }
 
 const resolution: Record<GeometryQuality, [number, number]> = {
@@ -124,6 +128,10 @@ export function getAssetMetadata(geometry: BufferGeometry): AssetMetadata {
     materials: 1,
     textureResolution: 'None',
     format: 'GLB',
+    materialChannels: ['diffuse_color'],
+    isFullPbr: false,
+    materialLabel: 'Base material factor only (not full PBR)',
+    coordinateSystem: 'glTF Y-up',
   }
 }
 

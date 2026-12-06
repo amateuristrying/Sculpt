@@ -480,7 +480,15 @@ pub fn validate_glb(bytes: &[u8]) -> Result<(), String> {
                     .as_array()
                     .and_then(|items| items.get(integer(material_index).ok()?))
                     .ok_or("Invalid GLB material reference")?;
-                if let Some(texture) = material["pbrMetallicRoughness"].get("baseColorTexture") {
+                let texture_refs = [
+                    material["pbrMetallicRoughness"].get("baseColorTexture"),
+                    material["pbrMetallicRoughness"].get("metallicRoughnessTexture"),
+                    material.get("normalTexture"),
+                    material.get("occlusionTexture"),
+                    material.get("emissiveTexture"),
+                ];
+                let mut checked_uv = false;
+                for texture in texture_refs.into_iter().flatten() {
                     let texture_index = integer(&texture["index"])?;
                     let source = scene["textures"]
                         .as_array()
@@ -493,29 +501,32 @@ pub fn validate_glb(bytes: &[u8]) -> Result<(), String> {
                     if texture.get("texCoord").is_some_and(|value| value != 0) {
                         return Err("Generated textures must use TEXCOORD_0".into());
                     }
-                    let uv = accessor_data(
-                        &scene,
-                        &primitive["attributes"]["TEXCOORD_0"],
-                        binary,
-                        "VEC2",
-                        2,
-                        &[5126],
-                    )?;
-                    if uv.count != positions.count {
-                        return Err("Texture coordinates do not match the vertices".into());
-                    }
-                    for vertex in 0..uv.count {
-                        for axis in 0..2 {
-                            let offset = vertex * uv.stride + axis * 4;
-                            let value = f32::from_le_bytes(
-                                uv.bytes[offset..offset + 4].try_into().unwrap(),
-                            );
-                            if !value.is_finite() {
-                                return Err(
-                                    "Generated GLB has non-finite texture coordinates".into()
+                    if !checked_uv {
+                        let uv = accessor_data(
+                            &scene,
+                            &primitive["attributes"]["TEXCOORD_0"],
+                            binary,
+                            "VEC2",
+                            2,
+                            &[5126],
+                        )?;
+                        if uv.count != positions.count {
+                            return Err("Texture coordinates do not match the vertices".into());
+                        }
+                        for vertex in 0..uv.count {
+                            for axis in 0..2 {
+                                let offset = vertex * uv.stride + axis * 4;
+                                let value = f32::from_le_bytes(
+                                    uv.bytes[offset..offset + 4].try_into().unwrap(),
                                 );
+                                if !value.is_finite() {
+                                    return Err(
+                                        "Generated GLB has non-finite texture coordinates".into()
+                                    );
+                                }
                             }
                         }
+                        checked_uv = true;
                     }
                 }
             }
@@ -571,6 +582,13 @@ pub(super) struct AccessorData<'a> {
 
 impl AccessorData<'_> {
     pub fn position(&self, index: usize) -> [f64; 3] {
+        std::array::from_fn(|axis| {
+            let start = index * self.stride + axis * 4;
+            f32::from_le_bytes(self.bytes[start..start + 4].try_into().unwrap()) as f64
+        })
+    }
+
+    pub fn uv(&self, index: usize) -> [f64; 2] {
         std::array::from_fn(|axis| {
             let start = index * self.stride + axis * 4;
             f32::from_le_bytes(self.bytes[start..start + 4].try_into().unwrap()) as f64
@@ -903,9 +921,24 @@ mod tests {
         let mut corrupt = binary.clone();
         corrupt[64..].fill(0);
         assert!(validate_glb(&test_encode_glb(&document, &corrupt)).is_err());
-        let mut invalid_uv = binary;
+        let mut invalid_uv = binary.clone();
         invalid_uv[40..44].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(validate_glb(&test_encode_glb(&document, &invalid_uv)).is_err());
+
+        // Also validate non-baseColor material maps (normalTexture, metallicRoughnessTexture).
+        for bad_map in ["normalTexture", "metallicRoughnessTexture"] {
+            let mut bad = document.clone();
+            if bad_map == "normalTexture" {
+                bad["materials"][0]["normalTexture"] = serde_json::json!({"index": 99});
+            } else {
+                bad["materials"][0]["pbrMetallicRoughness"]["metallicRoughnessTexture"] =
+                    serde_json::json!({"index": 99});
+            }
+            assert!(
+                validate_glb(&test_encode_glb(&bad, &binary)).is_err(),
+                "{bad_map}"
+            );
+        }
     }
 
     #[test]

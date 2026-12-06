@@ -664,6 +664,69 @@ export interface BackendStatus {
 
 export interface SetupProgress { jobId: string; stage: string; progress: number; message: string }
 
+export type StlScaleUnit = 'mm' | 'cm' | 'in'
+export type StlUpAxisMode = 'auto' | 'y_up_to_z_up' | 'keep_z_up'
+export type ObjUpAxis = 'keep' | 'y_up' | 'z_up'
+
+export interface ObjExportOptions {
+  scaleFactor?: number
+  upAxis?: ObjUpAxis
+}
+
+export interface StlExportOptions {
+  upAxis?: StlUpAxisMode
+  unit?: StlScaleUnit
+}
+
+export interface ExportMaterialInspection {
+  channels: string[]
+  isFullPbr: boolean
+  materialLabel: string
+  missingPbrChannels: string[]
+  hasBaseColorTexture: boolean
+  hasBaseColorFactor: boolean
+  hasVertexColor: boolean
+  hasNormalMap: boolean
+  hasMetallicRoughnessMap: boolean
+  hasOcclusionMap: boolean
+  hasEmissiveMap: boolean
+  hasOpacityAlpha: boolean
+  hasUvs: boolean
+  materialCount: number
+  textureCount: number
+  textureWidth?: number | null
+  textureHeight?: number | null
+  textureDimensions: string[]
+  textureColorSpace?: string | null
+  unknownChannels: string[]
+}
+
+export interface ExportAssetInspection {
+  vertexCount: number
+  faceCount: number
+  bounds: [number, number, number, number, number, number]
+  dimensions: [number, number, number]
+  coordinateSystem: string
+  unit: string
+  material: ExportMaterialInspection
+  objSidecarsPreview: string[]
+  warnings: string[]
+  unknownChecks: string[]
+  watertight?: boolean | null
+  manifold?: boolean | null
+  connectedComponents?: number | null
+  degenerateFaces?: number | null
+  boundaryEdges?: number | null
+}
+
+export interface ObjExportResult {
+  objPath: string
+  mtlPath: string
+  sidecarFiles: string[]
+  channelsExported: string[]
+  warnings: string[]
+}
+
 export interface SculptHarness {
   prepareMask(sourceId: string, background: 'auto' | 'keep', onProgress: (value: GenerationProgress) => void, signal?: AbortSignal): Promise<MaskPreview>
   saveMask(sourceId: string, dataUrl: string, options?: { parentSha256?: string | null; background?: 'auto' | 'keep' }): Promise<MaskPreview>
@@ -684,12 +747,14 @@ export interface SculptHarness {
   readGeneratedAsset(assetId: string): Promise<ArrayBuffer>
   readAssetManifest(assetId: string): Promise<AssetManifest>
   inspectMeshHealth(assetId: string): Promise<MeshHealthReport>
+  inspectExportAsset(assetId: string, defaultName?: string): Promise<ExportAssetInspection>
   previewRefinement(parentAssetId: string, settings: RefinementSettings): Promise<RefinementPreview>
   readSource(sourceId: string): Promise<StoredSource>
   listGenerationJobs(): Promise<GenerationJob[]>
   generate(request: GenerationRequest, onProgress: (progress: GenerationProgress) => void, signal?: AbortSignal): Promise<GeneratedAsset>
   refine(parentAssetId: string, settings: RefinementSettings, onProgress: (progress: GenerationProgress) => void, signal?: AbortSignal): Promise<GeneratedAsset>
   saveGeneratedGlb(assetId: string, defaultName: string): Promise<string | null>
-  saveGeneratedStl(assetId: string, defaultName: string, heightMm: number): Promise<string | null>
+  saveGeneratedObj(assetId: string, defaultName: string, options?: ObjExportOptions): Promise<ObjExportResult | null>
+  saveGeneratedStl(assetId: string, defaultName: string, heightMm: number, options?: StlExportOptions): Promise<string | null>
   saveGlb(bytes: ArrayBuffer, defaultName: string): Promise<string | null>
 }

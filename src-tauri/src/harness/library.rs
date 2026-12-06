@@ -460,6 +460,34 @@ impl Library {
                         }
                     }
                 }
+                if let Ok(mat_info) = super::exports::inspect_glb_materials(&bytes) {
+                    let metrics_val = generated_asset
+                        .metrics
+                        .get_or_insert_with(|| serde_json::json!({}));
+                    if let Some(obj) = metrics_val.as_object_mut() {
+                        if !mat_info.channels.is_empty() {
+                            obj.entry("channels")
+                                .or_insert_with(|| serde_json::json!(mat_info.channels));
+                        }
+                        obj.insert("pbr".into(), serde_json::json!(mat_info.is_full_pbr));
+                        if let (Some(w), Some(h)) =
+                            (mat_info.texture_width, mat_info.texture_height)
+                        {
+                            obj.entry("textureWidth")
+                                .or_insert_with(|| serde_json::json!(w));
+                            obj.entry("textureHeight")
+                                .or_insert_with(|| serde_json::json!(h));
+                        }
+                        if let Some(cs) = mat_info.texture_color_space {
+                            obj.entry("textureColorSpace")
+                                .or_insert_with(|| serde_json::json!(cs));
+                        }
+                        if !mat_info.unknown_channels.is_empty() {
+                            obj.entry("unknownChannels")
+                                .or_insert_with(|| serde_json::json!(mat_info.unknown_channels));
+                        }
+                    }
+                }
                 let mut extra_artifacts = Vec::new();
                 let cache_path = job_dir.join("scene-cache.npz");
                 if fs::symlink_metadata(&cache_path)
@@ -2185,6 +2213,43 @@ mod tests {
         // Parent GLB bytes must remain byte-for-byte intact.
         let parent_bytes_after = fs::read(library.asset_path(&parent_id).unwrap()).unwrap();
         assert_eq!(parent_bytes_before, parent_bytes_after);
+
+        drop(library);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn manifest_records_glb_verified_material_channels_and_truthful_pbr_status() {
+        let root = std::env::temp_dir().join(format!("sculpt-mat-manifest-{}", id()));
+        let mut library = Library::open(root.clone()).unwrap();
+        let source_asset = source(&mut library);
+        let job_id = id();
+        library
+            .begin_job(&job_id, request(Some(&source_asset)))
+            .unwrap();
+        let job_dir = library.job_directory(&job_id).unwrap();
+        fs::create_dir_all(&job_dir).unwrap();
+
+        // Write a textured GLB with baseColorTexture only (no normal/metallicRoughness).
+        let glb = super::super::exports::test_color_textured_glb();
+        fs::write(job_dir.join("mesh.glb"), &glb).unwrap();
+        let mut job_asset = asset(&job_id, false);
+        // Even if worker metrics omitted channels or optimistically flagged pbr: true,
+        // finish_job must inspect the GLB and keep pbr: false.
+        job_asset.metrics = Some(serde_json::json!({
+            "device": "cpu",
+            "totalSeconds": 0.5,
+            "pbr": true,
+        }));
+        let completed = library.finish_job(&job_id, Ok(job_asset), false).unwrap();
+        let manifest = completed.asset.as_ref().unwrap().manifest.as_ref().unwrap();
+        assert!(!manifest.materials.pbr);
+        assert!(manifest
+            .materials
+            .channels
+            .contains(&super::super::asset_manifest::ManifestMaterialChannel::DiffuseTexture));
+        assert_eq!(manifest.materials.texture_width, Some(4));
+        assert_eq!(manifest.materials.texture_height, Some(4));
 
         drop(library);
         let _ = fs::remove_dir_all(root);

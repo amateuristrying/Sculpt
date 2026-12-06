@@ -27,7 +27,13 @@ describe('reconstructed GLB display boundary', () => {
     const asset = await parseGeneratedGlb(bytes)
     try {
       expect(asset.parts).toHaveLength(2)
-      expect(asset.metadata).toMatchObject({ faces: 24, materials: 1, textureResolution: 'Vertex colors' })
+      expect(asset.metadata).toMatchObject({
+        faces: 24,
+        materials: 1,
+        textureResolution: 'Vertex colors',
+        isFullPbr: false,
+        materialLabel: 'Vertex colour (not full PBR)',
+      })
       expect(asset.parts.every(part => part.geometry.getAttribute('color').count > 0)).toBe(true)
       expect(new Uint8Array(asset.bytes)).toEqual(before)
       const bounds = new Box3()
@@ -46,6 +52,8 @@ describe('reconstructed GLB display boundary', () => {
     vi.spyOn(GLTFLoader.prototype, 'parseAsync').mockResolvedValue({ scene } as unknown as GLTF)
     const asset = await parseGeneratedGlb(new ArrayBuffer(0))
     expect(asset.metadata.textureResolution).toBe('4 × 4')
+    expect(asset.metadata.isFullPbr).toBe(false)
+    expect(asset.metadata.materialLabel).toBe('Colour texture (not full PBR)')
     expect((asset.parts[0].material as MeshStandardMaterial).map).toBe(map)
     asset.dispose()
     expect(dispose).toHaveBeenCalledTimes(1)

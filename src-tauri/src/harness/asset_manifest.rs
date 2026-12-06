@@ -880,6 +880,26 @@ impl AssetManifest {
             AssetOperation::Generate
         };
 
+        let texture_color_space = match metrics
+            .and_then(|m| m.get("textureColorSpace"))
+            .and_then(|v| v.as_str())
+        {
+            Some("sRGB") => Some(TextureColorSpace::Srgb),
+            Some("linear") => Some(TextureColorSpace::Linear),
+            Some("unknown") => Some(TextureColorSpace::Unknown),
+            _ if texture_width.is_some() => Some(TextureColorSpace::Srgb),
+            _ => None,
+        };
+        let unknown_channels = metrics
+            .and_then(|m| m.get("unknownChannels"))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+
         let manifest = Self {
             schema_version: CURRENT_SCHEMA_VERSION,
             asset_id: job_id.to_string(),
@@ -957,13 +977,9 @@ impl AssetManifest {
                 channels,
                 texture_width,
                 texture_height,
-                texture_color_space: if texture_width.is_some() {
-                    Some(TextureColorSpace::Srgb)
-                } else {
-                    None
-                },
+                texture_color_space,
                 pbr: claims_pbr && has_full_pbr,
-                unknown_channels: Vec::new(),
+                unknown_channels,
             },
             artifacts,
             warnings,
