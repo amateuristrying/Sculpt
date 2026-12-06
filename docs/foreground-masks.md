@@ -1,25 +1,42 @@
-# Foreground review and correction
+# Guided image preparation and foreground review
 
-In the native app, import an image and choose **Review foreground**. Sculpt runs
+In the native app, the source panel shows actionable input tips (one isolated
+object, visible silhouette with margin, limited occlusion, and at least 512 px
+on the shortest side) and validates each imported PNG, JPG, or WEBP locally.
+Rust `import_source` decodes the image within bounded memory, normalizes display
+dimensions and preview/mask coordinates to camera EXIF orientation, flags low
+resolution, extreme crop aspect ratios, low contrast, or edge-clipping alpha
+cutouts, and writes the original uploaded bytes untouched with their unchanged
+SHA-256 hash.
+
+Choose **Review foreground** to inspect or refine segmentation. Sculpt runs
 U2Net locally in a separate, cancellable CPU worker; it does not load TripoSR or
 create a reconstruction job. Paint **Add** to restore missing parts or **Erase**
-to exclude background objects. Overlay, cutout, and grayscale views, brush size,
-undo, and reset are available. **Use this mask** saves the selection; **Generate
-3D** then reconstructs it. With Auto remove, the UI asks for mask review before
-generation. Keep background remains an explicit alternative.
+to exclude background objects, with live foreground coverage and border-clipping
+checks. Overlay, cutout, and grayscale views, brush size, undo, reset, and
+re-run auto segmentation are available. **Use this mask** saves each edit as a
+new immutable, source-bound version (`v1`, `v2`, …) with parent lineage recorded
+in `versions.json`, so earlier versions and jobs remain intact and switchable.
+**Generate 3D** then reconstructs the selected mask version. With Auto remove,
+the UI asks for mask review before generation. **Keep** remains an explicit
+background-preservation alternative that passes the full frame without automatic
+removal.
 
 The original photo is EXIF-oriented and bounded to 1024 pixels on its longest
-side. Preview, brush coordinates, and inference use that same coordinate system.
-Rust stores immutable grayscale PNG masks by source ID and SHA-256. Job requests
-retain the approved mask identity, and cached refinements retain its provenance.
-Generation uses the saved mask without segmenting it again. Reopening a library
-asset restores its mask. Saving an edit does not mutate an earlier job's mask.
-Mask edits require a new reconstruction to change geometry; cached refinement
-cannot recover image evidence excluded during the original reconstruction.
+side for mask preview coordinates (`preview.png`), while the raw imported file
+and its SHA-256 hash remain untouched in `sources/`. Rust stores immutable
+grayscale PNG masks by source ID and SHA-256 alongside `versions.json` under
+the local library's `masks/` directory. Job requests retain the approved mask
+identity, and cached refinements retain its provenance. Generation uses the
+saved mask without segmenting it again. Reopening a library asset restores its
+saved mask and version history. Saving an edit does not mutate an earlier job's
+mask. Mask edits require a new reconstruction to change geometry; cached
+refinement cannot recover image evidence excluded during the original
+reconstruction.
 
-Masks are under the local library's `masks/` directory. Each generated job also
-stores `source-mask.png` alongside its cropped `foreground.png` and normalized
-`input.png`. These files, input photos, and model weights are never committed.
+Each generated job also stores `source-mask.png` alongside its cropped
+`foreground.png` and normalized `input.png`. These files, input photos, and
+model weights are never committed.
 
 ## Compositing correction
 

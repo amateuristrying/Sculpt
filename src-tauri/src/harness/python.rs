@@ -1119,6 +1119,7 @@ print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': jid, 'artifacts': 
                     width: 32,
                     height: 32,
                     sha256: source_sha.clone(),
+                    guidance: None,
                 },
                 path: stored_source,
             })

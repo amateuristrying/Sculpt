@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import triposrDescriptor from '../../backend/engines/triposr.json'
 import trellis2Descriptor from '../../backend/engines/trellis2.json'
 import trellisCppDescriptor from '../../backend/engines/trellis-cpp.json'
-import type { MaskPreview, RefinementSettings, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, GenerationTask, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus, ModelInstallStatus, PromptCapabilities } from './types'
+import type { MaskPreview, MaskVersion, RefinementSettings, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, GenerationTask, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus, ModelInstallStatus, PromptCapabilities } from './types'
 
 export type * from './types'
 
@@ -555,9 +555,16 @@ export async function prepareMask(sourceId: string, background: 'auto' | 'keep',
   return runNativeOperation<MaskPreview>('prepare_mask', { sourceId, background }, onProgress, signal)
 }
 
-export async function saveMask(sourceId: string, dataUrl: string): Promise<MaskPreview> {
+export async function saveMask(
+  sourceId: string,
+  dataUrl: string,
+  options?: { parentSha256?: string | null; background?: 'auto' | 'keep' },
+): Promise<MaskPreview> {
   if (!isTauri()) throw new Error('Foreground masking requires the Sculpt desktop app')
-  return invoke<MaskPreview>('save_mask', { sourceId, dataUrl })
+  const payload: Record<string, unknown> = { sourceId, dataUrl }
+  if (options?.parentSha256) payload.parentSha256 = options.parentSha256
+  if (options?.background) payload.background = options.background
+  return invoke<MaskPreview>('save_mask', payload)
 }
 
 export async function readMask(sourceId: string, sha256: string): Promise<MaskPreview> {
@@ -565,4 +572,9 @@ export async function readMask(sourceId: string, sha256: string): Promise<MaskPr
   return invoke<MaskPreview>('read_mask', { sourceId, sha256 })
 }
 
-export const sculptHarness: SculptHarness = { prepareMask, saveMask, readMask, detectHardware, getEngines, backendStatus, installRuntime, repairRuntime, uninstallRuntime, modelStatus, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, readSource, listGenerationJobs, generate, refine, saveGeneratedGlb, saveGeneratedStl, saveGlb }
+export async function listMasks(sourceId: string): Promise<MaskVersion[]> {
+  if (!isTauri()) return []
+  return invoke<MaskVersion[]>('list_masks', { sourceId })
+}
+
+export const sculptHarness: SculptHarness = { prepareMask, saveMask, readMask, listMasks, detectHardware, getEngines, backendStatus, installRuntime, repairRuntime, uninstallRuntime, modelStatus, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, readSource, listGenerationJobs, generate, refine, saveGeneratedGlb, saveGeneratedStl, saveGlb }

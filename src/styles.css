@@ -156,4 +156,40 @@
 .task-fit-notice { margin-bottom: 12px; padding: 10px 12px; border-radius: 6px; border: 1px solid #4d3e28; background: #1c1812; font-size: 11.5px; color: #e2c98d; display: flex; flex-direction: column; gap: 4px; }
 .engine-task-mismatch { font-size: 10.5px; color: #d5b274; }
 .library-prompt-lineage { font-size: 10.5px; color: #9cb092; margin: 3px 0 0; }
+.source-guidance { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.input-tips { border: 1px solid #2e382e; border-radius: 6px; background: #151916; padding: 7px 10px; font-size: 11px; }
+.input-tips summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; color: #a7b69d; user-select: none; }
+.input-tips-list { list-style: none; margin: 8px 0 2px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.input-tip { display: flex; align-items: flex-start; gap: 7px; font-size: 10.5px; line-height: 1.45; color: #9aa793; }
+.input-tip.good svg { color: #9bc08a; margin-top: 2px; }
+.input-tip.avoid svg { color: #dfb67b; margin-top: 2px; }
+.input-tip strong { display: block; color: #c9d4c2; font-weight: 550; }
+.source-validation { border: 1px solid #2f3a2f; border-radius: 6px; background: #161a17; padding: 8px 10px; display: flex; flex-direction: column; gap: 7px; }
+.source-validation-header { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.source-hash-badge { display: inline-flex; align-items: center; gap: 5px; font: 10px var(--mono); color: #9cb48f; }
+.validation-warn-pill { font: 10px var(--mono); padding: 2px 6px; border-radius: 999px; border: 1px solid #6b5537; background: #272017; color: #e2be89; }
+.validation-check-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.validation-check { display: flex; align-items: flex-start; gap: 7px; font-size: 10.5px; line-height: 1.4; color: #95a38e; }
+.validation-check.ok svg { color: #98bf85; margin-top: 2px; }
+.validation-check.info svg { color: #8db8c7; margin-top: 2px; }
+.validation-check.warn svg { color: #e2b874; margin-top: 2px; }
+.validation-check strong { display: block; color: #c9d3c3; font-weight: 500; }
+.validation-check.warn strong { color: #ebd0a0; }
+.mask-status-card { display: flex; flex-direction: column; gap: 8px; }
+.mask-keep-note { display: flex; align-items: flex-start; gap: 7px; padding: 7px 9px; border-radius: 6px; border: 1px solid #35443a; background: #171f1a; font-size: 10.5px; line-height: 1.45; color: #a7bca0; }
+.mask-keep-note svg { color: #90b8a8; margin-top: 2px; }
+.mask-preview-card { display: flex; align-items: center; gap: 10px; padding: 8px; border: 1px solid #394836; border-radius: 6px; background: #19211a; }
+.mask-preview-thumb { width: 42px; height: 42px; flex-shrink: 0; border-radius: 4px; overflow: hidden; border: 1px solid #485944; background: #111412; display: grid; place-items: center; }
+.mask-preview-thumb img { width: 100%; height: 100%; object-fit: contain; }
+.mask-preview-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; font-size: 10.5px; color: #93a58c; }
+.mask-preview-copy strong { display: inline-flex; align-items: center; gap: 5px; color: #cfe0c4; font-size: 11px; font-weight: 550; }
+.mask-framing-warning { margin: 2px 0 0; color: #e2be89; font-size: 10.5px; line-height: 1.35; }
+.mask-version-select { display: flex; flex-direction: column; gap: 4px; font-size: 10.5px; color: #96a78f; }
+.mask-version-select select { font-size: 11px; padding: 6px 8px; }
+.mask-meta-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 0 28px 12px; font-size: 11px; }
+.mask-version-pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 4px; border: 1px solid #44533e; background: #222a20; color: #cde0c1; font-family: var(--mono); font-size: 10.5px; }
+.mask-history-select { display: inline-flex; align-items: center; gap: 6px; color: #a7b4a0; }
+.mask-history-select select { width: auto; min-width: 165px; padding: 4px 8px; font-size: 11px; }
+.mask-framing-status { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: 11px; color: #a8be9a; }
+.mask-framing-status.warn { color: #e5c187; }
 @media (max-width: 640px) { .engine-spec-grid { grid-template-columns: 1fr; } }

@@ -330,9 +330,40 @@ export interface ModelArtifact {
   compatibleRuntimes: RuntimeKind[]
 }
 
+export type MaskOrigin = 'auto' | 'keep' | 'edited'
+
+export interface MaskVersion {
+  version: number
+  sha256: string
+  parentSha256?: string | null
+  origin: MaskOrigin
+  background: 'auto' | 'keep'
+  createdAt: string
+  width: number
+  height: number
+  coveragePct: number
+  touchesEdges: boolean
+  edgeContactSides: string[]
+  warnings: string[]
+}
+
 export interface MaskPreview {
-  sourceId: string; sha256: string; width: number; height: number
-  imageDataUrl: string; maskDataUrl: string
+  sourceId: string
+  sha256: string
+  width: number
+  height: number
+  imageDataUrl: string
+  maskDataUrl: string
+  version?: number
+  origin?: MaskOrigin
+  parentSha256?: string | null
+  background?: 'auto' | 'keep'
+  createdAt?: string
+  coveragePct?: number
+  touchesEdges?: boolean
+  edgeContactSides?: string[]
+  warnings?: string[]
+  versions?: MaskVersion[]
 }
 
 export interface GenerationRequest {
@@ -488,6 +519,23 @@ export interface GeneratedAsset {
   manifest?: AssetManifest | null
 }
 
+export interface SourceValidationCheck {
+  id: string
+  level: 'ok' | 'info' | 'warn'
+  title: string
+  detail: string
+}
+
+export interface SourceGuidance {
+  exifOrientation: string
+  orientationNormalized: boolean
+  aspectRatio: number
+  hasAlpha: boolean
+  foregroundCoveragePct?: number | null
+  touchesEdges: boolean
+  checks: SourceValidationCheck[]
+}
+
 export interface SourceAsset {
   id: string
   name: string
@@ -495,6 +543,7 @@ export interface SourceAsset {
   width: number
   height: number
   sha256: string
+  guidance?: SourceGuidance | null
 }
 
 export interface StoredSource { asset: SourceAsset; dataUrl: string; size: number }
@@ -531,8 +580,9 @@ export interface SetupProgress { jobId: string; stage: string; progress: number;
 
 export interface SculptHarness {
   prepareMask(sourceId: string, background: 'auto' | 'keep', onProgress: (value: GenerationProgress) => void, signal?: AbortSignal): Promise<MaskPreview>
-  saveMask(sourceId: string, dataUrl: string): Promise<MaskPreview>
+  saveMask(sourceId: string, dataUrl: string, options?: { parentSha256?: string | null; background?: 'auto' | 'keep' }): Promise<MaskPreview>
   readMask(sourceId: string, sha256: string): Promise<MaskPreview>
+  listMasks(sourceId: string): Promise<MaskVersion[]>
   detectHardware(): Promise<HardwareProfile>
   getEngines(profile: HardwareProfile, task?: GenerationTask): Promise<EngineProfile[]>
   backendStatus(): Promise<BackendStatus>

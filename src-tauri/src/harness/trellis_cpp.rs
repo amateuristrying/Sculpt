@@ -189,6 +189,23 @@ fn quality_params(quality_id: &str) -> Result<(u32, u32, u32, bool), String> {
     Ok((res, atlas, faces, normal_map))
 }
 
+/// Opens a source image and applies EXIF orientation without mutating the source file.
+fn open_oriented_image(path: &Path) -> Result<image::DynamicImage, String> {
+    use image::ImageDecoder;
+    let reader = image::ImageReader::open(path)
+        .map_err(|e| format!("Failed to read source image '{}': {e}", path.display()))?;
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|e| format!("Failed to decode source image '{}': {e}", path.display()))?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut decoded = image::DynamicImage::from_decoder(decoder)
+        .map_err(|e| format!("Failed to decode source image '{}': {e}", path.display()))?;
+    decoded.apply_orientation(orientation);
+    Ok(decoded)
+}
+
 /// Stages a deterministic pre-matted RGBA PNG when a Sculpt mask or BackgroundMode::Keep is active.
 fn stage_input_image(
     source: &Path,
@@ -197,9 +214,7 @@ fn stage_input_image(
     background: BackgroundMode,
 ) -> Result<PathBuf, String> {
     if let Some(mask_path) = mask.filter(|p| p.is_file()) {
-        let mut rgba = image::open(source)
-            .map_err(|e| format!("Failed to read source image '{}': {e}", source.display()))?
-            .to_rgba8();
+        let mut rgba = open_oriented_image(source)?.to_rgba8();
         let mask_img = image::open(mask_path)
             .map_err(|e| format!("Failed to read mask image '{}': {e}", mask_path.display()))?
             .to_luma8();
@@ -218,9 +233,7 @@ fn stage_input_image(
         return Ok(staged);
     }
     if matches!(background, BackgroundMode::Keep) {
-        let mut rgba = image::open(source)
-            .map_err(|e| format!("Failed to read source image '{}': {e}", source.display()))?
-            .to_rgba8();
+        let mut rgba = open_oriented_image(source)?.to_rgba8();
         for px in rgba.pixels_mut() {
             px.0[3] = 255;
         }
@@ -898,6 +911,62 @@ mod tests {
 
         let digest = format!("{:x}", Sha256::digest(b"sample"));
         assert_eq!(digest.len(), 64);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn trellis_cpp_stage_input_image_applies_exif_orientation() {
+        let root = std::env::temp_dir().join(format!("sculpt-tcpp-exif-{}", uuid::Uuid::new_v4()));
+        let out_dir = root.join("out");
+        fs::create_dir_all(&out_dir).unwrap();
+
+        let mut raw = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(40, 80, image::Rgb([180, 90, 30]))
+            .write_to(&mut raw, image::ImageFormat::Jpeg)
+            .unwrap();
+        let jpeg = raw.into_inner();
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II");
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x0112u16.to_le_bytes());
+        tiff.extend_from_slice(&3u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&6u16.to_le_bytes());
+        tiff.extend_from_slice(&0u16.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        let mut app1 = Vec::new();
+        app1.extend_from_slice(b"Exif\0\0");
+        app1.extend_from_slice(&tiff);
+        let len = (app1.len() + 2) as u16;
+        let mut oriented_jpeg = Vec::new();
+        oriented_jpeg.extend_from_slice(&jpeg[0..2]);
+        oriented_jpeg.extend_from_slice(&[0xff, 0xe1]);
+        oriented_jpeg.extend_from_slice(&len.to_be_bytes());
+        oriented_jpeg.extend_from_slice(&app1);
+        oriented_jpeg.extend_from_slice(&jpeg[2..]);
+
+        let source = root.join("portrait.jpg");
+        fs::write(&source, &oriented_jpeg).unwrap();
+        let source_sha = format!("{:x}", Sha256::digest(&oriented_jpeg));
+
+        let mask = root.join("mask.png");
+        image::GrayImage::from_pixel(80, 40, image::Luma([200]))
+            .save(&mask)
+            .unwrap();
+
+        let staged =
+            stage_input_image(&source, &out_dir, Some(&mask), BackgroundMode::Auto).unwrap();
+        let decoded = image::open(&staged).unwrap().to_rgba8();
+        assert_eq!(decoded.dimensions(), (80, 40));
+        assert_eq!(decoded.get_pixel(0, 0).0[3], 200);
+        // Original source file bytes remain untouched.
+        assert_eq!(
+            format!("{:x}", Sha256::digest(fs::read(&source).unwrap())),
+            source_sha
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

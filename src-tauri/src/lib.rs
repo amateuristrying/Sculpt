@@ -91,6 +91,7 @@ pub fn run() {
             harness::masks::prepare_mask,
             harness::masks::save_mask,
             harness::masks::read_mask,
+            harness::masks::list_masks,
             harness::get_engines,
             harness::generate_asset,
             harness::refine_asset,

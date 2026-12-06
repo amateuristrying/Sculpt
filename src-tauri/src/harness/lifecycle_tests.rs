@@ -31,6 +31,7 @@ impl Fixture {
             width: 32,
             height: 32,
             sha256: format!("{:x}", Sha256::digest(bytes)),
+            guidance: None,
         };
         let source_path = library
             .source_directory()

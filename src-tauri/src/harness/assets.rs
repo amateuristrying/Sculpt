@@ -1,4 +1,5 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
+use image::ImageDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -12,6 +13,28 @@ use super::SculptInferenceHarness;
 pub const MAX_IMAGE_BYTES: usize = 30 * 1024 * 1024;
 pub const MAX_GLB_BYTES: usize = 128 * 1024 * 1024;
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceValidationCheck {
+    pub id: String,
+    pub level: String,
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceGuidance {
+    pub exif_orientation: String,
+    pub orientation_normalized: bool,
+    pub aspect_ratio: f64,
+    pub has_alpha: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreground_coverage_pct: Option<f64>,
+    pub touches_edges: bool,
+    pub checks: Vec<SourceValidationCheck>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceAsset {
@@ -21,6 +44,8 @@ pub struct SourceAsset {
     pub width: u32,
     pub height: u32,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guidance: Option<SourceGuidance>,
 }
 
 #[derive(Clone)]
@@ -65,12 +90,22 @@ pub fn decode_source(
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(192 * 1024 * 1024);
     reader.limits(limits);
-    reader
-        .decode()
+    let mut decoder = reader
+        .into_decoder()
         .map_err(|_| "This image is corrupt or exceeds the decode limit")?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut decoded = image::DynamicImage::from_decoder(decoder)
+        .map_err(|_| "This image is corrupt or exceeds the decode limit")?;
+    decoded.apply_orientation(orientation);
+    let (oriented_width, oriented_height) = (decoded.width(), decoded.height());
+    let guidance = assess_source_image(&decoded, orientation);
+
     let id = uuid::Uuid::new_v4().to_string();
     std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
     let path = directory.join(format!("{id}.{extension}"));
+    // Persist raw source bytes untouched so the SHA-256 source identity never changes.
     std::fs::write(&path, &bytes).map_err(|e| format!("Could not store source image: {e}"))?;
     let safe_name = Path::new(&name)
         .file_name()
@@ -80,11 +115,200 @@ pub fn decode_source(
         id,
         name: safe_name.chars().take(255).collect(),
         mime_type: mime.into(),
-        width,
-        height,
+        width: oriented_width,
+        height: oriented_height,
         sha256: format!("{:x}", Sha256::digest(&bytes)),
+        guidance: Some(guidance),
     };
     Ok(SourceRecord { asset, path })
+}
+
+fn orientation_summary(orientation: image::metadata::Orientation) -> (&'static str, &'static str) {
+    use image::metadata::Orientation;
+    match orientation {
+        Orientation::NoTransforms => ("normal", "Normal"),
+        Orientation::Rotate90 => ("rotated_90", "90° CW"),
+        Orientation::Rotate180 => ("rotated_180", "180°"),
+        Orientation::Rotate270 => ("rotated_270", "90° CCW"),
+        Orientation::FlipHorizontal => ("flipped_horizontal", "Mirrored horizontally"),
+        Orientation::FlipVertical => ("flipped_vertical", "Mirrored vertically"),
+        Orientation::Rotate90FlipH => ("rotated_90_flipped", "90° CW + mirrored"),
+        Orientation::Rotate270FlipH => ("rotated_270_flipped", "90° CCW + mirrored"),
+    }
+}
+
+/// Evaluates orientation, resolution, crop/aspect framing, contrast, and alpha
+/// without mutating the source file bytes.
+pub fn assess_source_image(
+    decoded: &image::DynamicImage,
+    orientation: image::metadata::Orientation,
+) -> SourceGuidance {
+    let width = decoded.width().max(1);
+    let height = decoded.height().max(1);
+    let min_side = width.min(height);
+    let max_side = width.max(height);
+    let aspect_ratio = ((f64::from(max_side) / f64::from(min_side)) * 100.0).round() / 100.0;
+
+    let (orient_code, orient_label) = orientation_summary(orientation);
+    let orientation_normalized = orientation != image::metadata::Orientation::NoTransforms;
+
+    let mut checks = Vec::new();
+    if orientation_normalized {
+        checks.push(SourceValidationCheck {
+            id: "orientation".into(),
+            level: "info".into(),
+            title: format!("Orientation normalized ({orient_label})"),
+            detail: "Preview and mask coordinates follow EXIF orientation while your original source file and SHA-256 hash stay unchanged.".into(),
+        });
+    } else {
+        checks.push(SourceValidationCheck {
+            id: "orientation".into(),
+            level: "ok".into(),
+            title: "Orientation normal".into(),
+            detail: "Image upright; preview, mask, and reconstruction coordinates align.".into(),
+        });
+    }
+
+    if min_side < 128 {
+        checks.push(SourceValidationCheck {
+            id: "resolution".into(),
+            level: "warn".into(),
+            title: format!("Very low resolution ({width} × {height})"),
+            detail: "Images smaller than 128 px on a side often lose shape and texture detail. Use ≥ 512 px when available.".into(),
+        });
+    } else if min_side < 512 {
+        checks.push(SourceValidationCheck {
+            id: "resolution".into(),
+            level: "warn".into(),
+            title: format!("Moderate resolution ({width} × {height})"),
+            detail: "Usable for quick studies; ≥ 512 px on the shortest side preserves cleaner silhouettes and thin edges.".into(),
+        });
+    } else {
+        checks.push(SourceValidationCheck {
+            id: "resolution".into(),
+            level: "ok".into(),
+            title: format!("Resolution good ({width} × {height})"),
+            detail: "Adequate pixel resolution for local foreground masking and 3D reconstruction."
+                .into(),
+        });
+    }
+
+    if aspect_ratio > 3.5 {
+        checks.push(SourceValidationCheck {
+            id: "crop".into(),
+            level: "warn".into(),
+            title: format!("Extreme aspect ratio ({aspect_ratio:.2}:1)"),
+            detail: "Reconstruction models pad inputs to a square frame; extreme wide or tall crops shrink the object. Crop closer to a 1:1–2:1 frame.".into(),
+        });
+    } else if aspect_ratio > 2.0 {
+        checks.push(SourceValidationCheck {
+            id: "crop".into(),
+            level: "warn".into(),
+            title: format!("Wide or tall crop ({aspect_ratio:.2}:1)"),
+            detail: "Tighter framing closer to a square around your object helps preserve fine surface detail.".into(),
+        });
+    } else {
+        checks.push(SourceValidationCheck {
+            id: "crop".into(),
+            level: "ok".into(),
+            title: format!("Framing ratio good ({aspect_ratio:.2}:1)"),
+            detail: "Proportions fit cleanly inside the square reconstruction frame.".into(),
+        });
+    }
+
+    let rgba = decoded.to_rgba8();
+    let sample_step_x = (width / 64).max(1);
+    let sample_step_y = (height / 64).max(1);
+    let mut sum_luma = 0.0f64;
+    let mut sum_sq = 0.0f64;
+    let mut sample_count = 0u64;
+    let mut alpha_pixels = 0u64;
+    let mut fg_pixels = 0u64;
+    let mut border_total = 0u64;
+    let mut border_fg = 0u64;
+
+    for y in (0..height).step_by(sample_step_y as usize) {
+        for x in (0..width).step_by(sample_step_x as usize) {
+            let px = rgba.get_pixel(x, y).0;
+            if px[3] < 250 {
+                alpha_pixels += 1;
+            }
+            if px[3] > 32 {
+                fg_pixels += 1;
+            }
+            let is_border = x < sample_step_x
+                || y < sample_step_y
+                || x + sample_step_x >= width
+                || y + sample_step_y >= height;
+            if is_border {
+                border_total += 1;
+                if px[3] > 32 {
+                    border_fg += 1;
+                }
+            }
+            let luma =
+                0.2126 * f64::from(px[0]) + 0.7152 * f64::from(px[1]) + 0.0722 * f64::from(px[2]);
+            sum_luma += luma;
+            sum_sq += luma * luma;
+            sample_count += 1;
+        }
+    }
+
+    let has_alpha = alpha_pixels > 0;
+    let mut foreground_coverage_pct = None;
+    let mut touches_edges = false;
+
+    if sample_count > 0 {
+        let mean = sum_luma / sample_count as f64;
+        let variance = ((sum_sq / sample_count as f64) - mean * mean).max(0.0);
+        let stddev = variance.sqrt();
+        if stddev < 4.0 {
+            checks.push(SourceValidationCheck {
+                id: "contrast".into(),
+                level: "warn".into(),
+                title: "Low contrast or uniform image".into(),
+                detail: "Very little tonal variation was detected. Use a sharp photo with a clear object silhouette against its background.".into(),
+            });
+        }
+    }
+
+    if has_alpha && sample_count > 0 {
+        let coverage = ((fg_pixels as f64 / sample_count as f64) * 1000.0).round() / 10.0;
+        foreground_coverage_pct = Some(coverage);
+        touches_edges = border_total > 0 && (border_fg as f64 / border_total as f64) > 0.12;
+        checks.push(SourceValidationCheck {
+            id: "alpha".into(),
+            level: "info".into(),
+            title: format!("Transparency detected ({coverage:.1}% foreground)"),
+            detail: "Existing alpha channel will be used directly unless you edit the foreground mask or switch to Keep.".into(),
+        });
+        if coverage < 5.0 {
+            checks.push(SourceValidationCheck {
+                id: "alpha-coverage".into(),
+                level: "warn".into(),
+                title: format!("Subject is small in frame ({coverage:.1}%)"),
+                detail: "Crop closer around the object or paint missing foreground regions in Review foreground.".into(),
+            });
+        }
+        if touches_edges {
+            checks.push(SourceValidationCheck {
+                id: "alpha-edges".into(),
+                level: "warn".into(),
+                title: "Transparent cutout touches image edges".into(),
+                detail: "Leave margin around the silhouette so cut-off edges do not produce open or distorted back surfaces.".into(),
+            });
+        }
+    }
+
+    SourceGuidance {
+        exif_orientation: orient_code.into(),
+        orientation_normalized,
+        aspect_ratio,
+        has_alpha,
+        foreground_coverage_pct,
+        touches_edges,
+        checks,
+    }
 }
 
 #[tauri::command]
@@ -780,5 +1004,100 @@ mod tests {
         assert!(validate_glb(&test_encode_glb(&document, &binary))
             .unwrap_err()
             .contains("degenerate"));
+    }
+
+    fn minimal_exif_orientation_jpeg(width: u32, height: u32, orientation_tag: u16) -> Vec<u8> {
+        let mut raw = Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(width, height, image::Rgb([220, 140, 40]))
+            .write_to(&mut raw, image::ImageFormat::Jpeg)
+            .unwrap();
+        let jpeg = raw.into_inner();
+        assert_eq!(&jpeg[0..2], &[0xff, 0xd8]);
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II"); // Little-endian TIFF
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes()); // IFD0 offset
+        tiff.extend_from_slice(&1u16.to_le_bytes()); // 1 IFD entry
+        tiff.extend_from_slice(&0x0112u16.to_le_bytes()); // Orientation tag
+        tiff.extend_from_slice(&3u16.to_le_bytes()); // SHORT
+        tiff.extend_from_slice(&1u32.to_le_bytes()); // count = 1
+        tiff.extend_from_slice(&orientation_tag.to_le_bytes());
+        tiff.extend_from_slice(&0u16.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+        let mut app1 = Vec::new();
+        app1.extend_from_slice(b"Exif\0\0");
+        app1.extend_from_slice(&tiff);
+        let len = (app1.len() + 2) as u16;
+        let mut out = Vec::new();
+        out.extend_from_slice(&jpeg[0..2]);
+        out.extend_from_slice(&[0xff, 0xe1]);
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(&app1);
+        out.extend_from_slice(&jpeg[2..]);
+        out
+    }
+
+    #[test]
+    fn decode_source_normalizes_exif_orientation_and_preserves_original_sha256() {
+        let dir = std::env::temp_dir().join(format!("sculpt-exif-{}", uuid::Uuid::new_v4()));
+        let jpeg = minimal_exif_orientation_jpeg(40, 80, 6); // 90 deg CW -> 80x40 oriented
+        let expected_sha = format!("{:x}", Sha256::digest(&jpeg));
+        let data_url = format!("data:image/jpeg;base64,{}", STANDARD.encode(&jpeg));
+        let record = decode_source("portrait.jpg".into(), &data_url, &dir).unwrap();
+        assert_eq!(record.asset.width, 80);
+        assert_eq!(record.asset.height, 40);
+        assert_eq!(record.asset.sha256, expected_sha);
+        assert_eq!(std::fs::read(&record.path).unwrap(), jpeg);
+        let guidance = record.asset.guidance.expect("guidance populated");
+        assert!(guidance.orientation_normalized);
+        assert_eq!(guidance.exif_orientation, "rotated_90");
+        assert_eq!(guidance.aspect_ratio, 2.0);
+        assert!(guidance
+            .checks
+            .iter()
+            .any(|c| c.id == "orientation" && c.level == "info"));
+        assert!(guidance
+            .checks
+            .iter()
+            .any(|c| c.id == "resolution" && c.level == "warn"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decode_source_flags_extreme_crop_low_contrast_and_alpha_border_clipping() {
+        let dir = std::env::temp_dir().join(format!("sculpt-guidance-{}", uuid::Uuid::new_v4()));
+        let mut rgba = image::RgbaImage::from_pixel(640, 128, image::Rgba([140, 140, 140, 0]));
+        for y in 0..128 {
+            for x in 0..40 {
+                rgba.put_pixel(x, y, image::Rgba([140, 140, 140, 255]));
+            }
+        }
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(rgba)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let bytes = png.into_inner();
+        let expected_sha = format!("{:x}", Sha256::digest(&bytes));
+        let record = decode_source(
+            "wide-cutout.png".into(),
+            &format!("data:image/png;base64,{}", STANDARD.encode(&bytes)),
+            &dir,
+        )
+        .unwrap();
+        assert_eq!(record.asset.sha256, expected_sha);
+        let guidance = record.asset.guidance.unwrap();
+        assert!(!guidance.orientation_normalized);
+        assert_eq!(guidance.aspect_ratio, 5.0);
+        assert!(guidance.has_alpha);
+        assert!(guidance.touches_edges);
+        assert!(guidance
+            .checks
+            .iter()
+            .any(|c| c.id == "crop" && c.level == "warn"));
+        assert!(guidance
+            .checks
+            .iter()
+            .any(|c| c.id == "alpha-edges" && c.level == "warn"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

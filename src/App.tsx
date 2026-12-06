@@ -8,15 +8,17 @@ import Library from './components/Library';
 import RefinePanel from './components/RefinePanel';
 import ExportPanel, { type ExportFormat } from './components/ExportPanel';
 import MaskEditor from './components/MaskEditor';
+import SourceGuidancePanel from './components/SourceGuidance';
 import Viewport, { type AssetMetadata, type ViewportApi, type ViewportMode } from './components/Viewport';
-import { readMask, backendStatus, installRuntime, repairRuntime, uninstallRuntime, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, readSource, listGenerationJobs, detectHardware, generate, refine, getEngines, saveGlb, saveGeneratedGlb, saveGeneratedStl } from './harness';
+import { readMask, listMasks, backendStatus, installRuntime, repairRuntime, uninstallRuntime, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, readSource, listGenerationJobs, detectHardware, generate, refine, getEngines, saveGlb, saveGeneratedGlb, saveGeneratedStl } from './harness';
 import { parseGeneratedGlb, type ImportedAsset } from './geometry/importedAsset';
 import { canResumeWorkspace, readPreferredEngine, rememberEngine } from './harness/startup';
 import { engineStatusBadges, formatBytesGb, formatInputModes, formatMaterialSummary, supportedWorkflows, supportsTextPrompt } from './harness/engineCatalog';
+import { assessBrowserSource } from './harness/sourceGuidance';
 import { composeLocalPrompt, EMPTY_PROMPT_TEMPLATE, EXCLUSION_TEMPLATES, formatWorkflowLabel, hasTemplateSelections, MATERIAL_TEMPLATES, SHAPE_TEMPLATES, SUBJECT_TEMPLATES, VIEWPOINT_TEMPLATES } from './harness/promptTemplates';
-import type { MaskPreview, RefinementSettings, GenerationJob, GenerationTask, PromptTemplateSelection, PromptWorkflowMode, SetupProgress, BackendStatus, EngineProfile, GeneratedAsset, GenerationProgress, HardwareProfile } from './harness/types';
+import type { MaskPreview, MaskVersion, RefinementSettings, GenerationJob, GenerationTask, PromptTemplateSelection, PromptWorkflowMode, SetupProgress, BackendStatus, EngineProfile, GeneratedAsset, GenerationProgress, HardwareProfile, SourceGuidance } from './harness/types';
 
-type SourceImage = { name: string; url: string; width: number; height: number; size: number; sample: boolean; sourceId?: string };
+type SourceImage = { name: string; url: string; width: number; height: number; size: number; sample: boolean; sourceId?: string; sha256?: string; guidance?: SourceGuidance | null };
 type Quality = 'draft' | 'balanced' | 'high';
 type PanelTab = 'stack' | 'inspector';
 type Modal = 'export' | 'hardware' | 'help' | 'new' | 'library' | 'mask' | null;
@@ -42,6 +44,7 @@ export default function App() {
   const [setupComplete, setSetupComplete] = useState(false);
   const startupPending = useRef(true);
   const [mask, setMask] = useState<MaskPreview | null>(null);
+  const [maskVersions, setMaskVersions] = useState<MaskVersion[]>([]);
   const [source, setSource] = useState<SourceImage | null>(null);
   const [sourceLoading, setSourceLoading] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -234,8 +237,18 @@ export default function App() {
       const currentIsUsableAi = selectedEngine && selectedEngine.id !== 'demo' && selectedEngine.implemented && selectedEngine.compatibility !== 'unsupported';
       const reconstructionEngine = currentIsUsableAi ? selectedEngine : engines.find(engine => engine.id !== 'demo' && engine.implemented && engine.compatibility !== 'unsupported');
       if (nativeSource && reconstructionEngine) selectEngine(reconstructionEngine.id);
-      setSource({ sourceId: nativeSource?.id, name: file.name, url, width: image.naturalWidth, height: image.naturalHeight, size: file.size, sample: false });
-      setMask(null); setAsset(null); setImportedAsset(null); setJobError(null); setProgress(null); setExportName(file.name.replace(/\.[^.]+$/, ''));
+      setSource({
+        sourceId: nativeSource?.id,
+        sha256: nativeSource?.sha256,
+        guidance: nativeSource?.guidance ?? assessBrowserSource(image.naturalWidth, image.naturalHeight),
+        name: file.name,
+        url,
+        width: nativeSource?.width ?? image.naturalWidth,
+        height: nativeSource?.height ?? image.naturalHeight,
+        size: file.size,
+        sample: false,
+      });
+      setMask(null); setMaskVersions([]); setAsset(null); setImportedAsset(null); setJobError(null); setProgress(null); setExportName(file.name.replace(/\.[^.]+$/, ''));
     } catch (error) { if (revision === sourceRevision.current) notify(error instanceof Error ? error.message : String(error)); }
     finally { if (revision === sourceRevision.current) { sourceLoadingRef.current = false; setSourceLoading(false); } }
   }, [engines, notify, selectEngine, selectedEngine]);
@@ -245,11 +258,11 @@ export default function App() {
     const revision = ++sourceRevision.current;
     sourceLoadingRef.current = true; setSourceLoading(true);
     try {
-      setMask(null); selectEngine('demo');
+      setMask(null); setMaskVersions([]); selectEngine('demo');
       const url = viewportApi.current.capturePreview();
       const image = new Image(); image.src = url; await image.decode();
       if (revision !== sourceRevision.current) return;
-      setSource({ name: 'Loop study.png', url, width: image.naturalWidth, height: image.naturalHeight, size: Math.round(url.length * 0.75), sample: true }); setAsset(null); setImportedAsset(null); setJobError(null); setProgress(null); setExportName('Sculpt — Loop study');
+      setSource({ name: 'Loop study.png', url, width: image.naturalWidth, height: image.naturalHeight, size: Math.round(url.length * 0.75), sample: true, guidance: assessBrowserSource(image.naturalWidth, image.naturalHeight) }); setAsset(null); setImportedAsset(null); setJobError(null); setProgress(null); setExportName('Sculpt — Loop study');
     } catch { if (revision === sourceRevision.current) notify('The preview is still preparing. Please try again.'); }
     finally { if (revision === sourceRevision.current) { sourceLoadingRef.current = false; setSourceLoading(false); } }
   };
@@ -295,11 +308,26 @@ export default function App() {
       if (sourceError && !job.asset) throw sourceError;
       if (job.asset && !job.asset.simulated) model = await parseGeneratedGlb(await readGeneratedAsset(job.id));
       let restoredMask: MaskPreview | null = null;
+      let restoredMaskVersions: MaskVersion[] = [];
       let maskError: unknown;
       if (saved && job.request.maskSha256) restoredMask = await readMask(saved.asset.id, job.request.maskSha256).catch(error => { maskError = error; return null; });
+      if (saved) {
+        restoredMaskVersions = restoredMask?.versions ?? await listMasks(saved.asset.id).catch(() => []);
+      }
       if (revision !== sourceRevision.current) { model?.dispose(); return; }
       setMask(restoredMask);
-      setSource(saved ? { sourceId: saved.asset.id, name: saved.asset.name, url: saved.dataUrl, width: saved.asset.width, height: saved.asset.height, size: saved.size, sample: false } : null);
+      setMaskVersions(restoredMaskVersions);
+      setSource(saved ? {
+        sourceId: saved.asset.id,
+        sha256: saved.asset.sha256,
+        guidance: saved.asset.guidance ?? assessBrowserSource(saved.asset.width, saved.asset.height),
+        name: saved.asset.name,
+        url: saved.dataUrl,
+        width: saved.asset.width,
+        height: saved.asset.height,
+        size: saved.size,
+        sample: false,
+      } : null);
       setAsset(job.asset ?? null); setImportedAsset(model); selectEngine(job.request.engineId);
       setWorkflow(job.request.workflow ?? 'image_only');
       setPrompt(job.request.originalPrompt ?? '');
@@ -331,7 +359,20 @@ export default function App() {
     } finally { setGenerating(false); abortRef.current = null; void refreshLibrary(); }
   };
 
-  const clearSource = () => { ++sourceRevision.current; sourceLoadingRef.current = false; setSourceLoading(false); setSource(null); setMask(null); setAsset(null); setImportedAsset(null); setJobError(null); setProgress(null); setPrompt(''); setPromptTemplate(EMPTY_PROMPT_TEMPLATE); };
+  const selectMaskVersion = useCallback(async (sha256: string) => {
+    if (!source?.sourceId || sourceLoadingRef.current || abortRef.current) return;
+    try {
+      const loaded = await readMask(source.sourceId, sha256);
+      setMask(loaded);
+      if (loaded.versions) setMaskVersions(loaded.versions);
+      if (loaded.background) setBackground(loaded.background);
+      notify(`Switched to mask v${loaded.version ?? 1}.`);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error));
+    }
+  }, [source?.sourceId, notify]);
+
+  const clearSource = () => { ++sourceRevision.current; sourceLoadingRef.current = false; setSourceLoading(false); setSource(null); setMask(null); setMaskVersions([]); setAsset(null); setImportedAsset(null); setJobError(null); setProgress(null); setPrompt(''); setPromptTemplate(EMPTY_PROMPT_TEMPLATE); };
   const resetProject = () => { clearSource(); setMode('material'); setNavigationMode('orbit'); setQuality('balanced'); setBackground('auto'); setMaterialColor(COLORS[0].value); setAutoRotate(false); setGrid(true); setLightIntensity(1); setExportName('Sculpt — Loop study'); setResetKey((key) => key + 1); setModal(null); };
   const exportAsset = async (format: ExportFormat, heightMm: number) => {
     if (!viewportApi.current || exporting) return;
@@ -367,7 +408,7 @@ export default function App() {
 
   const stageIndex = progress ? ['analyzing', 'loading', 'geometry', 'surface', 'preparing', 'complete'].indexOf(progress.stage) : 0;
   return <div className="app-shell" data-platform={isMac ? 'macos' : 'desktop'}>
-    {modal === 'mask' && source?.sourceId && <MaskEditor sourceId={source.sourceId} background={background} initial={mask} onClose={() => setModal(null)} onSave={value => { setMask(value); setModal(null); notify('Foreground mask saved. Generate to reconstruct this selection.'); }} />}
+    {modal === 'mask' && source?.sourceId && <MaskEditor sourceId={source.sourceId} background={background} initial={mask} onClose={() => setModal(null)} onSave={value => { setMask(value); if (value.versions) setMaskVersions(value.versions); setModal(null); notify(`Foreground mask v${value.version ?? 1} saved. Generate to reconstruct this selection.`); }} />}
     <div className="titlebar" data-tauri-drag-region><div className="titlebar-leading" data-tauri-drag-region><span className="titlebar-app">Sculpt</span><span className="titlebar-divider" /> <span>Local 3D studio</span></div><span className="titlebar-project" data-tauri-drag-region>{setupComplete ? source?.name.replace(/\.[^.]+$/, '') || 'Untitled project' : 'Welcome to Sculpt'}</span><span className="titlebar-status"><span className="live-dot" /> On your device</span></div>
     {!setupComplete ? <Setup runtimeSetup={runtimeSetup} backend={backend} hardware={hardware} engines={engines} selectedEngine={engineId} task={task} onSelectTask={handleSelectTask} onSelect={selectEngine} onContinue={enterWorkspace} error={setupError} onRetry={() => void loadHardware()} cpuConfirmed={cpuConfirmed} onConfirmCpu={setCpuConfirmed} /> : <>
       <header className="workspace-header"><Brand compact /><nav className="workflow-nav" aria-label="Asset workflow"><button className={!asset ? 'current' : 'completed'} onClick={() => fileInput.current?.click()} disabled={generating}><span>01</span> Image</button><ChevronRight size={12} /><button className={asset ? 'current' : ''} onClick={() => { setPanelTab('stack'); setFocusViewport(false); }}><span>02</span> Geometry</button><ChevronRight size={12} /><button onClick={() => { setPanelTab('stack'); setFocusViewport(false); document.querySelector('.refine-panel')?.scrollIntoView({ block: 'nearest' }); }}><span>03</span> Refine</button><ChevronRight size={12} /><button onClick={() => setModal('export')} disabled={!viewportReady || generating}><span>04</span> Export</button></nav><div className="header-actions"><button className="hardware-button" onClick={() => setModal('hardware')}><Cpu size={14} />{hardware?.chip}<span className="live-dot" /></button><button className="export-button" onClick={() => setModal('export')} disabled={!viewportReady || generating}><ArrowDownToLine size={14} /> Export <ChevronDown size={12} /></button></div></header>
@@ -382,8 +423,9 @@ export default function App() {
               {source ? <><img src={source.url} alt={`Source image: ${source.name}`} /><button className="replace-image" onClick={() => fileInput.current?.click()} disabled={generating}><Upload size={13} /> Replace image</button><span className="image-tag">{source.sample ? 'SAMPLE' : 'SOURCE'}</span></> : <button className="drop-zone-button" onClick={() => fileInput.current?.click()}><span className="upload-illustration"><FileImage size={27} strokeWidth={1.2} /><span><Plus size={12} /></span></span><strong>Drop an image here</strong><span>or click to browse</span><small>PNG / JPG / WEBP</small></button>}
             </div>
             {source ? <div className="source-file"><FileImage size={13} /><span>{source.name}</span><button className="icon-button" aria-label="Remove source image" disabled={generating} onClick={clearSource}><X size={12} /></button><small>{source.width} × {source.height} <span>·</span> {Math.max(1, Math.round(source.size / 1024)).toLocaleString()} KB</small></div> : <button className="sample-button" onClick={() => void useSample()} disabled={!viewportReady || sourceLoading}><Sparkles size={13} /> Explore the demo <ArrowRight size={12} /></button>}
+            <SourceGuidancePanel source={source} mask={mask} maskVersions={maskVersions} background={background} disabled={generating || sourceLoading} onSelectMaskVersion={sha => void selectMaskVersion(sha)} />
           </div>
-          <div className="generation-settings"><div className="section-label">GENERATION <Settings2 size={13} /></div><label className="field-label">Geometry quality <Info size={12}><title>Controls extraction resolution. Higher quality uses more memory and takes longer.</title></Info></label><Segments options={['Draft', 'Balanced', 'High']} value={quality[0].toUpperCase() + quality.slice(1)} disabled={generating} onChange={(value) => setQuality(value.toLowerCase() as Quality)} /><div className="quality-caption">{quality === 'draft' ? 'Quick studies. A lighter mesh.' : quality === 'high' ? 'More detail. A denser mesh.' : 'A considered balance of detail and speed.'}</div><p className="quality-caption">{engineId !== 'demo' && backend?.qualities?.find(p => p.id === quality) && `Estimated working memory: ${backend.qualities.find(p => p.id === quality)!.estimatedMemoryGb} GB. ${quality === 'high' && (hardware?.memoryGb || 0) < 24 ? 'High is best on systems with 24 GB or more.' : 'Balanced is recommended on a 16 GB system.'}`}</p>{engineId !== 'demo' && selectedEngine?.resourcePreflight && <p className="quality-caption preflight-summary">{`Preflight: ${selectedEngine.resourcePreflight.headroomStatus === 'insufficient' ? 'Insufficient resources' : selectedEngine.resourcePreflight.headroomStatus === 'tight' ? 'Tight headroom' : 'Headroom OK'}${selectedEngine.resourcePreflight.ramAvailableGb != null ? ` · ${selectedEngine.resourcePreflight.ramAvailableGb} GB RAM free` : ''}${selectedEngine.resourcePreflight.storageFreeGb != null ? ` · ${selectedEngine.resourcePreflight.storageFreeGb} GB disk free` : ''}`}</p>}<label className="field-label spaced">Background</label><Segments options={['Auto remove', 'Keep']} value={background === 'auto' ? 'Auto remove' : 'Keep'} disabled={generating} onChange={value => { setBackground(value === 'Keep' ? 'keep' : 'auto'); setMask(null); }} /><p className="quality-caption">{background === 'keep' ? 'Keep preserves the background. Use a tightly cropped object on a plain background.' : 'Automatic masking works best with one clear, unobstructed object.'}</p>{source?.sourceId && !source.sample && <button className="mask-review-button" disabled={generating || !backend?.installed || sourceLoading} onClick={() => setModal('mask')}>{mask ? 'Edit foreground mask' : 'Review foreground'}<span>{mask ? '✓ Saved' : '→'}</span></button>}{promptSupported && <div className="prompt-control" aria-label="Engine prompt input">
+          <div className="generation-settings"><div className="section-label">GENERATION <Settings2 size={13} /></div><label className="field-label">Geometry quality <Info size={12}><title>Controls extraction resolution. Higher quality uses more memory and takes longer.</title></Info></label><Segments options={['Draft', 'Balanced', 'High']} value={quality[0].toUpperCase() + quality.slice(1)} disabled={generating} onChange={(value) => setQuality(value.toLowerCase() as Quality)} /><div className="quality-caption">{quality === 'draft' ? 'Quick studies. A lighter mesh.' : quality === 'high' ? 'More detail. A denser mesh.' : 'A considered balance of detail and speed.'}</div><p className="quality-caption">{engineId !== 'demo' && backend?.qualities?.find(p => p.id === quality) && `Estimated working memory: ${backend.qualities.find(p => p.id === quality)!.estimatedMemoryGb} GB. ${quality === 'high' && (hardware?.memoryGb || 0) < 24 ? 'High is best on systems with 24 GB or more.' : 'Balanced is recommended on a 16 GB system.'}`}</p>{engineId !== 'demo' && selectedEngine?.resourcePreflight && <p className="quality-caption preflight-summary">{`Preflight: ${selectedEngine.resourcePreflight.headroomStatus === 'insufficient' ? 'Insufficient resources' : selectedEngine.resourcePreflight.headroomStatus === 'tight' ? 'Tight headroom' : 'Headroom OK'}${selectedEngine.resourcePreflight.ramAvailableGb != null ? ` · ${selectedEngine.resourcePreflight.ramAvailableGb} GB RAM free` : ''}${selectedEngine.resourcePreflight.storageFreeGb != null ? ` · ${selectedEngine.resourcePreflight.storageFreeGb} GB disk free` : ''}`}</p>}<label className="field-label spaced">Background</label><Segments options={['Auto remove', 'Keep']} value={background === 'auto' ? 'Auto remove' : 'Keep'} disabled={generating} onChange={value => { setBackground(value === 'Keep' ? 'keep' : 'auto'); setMask(null); }} /><p className="quality-caption">{background === 'keep' ? 'Keep preserves the background. Use a tightly cropped object on a plain background.' : 'Automatic masking works best with one clear, unobstructed object.'}</p>{source?.sourceId && !source.sample && <button className="mask-review-button" disabled={generating || (!backend?.installed && !mask) || sourceLoading} onClick={() => setModal('mask')}>{mask ? `Edit foreground mask (v${mask.version ?? 1})` : 'Review foreground'}<span>{mask ? '✓ Saved' : '→'}</span></button>}{promptSupported && <div className="prompt-control" aria-label="Engine prompt input">
               {engineWorkflows.length > 1 && <>
                 <label className="field-label spaced" htmlFor="workspace-workflow">Workflow</label>
                 <select id="workspace-workflow" value={activeWorkflow} disabled={generating} onChange={(event) => setWorkflow(event.target.value as PromptWorkflowMode)}>

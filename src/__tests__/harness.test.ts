@@ -959,3 +959,65 @@ describe('prompt capability, deterministic local templates, and task recommendat
     ])
   })
 })
+
+describe('guided image preparation and mask versioning', () => {
+  it('assesses resolution, crop ratio, contrast, and transparency cleanly', async () => {
+    const { assessBrowserSource, INPUT_PREPARATION_TIPS } = await import('../harness/sourceGuidance')
+    expect(INPUT_PREPARATION_TIPS.length).toBeGreaterThanOrEqual(4)
+
+    const good = assessBrowserSource(1024, 1024)
+    expect(good.aspectRatio).toBe(1)
+    expect(good.checks.every(c => c.level === 'ok')).toBe(true)
+
+    const bad = assessBrowserSource(96, 480, { hasAlpha: true, lowContrast: true })
+    expect(bad.aspectRatio).toBe(5)
+    expect(bad.checks.some(c => c.id === 'resolution' && c.level === 'warn')).toBe(true)
+    expect(bad.checks.some(c => c.id === 'crop' && c.level === 'warn')).toBe(true)
+    expect(bad.checks.some(c => c.id === 'contrast' && c.level === 'warn')).toBe(true)
+    expect(bad.checks.some(c => c.id === 'alpha' && c.level === 'info')).toBe(true)
+  })
+
+  it('evaluates live mask pixel coverage and edge clipping accurately', async () => {
+    const { analyzeMaskPixels } = await import('../harness/sourceGuidance')
+    const w = 20, h = 20
+    const centered = new Uint8ClampedArray(w * h * 4)
+    for (let y = 5; y < 15; y += 1) {
+      for (let x = 5; x < 15; x += 1) {
+        const idx = (y * w + x) * 4
+        centered[idx] = 255; centered[idx + 1] = 255; centered[idx + 2] = 255; centered[idx + 3] = 255
+      }
+    }
+    const centeredReport = analyzeMaskPixels(centered, w, h, 'auto')
+    expect(centeredReport.coveragePct).toBe(25)
+    expect(centeredReport.touchesEdges).toBe(false)
+    expect(centeredReport.warnings).toEqual([])
+
+    const full = new Uint8ClampedArray(w * h * 4).fill(255)
+    const autoFull = analyzeMaskPixels(full, w, h, 'auto')
+    expect(autoFull.touchesEdges).toBe(true)
+    expect(autoFull.edgeContactSides).toEqual(['top', 'bottom', 'left', 'right'])
+    expect(autoFull.warnings.length).toBeGreaterThanOrEqual(2)
+
+    const keepFull = analyzeMaskPixels(full, w, h, 'keep')
+    expect(keepFull.warnings).toEqual([])
+  })
+
+  it('forwards mask version lineage and lists saved versions via native IPC', async () => {
+    const { saveMask, listMasks } = await import('../harness')
+    expect(await listMasks('source-1')).toEqual([])
+
+    vi.mocked(isTauri).mockReturnValue(true)
+    const preview = { sourceId: 'source-1', sha256: 'b'.repeat(64), version: 2 }
+    vi.mocked(invoke).mockResolvedValueOnce(preview).mockResolvedValueOnce([{ version: 1 }, { version: 2 }])
+
+    expect(await saveMask('source-1', 'data:image/png;base64,abc', { parentSha256: 'a'.repeat(64), background: 'auto' })).toEqual(preview)
+    expect(invoke).toHaveBeenCalledWith('save_mask', {
+      sourceId: 'source-1',
+      dataUrl: 'data:image/png;base64,abc',
+      parentSha256: 'a'.repeat(64),
+      background: 'auto',
+    })
+    expect(await listMasks('source-1')).toEqual([{ version: 1 }, { version: 2 }])
+    expect(invoke).toHaveBeenCalledWith('list_masks', { sourceId: 'source-1' })
+  })
+})
