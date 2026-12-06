@@ -512,6 +512,7 @@ fn ubuntu_xdg_library_reopen_refine_and_glb_stl_export() {
             smoothing_iterations: 2,
             texture_resolution: runtime::TextureResolution::Vertex,
             target_face_count: None,
+            ..Default::default()
         }),
         allow_experimental: true,
         allow_cpu_fallback: false,

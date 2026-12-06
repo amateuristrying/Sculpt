@@ -5,7 +5,9 @@ import numpy as np
 
 DEFAULTS = dict(resolution=128, densityThreshold=25.0,
                 removeSmallComponents=False, smoothingIterations=0,
-                textureResolution='vertex', targetFaceCount=None)
+                textureResolution='vertex', targetFaceCount=None,
+                scaleFactor=1.0, upAxis='keep', rotationDeg=[0.0, 0.0, 0.0],
+                centerOnFloor=False, fixNormals=False)
 MIN_COMPONENT_AREA_FRACTION = 0.005
 
 
@@ -34,6 +36,21 @@ def refinement_settings(value=None, default_resolution=128):
         raise ValueError('Smoothing must use between 0 and 10 iterations.')
     if type(settings['removeSmallComponents']) is not bool:
         raise ValueError('Remove small components must be enabled or disabled.')
+    scale_factor = settings.get('scaleFactor', 1.0)
+    if (type(scale_factor) not in {int, float} or not math.isfinite(scale_factor)
+            or not 0.01 <= scale_factor <= 100.0):
+        raise ValueError('Scale factor must be a finite number between 0.01 and 100.')
+    up_axis = settings.get('upAxis', 'keep')
+    if up_axis not in {'keep', 'z_to_y', 'y_to_z'}:
+        raise ValueError('Up-axis conversion must be keep, z_to_y, or y_to_z.')
+    rotation_deg = settings.get('rotationDeg', [0.0, 0.0, 0.0])
+    if (not isinstance(rotation_deg, list) or len(rotation_deg) != 3 or
+            any(type(a) not in {int, float} or not math.isfinite(a) or not -360.0 <= a <= 360.0 for a in rotation_deg)):
+        raise ValueError('Rotation angles must be three finite numbers between -360 and 360.')
+    if type(settings.get('centerOnFloor', False)) is not bool:
+        raise ValueError('centerOnFloor must be a boolean.')
+    if type(settings.get('fixNormals', False)) is not bool:
+        raise ValueError('fixNormals must be a boolean.')
     from .texture import validate_texture_settings
     validate_texture_settings(settings['textureResolution'], settings['targetFaceCount'])
     return settings

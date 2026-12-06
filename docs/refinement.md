@@ -1,26 +1,34 @@
-# Cached geometry refinement
+# Non-destructive geometry refinement and mesh health
 
 Generate an image in Sculpt desktop, then use **Refine geometry** in the right
-panel. Extraction resolution, surface density, fragment removal, and smoothing
-produce a new saved asset. The original remains in the local library. Refinement reuses the saved image inference. Generation, refinement, and export
-are all free, with no activation or generation quota. Models created before scene caching was introduced must be
-generated again once to enable it.
+panel and **Mesh health** in the **Inspector** tab. Refinement never mutates the
+parent asset: every applied refinement writes a new child asset version with its
+own manifest and lineage in your local library.
 
-The Python adapter stores a ~2 MB float32 scene representation in a bounded NumPy
-archive. Rust verifies its recorded SHA-256 before reuse; Python checks shape,
-finite values, model/source revisions, and source identity without loading pickle
-objects. A refinement worker constructs only the TripoSR surface decoder and
-renderer. It does not load the image encoder or rerun image inference. The
-worker remains isolated and cancellable, with a memory-headroom check before
-extraction. This is not a warm, persistent model process.
+## Mesh-level and cached-scene refinement
 
-Fragment removal drops disconnected pieces smaller than 0.5% of total surface
-area, preserving the largest component. Taubin smoothing applies bounded
-shrink/inflate pairs and re-samples colors at the moved vertices. These are
-conservative tools, not quad retopology. Optional 1K/2K color baking uses the
-cached neural color field after UV packing; intentional tiny detached details may be
-removed and smoothing can soften edges. Density changes the
-surface threshold, so lower values can thicken structures or join nearby parts.
+- **Mesh-level operations (any saved non-simulated GLB asset, even without an active AI runtime or scene cache):**
+  - **Taubin smoothing** (`0–10` iterations) across welded spatial vertices with detail-loss warnings.
+  - **Tiny fragment removal** (drops disconnected components below `0.5%` of total surface area while keeping the largest component).
+  - **Face reduction / decimation** (`256–250,000` target faces) via quadric error metric (QEM) edge collapse with fold-over, UV-seam, and manifold link-condition guards; works in both vertex-color and baked-texture modes.
+  - **Scale, orientation & up-axis correction:** uniform scale multiplier (`0.01×–100×`), `Z-up ↔ glTF Y-up` conversion, Euler X/Y/Z rotation, and optional centering on `Y=0`.
+  - **Normals & degenerate face cleanup:** removes zero-area / collapsed triangles, unifies winding across 2-face manifold edges, flips closed shells with negative signed volume outward, and recomputes area-weighted unit vertex normals.
+- **TripoSR cached-scene extraction (when `scene-cache.npz` is present):**
+  - **Extraction resolution** (`96`–`256`), **surface density** (`10`–`40`), and **1K/2K color baking** reuse the saved `~2 MB` float32 neural scene archive without rerunning image inference.
+  - Texture baking projects color from the saved scene onto UVs and does not repair open boundaries, holes, or non-manifold edges.
+
+## Preview, trade-offs, and mesh health diagnostics
+
+Before applying a refinement, **Preview changes** previews the refined mesh directly
+in the 3D viewport and shows a **Before → After** comparison alongside explicit
+expected trade-offs (softened sharp edges from smoothing, possible loss of intentional
+small details from fragment removal, silhouette simplification from decimation, and
+early decimation stop notices if topology guards prevent reaching the target face count).
+
+The **Mesh health** report in **Inspector** measures:
+- Face and vertex counts, bounding box, dimensions, and coordinate system (`glTF Y-up` or `Z-up`).
+- Degenerate faces, connected components, boundary edges, non-manifold edges/vertices, watertightness, and vertex normals/winding.
+- **Unknown checks remain Unknown:** self-intersections are not computed locally (`Unknown`), outward shell orientation stays `Unknown` on open or non-manifold surfaces, and topology checks stay `Unknown` when skipped on oversized meshes (`> 500,000` faces).
 
 ## M4 batch-size measurement, September 17, 2026
 

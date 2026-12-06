@@ -423,6 +423,43 @@ impl Library {
             let mesh_byte_length = bytes.len() as u64;
 
             if let Some(ref mut generated_asset) = asset {
+                let coord_sys = generated_asset
+                    .metrics
+                    .as_ref()
+                    .and_then(|m| {
+                        m.get("meshHealth")
+                            .and_then(|h| h.get("coordinateSystem"))
+                            .or_else(|| m.get("coordinateSystem"))
+                            .and_then(|v| v.as_str())
+                    })
+                    .unwrap_or("glTF Y-up")
+                    .to_string();
+                let needs_health = generated_asset
+                    .metrics
+                    .as_ref()
+                    .is_none_or(|m| m.get("meshHealth").is_none());
+                if needs_health {
+                    if let Ok(health) =
+                        super::mesh_health::inspect_glb_mesh_health_with_coords(&bytes, &coord_sys)
+                    {
+                        let metrics_val = generated_asset
+                            .metrics
+                            .get_or_insert_with(|| serde_json::json!({}));
+                        if let Some(obj) = metrics_val.as_object_mut() {
+                            obj.entry("vertices")
+                                .or_insert_with(|| serde_json::json!(health.vertex_count));
+                            obj.entry("faces")
+                                .or_insert_with(|| serde_json::json!(health.face_count));
+                            obj.entry("bounds")
+                                .or_insert_with(|| serde_json::json!(health.bounds));
+                            obj.entry("coordinateSystem")
+                                .or_insert_with(|| serde_json::json!(health.coordinate_system));
+                            if let Ok(health_val) = serde_json::to_value(&health) {
+                                obj.insert("meshHealth".into(), health_val);
+                            }
+                        }
+                    }
+                }
                 let mut extra_artifacts = Vec::new();
                 let cache_path = job_dir.join("scene-cache.npz");
                 if fs::symlink_metadata(&cache_path)
@@ -656,7 +693,7 @@ fn ancestor_chain(snapshot: &Snapshot, request: &GenerationRequest) -> Vec<Strin
     ancestors
 }
 
-fn write_atomic_private(
+pub(super) fn write_atomic_private(
     dir: &Path,
     destination: &Path,
     prefix: &str,
@@ -1205,6 +1242,7 @@ mod tests {
             smoothing_iterations: 2,
             texture_resolution: super::super::runtime::TextureResolution::Vertex,
             target_face_count: None,
+            ..Default::default()
         });
         request
     }
@@ -2015,6 +2053,7 @@ mod tests {
                 smoothing_iterations: 2,
                 texture_resolution: super::super::runtime::TextureResolution::Vertex,
                 target_face_count: None,
+                ..Default::default()
             }),
             ..req
         };
@@ -2046,6 +2085,108 @@ mod tests {
         );
 
         drop(reopened);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn finish_job_and_mesh_refinement_preserve_parent_and_record_mesh_health_manifest() {
+        let root = std::env::temp_dir().join(format!("sculpt-mesh-health-{}", id()));
+        let mut library = Library::open(root.clone()).unwrap();
+        let source_asset = source(&mut library);
+
+        let parent_id = id();
+        library
+            .begin_job(&parent_id, request(Some(&source_asset)))
+            .unwrap();
+        write_mesh(&library, &parent_id);
+        let parent_bytes_before =
+            fs::read(library.job_directory(&parent_id).unwrap().join("mesh.glb")).unwrap();
+        let parent_completed = library
+            .finish_job(&parent_id, Ok(asset(&parent_id, false)), false)
+            .unwrap();
+        let parent_manifest = parent_completed
+            .asset
+            .as_ref()
+            .unwrap()
+            .manifest
+            .as_ref()
+            .unwrap();
+        assert_eq!(parent_manifest.geometry.face_count, 1);
+        assert_eq!(parent_manifest.geometry.watertight, Some(false));
+        assert!(parent_completed
+            .asset
+            .as_ref()
+            .unwrap()
+            .metrics
+            .as_ref()
+            .unwrap()
+            .get("meshHealth")
+            .is_some());
+
+        let child_id = id();
+        let settings = super::super::runtime::RefinementSettings {
+            scale_factor: 2.0,
+            up_axis: super::super::runtime::UpAxisConversion::YToZ,
+            center_on_floor: true,
+            fix_normals: true,
+            ..Default::default()
+        };
+        let mut child_req = request(Some(&source_asset));
+        child_req.parent_asset_id = Some(parent_id.clone());
+        child_req.refinement = Some(settings.clone());
+        library.begin_job(&child_id, child_req).unwrap();
+
+        let refined =
+            super::super::mesh_health::refine_glb(&parent_bytes_before, &settings, "glTF Y-up")
+                .unwrap();
+        let child_dir = library.job_directory(&child_id).unwrap();
+        fs::create_dir_all(&child_dir).unwrap();
+        fs::write(child_dir.join("mesh.glb"), &refined.glb_bytes).unwrap();
+        let mut child_asset = asset(&child_id, false);
+        child_asset.metrics = Some(serde_json::json!({
+            "device": "cpu",
+            "operation": "refine",
+            "faces": refined.after.face_count,
+            "vertices": refined.after.vertex_count,
+            "bounds": refined.after.bounds,
+            "coordinateSystem": refined.coordinate_system,
+            "meshHealth": refined.after,
+        }));
+        let child_completed = library
+            .finish_job(&child_id, Ok(child_asset), false)
+            .unwrap();
+        let child_manifest = child_completed
+            .asset
+            .as_ref()
+            .unwrap()
+            .manifest
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            child_manifest.lineage.parent_asset_id.as_deref(),
+            Some(parent_id.as_str())
+        );
+        assert_eq!(
+            child_manifest.geometry.coordinate_system,
+            super::super::asset_manifest::CoordinateSystem::ZUp
+        );
+        assert_eq!(
+            child_manifest.parameters.extra.get("scaleFactor"),
+            Some(&serde_json::json!(2.0))
+        );
+        assert_eq!(
+            child_manifest.parameters.extra.get("upAxis"),
+            Some(&serde_json::json!("y_to_z"))
+        );
+        assert_eq!(
+            child_manifest.parameters.extra.get("fixNormals"),
+            Some(&serde_json::json!(true))
+        );
+        // Parent GLB bytes must remain byte-for-byte intact.
+        let parent_bytes_after = fs::read(library.asset_path(&parent_id).unwrap()).unwrap();
+        assert_eq!(parent_bytes_before, parent_bytes_after);
+
+        drop(library);
         let _ = fs::remove_dir_all(root);
     }
 }

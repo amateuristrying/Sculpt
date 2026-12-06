@@ -402,7 +402,68 @@ fn run_worker(
         .env("OMP_NUM_THREADS", "4")
         .env("PYTORCH_ENABLE_MPS_FALLBACK", "1")
         .stderr(Stdio::from(log));
-    stream_worker_command(command, output_dir, source_sha256, context)
+    let mut asset = stream_worker_command(command, output_dir, source_sha256, context)?;
+    if let Some(ref settings) = request.refinement {
+        if settings.has_post_mesh_transform() {
+            let post_settings = RefinementSettings {
+                smoothing_iterations: 0,
+                remove_small_components: false,
+                target_face_count: None,
+                ..settings.clone()
+            };
+            let glb_path = output_dir.join("mesh.glb");
+            let raw_glb = read_valid_glb(&glb_path)?;
+            let refined = super::mesh_health::refine_glb(&raw_glb, &post_settings, "glTF Y-up")?;
+            super::library::write_atomic_private(
+                output_dir,
+                &glb_path,
+                ".mesh",
+                &refined.glb_bytes,
+            )?;
+            let metrics_val = asset.metrics.get_or_insert_with(|| serde_json::json!({}));
+            if let Some(obj) = metrics_val.as_object_mut() {
+                obj.insert("faces".into(), serde_json::json!(refined.after.face_count));
+                obj.insert(
+                    "vertices".into(),
+                    serde_json::json!(refined.after.vertex_count),
+                );
+                obj.insert("bounds".into(), serde_json::json!(refined.after.bounds));
+                obj.insert(
+                    "coordinateSystem".into(),
+                    serde_json::json!(refined.coordinate_system),
+                );
+                obj.insert(
+                    "fileBytes".into(),
+                    serde_json::json!(refined.glb_bytes.len()),
+                );
+                if let Ok(health_val) = serde_json::to_value(&refined.after) {
+                    obj.insert("meshHealth".into(), health_val);
+                }
+                if let Some(mq) = obj.get_mut("meshQuality").and_then(|v| v.as_object_mut()) {
+                    mq.insert(
+                        "watertight".into(),
+                        serde_json::json!(refined.after.watertight.unwrap_or(false)),
+                    );
+                    mq.insert(
+                        "components".into(),
+                        serde_json::json!(refined.after.connected_components.unwrap_or(1)),
+                    );
+                    mq.insert(
+                        "degenerateFaces".into(),
+                        serde_json::json!(refined.after.degenerate_faces.unwrap_or(0)),
+                    );
+                }
+                let metrics_bytes = serde_json::to_vec_pretty(obj).map_err(|e| e.to_string())?;
+                super::library::write_atomic_private(
+                    output_dir,
+                    &output_dir.join("metrics.json"),
+                    ".metrics",
+                    &metrics_bytes,
+                )?;
+            }
+        }
+    }
+    Ok(asset)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -503,7 +564,68 @@ fn run_trellis2_worker(
         .env("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
         .env_remove("HF_ENDPOINT")
         .stderr(Stdio::from(log));
-    stream_worker_command(command, output_dir, source_sha256, context)
+    let mut asset = stream_worker_command(command, output_dir, source_sha256, context)?;
+    if let Some(ref settings) = request.refinement {
+        if settings.has_post_mesh_transform() {
+            let post_settings = RefinementSettings {
+                smoothing_iterations: 0,
+                remove_small_components: false,
+                target_face_count: None,
+                ..settings.clone()
+            };
+            let glb_path = output_dir.join("mesh.glb");
+            let raw_glb = read_valid_glb(&glb_path)?;
+            let refined = super::mesh_health::refine_glb(&raw_glb, &post_settings, "glTF Y-up")?;
+            super::library::write_atomic_private(
+                output_dir,
+                &glb_path,
+                ".mesh",
+                &refined.glb_bytes,
+            )?;
+            let metrics_val = asset.metrics.get_or_insert_with(|| serde_json::json!({}));
+            if let Some(obj) = metrics_val.as_object_mut() {
+                obj.insert("faces".into(), serde_json::json!(refined.after.face_count));
+                obj.insert(
+                    "vertices".into(),
+                    serde_json::json!(refined.after.vertex_count),
+                );
+                obj.insert("bounds".into(), serde_json::json!(refined.after.bounds));
+                obj.insert(
+                    "coordinateSystem".into(),
+                    serde_json::json!(refined.coordinate_system),
+                );
+                obj.insert(
+                    "fileBytes".into(),
+                    serde_json::json!(refined.glb_bytes.len()),
+                );
+                if let Ok(health_val) = serde_json::to_value(&refined.after) {
+                    obj.insert("meshHealth".into(), health_val);
+                }
+                if let Some(mq) = obj.get_mut("meshQuality").and_then(|v| v.as_object_mut()) {
+                    mq.insert(
+                        "watertight".into(),
+                        serde_json::json!(refined.after.watertight.unwrap_or(false)),
+                    );
+                    mq.insert(
+                        "components".into(),
+                        serde_json::json!(refined.after.connected_components.unwrap_or(1)),
+                    );
+                    mq.insert(
+                        "degenerateFaces".into(),
+                        serde_json::json!(refined.after.degenerate_faces.unwrap_or(0)),
+                    );
+                }
+                let metrics_bytes = serde_json::to_vec_pretty(obj).map_err(|e| e.to_string())?;
+                super::library::write_atomic_private(
+                    output_dir,
+                    &output_dir.join("metrics.json"),
+                    ".metrics",
+                    &metrics_bytes,
+                )?;
+            }
+        }
+    }
+    Ok(asset)
 }
 
 fn stream_worker_command(
@@ -1519,6 +1641,7 @@ print(json.dumps({{'protocol': 1, 'type': 'result', 'job_id': req['jobId'], 'art
             smoothing_iterations: 0,
             texture_resolution: TextureResolution::Vertex,
             target_face_count: None,
+            ..Default::default()
         });
         library
             .begin_job(&refined_id, refined_request.clone())

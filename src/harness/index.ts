@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import triposrDescriptor from '../../backend/engines/triposr.json'
 import trellis2Descriptor from '../../backend/engines/trellis2.json'
 import trellisCppDescriptor from '../../backend/engines/trellis-cpp.json'
-import type { AssetManifest, MaskPreview, MaskVersion, RefinementSettings, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, GenerationTask, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus, ModelInstallStatus, PromptCapabilities } from './types'
+import type { AssetManifest, MaskPreview, MaskVersion, MeshHealthReport, RefinementPreview, RefinementSettings, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, GenerationTask, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus, ModelInstallStatus, PromptCapabilities } from './types'
 
 export type * from './types'
 
@@ -411,6 +411,16 @@ export async function readAssetManifest(assetId: string): Promise<AssetManifest>
   return invoke<AssetManifest>('read_asset_manifest', { assetId })
 }
 
+export async function inspectMeshHealth(assetId: string): Promise<MeshHealthReport> {
+  if (!isTauri()) throw new Error('Mesh health inspection requires the desktop app')
+  return invoke<MeshHealthReport>('inspect_mesh_health', { assetId })
+}
+
+export async function previewRefinement(parentAssetId: string, settings: RefinementSettings): Promise<RefinementPreview> {
+  if (!isTauri()) throw new Error('Refinement preview requires the Sculpt desktop app')
+  return invoke<RefinementPreview>('preview_refinement', { parentAssetId, settings })
+}
+
 export async function saveGeneratedGlb(assetId: string, defaultName: string): Promise<string | null> {
   if (!isTauri()) throw new Error('Saved asset export requires the Sculpt desktop app')
   return invoke<string | null>('save_generated_glb', { assetId, defaultName })
@@ -582,4 +592,4 @@ export async function listMasks(sourceId: string): Promise<MaskVersion[]> {
   return invoke<MaskVersion[]>('list_masks', { sourceId })
 }
 
-export const sculptHarness: SculptHarness = { prepareMask, saveMask, readMask, listMasks, detectHardware, getEngines, backendStatus, installRuntime, repairRuntime, uninstallRuntime, modelStatus, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, readAssetManifest, readSource, listGenerationJobs, generate, refine, saveGeneratedGlb, saveGeneratedStl, saveGlb }
+export const sculptHarness: SculptHarness = { prepareMask, saveMask, readMask, listMasks, detectHardware, getEngines, backendStatus, installRuntime, repairRuntime, uninstallRuntime, modelStatus, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, readAssetManifest, inspectMeshHealth, previewRefinement, readSource, listGenerationJobs, generate, refine, saveGeneratedGlb, saveGeneratedStl, saveGlb }

@@ -194,3 +194,44 @@
 .mask-framing-status { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: 11px; color: #a8be9a; }
 .mask-framing-status.warn { color: #e5c187; }
 @media (max-width: 640px) { .engine-spec-grid { grid-template-columns: 1fr; } }
+
+.refine-transform-details { margin-top: 14px; border: 1px solid #2b3329; border-radius: 6px; background: #151916; padding: 7px 10px; font-size: 11px; }
+.refine-transform-details summary { cursor: pointer; color: #b5c3ab; user-select: none; }
+.refine-transform-body { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.refine-transform-body input[type="number"] { width: 100%; background: #121514; border: 1px solid #303733; border-radius: 5px; color: var(--soft); padding: 6px 8px; font: inherit; }
+.refine-rotation-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 4px; }
+.refine-tradeoffs { margin-top: 14px; border: 1px solid #493f2b; border-radius: 6px; background: #1b1812; padding: 9px 10px; font-size: 11px; }
+.refine-tradeoffs-heading { display: flex; align-items: center; gap: 6px; color: #dfc391; font-weight: 550; margin-bottom: 6px; }
+.refine-tradeoffs ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.refine-tradeoffs li { display: flex; flex-direction: column; gap: 2px; line-height: 1.4; }
+.refine-tradeoffs li strong { color: #e2cda4; font-weight: 500; }
+.refine-tradeoffs li span { color: #b8aa8f; font-size: 10.5px; }
+.refine-tradeoffs li.tradeoff-info strong { color: #b7cea6; }
+.refine-tradeoffs li.tradeoff-info span { color: #96a890; }
+.refine-preview-box { margin-top: 12px; border: 1px solid #3c4d35; border-radius: 6px; background: #161d16; padding: 9px 10px; display: flex; flex-direction: column; gap: 8px; }
+.refine-preview-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: #c4dab5; font-weight: 550; }
+.refine-preview-note { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: 10.5px; color: #dfc292; line-height: 1.4; }
+.refine-preview-diff { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 10px; margin: 0; font-size: 10.5px; }
+.refine-preview-diff > div { display: flex; flex-direction: column; gap: 1px; }
+.refine-preview-diff dt { color: #83927d; font-size: 10px; }
+.refine-preview-diff dd { margin: 0; color: #d5e2cc; font-family: var(--mono); font-size: 10.5px; }
+.refine-action-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
+.refine-action-row .secondary-button, .refine-action-row .primary-button { width: 100%; justify-content: center; padding: 9px 10px; font-size: 11px; }
+.mesh-health-empty { font-size: 11px; color: #8c9886; line-height: 1.5; margin: 6px 0 0; }
+.mesh-health-summary { display: flex; flex-wrap: wrap; gap: 8px; font: 11px var(--mono); color: #c6d6bc; margin-top: 6px; }
+.mesh-health-dims { font-size: 10.5px; color: #8d9c87; margin-top: 4px; }
+.mesh-health-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 7px; }
+.mesh-health-item { border: 1px solid #2b322b; border-radius: 6px; background: #151816; padding: 7px 9px; }
+.mesh-health-item.status-warn { border-color: #5b4c32; background: #1c1913; }
+.mesh-health-item.status-fail { border-color: #6b4036; background: #1f1513; }
+.mesh-health-item.status-unknown { border-color: #323735; background: #161818; }
+.mesh-health-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mesh-health-label { font-size: 11px; color: #cdd6c8; font-weight: 500; }
+.mesh-health-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; padding: 2px 6px; border-radius: 4px; border: 1px solid #354434; background: #1e281d; color: #b8d1a8; }
+.mesh-health-badge.status-warn { border-color: #6d5938; background: #292217; color: #e2c28b; }
+.mesh-health-badge.status-fail { border-color: #794538; background: #2c1c18; color: #eab2a1; }
+.mesh-health-badge.status-unknown { border-color: #3f4542; background: #202423; color: #9ea8a4; }
+.mesh-health-detail { margin: 4px 0 0; font-size: 10.5px; line-height: 1.4; color: #8b9687; }
+.mesh-health-warnings { margin-top: 9px; display: flex; flex-direction: column; gap: 5px; border: 1px solid #634f31; border-radius: 6px; background: #1d1912; padding: 8px 9px; }
+.mesh-health-warning-line { display: flex; align-items: flex-start; gap: 6px; font-size: 10.5px; color: #e2c18a; line-height: 1.4; }
+.mesh-health-warning-line svg { flex-shrink: 0; margin-top: 2px; }

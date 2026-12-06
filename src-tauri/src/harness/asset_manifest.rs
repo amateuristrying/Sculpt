@@ -670,6 +670,23 @@ impl AssetManifest {
         {
             extra.insert("totalSeconds".into(), serde_json::json!(secs));
         }
+        if let Some(ref r) = request.refinement {
+            if (r.scale_factor - 1.0).abs() > 1e-6 {
+                extra.insert("scaleFactor".into(), serde_json::json!(r.scale_factor));
+            }
+            if r.up_axis != super::runtime::UpAxisConversion::Keep {
+                extra.insert("upAxis".into(), serde_json::json!(r.up_axis.as_str()));
+            }
+            if r.rotation_deg.iter().any(|&a| a.abs() > 1e-6) {
+                extra.insert("rotationDeg".into(), serde_json::json!(r.rotation_deg));
+            }
+            if r.center_on_floor {
+                extra.insert("centerOnFloor".into(), serde_json::json!(true));
+            }
+            if r.fix_normals {
+                extra.insert("fixNormals".into(), serde_json::json!(true));
+            }
+        }
 
         let raw_vertices = metrics
             .and_then(|m| m.get("vertices"))
@@ -686,14 +703,51 @@ impl AssetManifest {
         };
 
         let component_count = metrics
-            .and_then(|m| m.get("meshQuality"))
-            .and_then(|mq| mq.get("components"))
+            .and_then(|m| {
+                m.get("meshHealth")
+                    .and_then(|h| h.get("connectedComponents"))
+                    .or_else(|| m.get("meshQuality").and_then(|mq| mq.get("components")))
+            })
             .and_then(|v| v.as_u64())
             .map(|v| v as u32);
         let watertight = metrics
-            .and_then(|m| m.get("meshQuality"))
-            .and_then(|mq| mq.get("watertight"))
+            .and_then(|m| {
+                m.get("meshHealth")
+                    .and_then(|h| h.get("watertight"))
+                    .or_else(|| m.get("meshQuality").and_then(|mq| mq.get("watertight")))
+            })
             .and_then(|v| v.as_bool());
+
+        let coordinate_system = match metrics.and_then(|m| {
+            m.get("meshHealth")
+                .and_then(|h| h.get("coordinateSystem"))
+                .or_else(|| m.get("coordinateSystem"))
+                .and_then(|v| v.as_str())
+        }) {
+            Some("Z-up") => CoordinateSystem::ZUp,
+            Some("Y-up") => CoordinateSystem::YUp,
+            Some("glTF Y-up") | None => CoordinateSystem::GltfYUp,
+            Some(other) => CoordinateSystem::Other(other.into()),
+        };
+
+        let mut warnings: Vec<ValidationWarning> = metrics
+            .and_then(|m| m.get("meshHealth"))
+            .and_then(|h| h.get("warnings"))
+            .and_then(|w| serde_json::from_value::<Vec<ValidationWarning>>(w.clone()).ok())
+            .unwrap_or_default();
+        if warnings.is_empty() {
+            if let Some(nme) = metrics
+                .and_then(|m| m.get("meshHealth"))
+                .and_then(|h| h.get("nonManifoldEdges"))
+                .and_then(|v| v.as_u64())
+                .filter(|&v| v > 0)
+            {
+                warnings.push(ValidationWarning {
+                    code: "NON_MANIFOLD_TOPOLOGY".into(),
+                    message: format!("Mesh contains {nme} non-manifold edge(s)."),
+                });
+            }
+        }
 
         let bounding_box = metrics
             .and_then(|m| m.get("bounds"))
@@ -896,7 +950,7 @@ impl AssetManifest {
                 component_count,
                 watertight,
                 bounding_box,
-                coordinate_system: CoordinateSystem::GltfYUp,
+                coordinate_system,
                 unit: PhysicalUnit::Meters,
             },
             materials: MaterialInventory {
@@ -912,7 +966,7 @@ impl AssetManifest {
                 unknown_channels: Vec::new(),
             },
             artifacts,
-            warnings: Vec::new(),
+            warnings,
         };
 
         manifest.validate()?;

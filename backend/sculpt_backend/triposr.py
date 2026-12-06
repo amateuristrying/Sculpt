@@ -135,6 +135,13 @@ def generate(request: dict, root: Path, emit) -> dict:
     if not np.isfinite(mesh.vertices).all():
         raise ValueError("The generated mesh contains invalid coordinates.")
     texture_metrics = {'textureResolution': 'Vertex colors', 'facesBefore': len(mesh.faces), 'facesAfter': len(mesh.faces), 'reduced': False}
+    if settings['textureResolution'] == 'vertex' and settings['targetFaceCount'] is not None:
+        from .texture import reduce_mesh
+        mesh, reduce_metrics = reduce_mesh(mesh, settings['targetFaceCount'])
+        texture_metrics.update(reduce_metrics)
+        if reduce_metrics['reduced']:
+            positions = torch.as_tensor(np.asarray(mesh.vertices), dtype=scene_codes.dtype, device=device)
+            mesh.visual.vertex_colors = model.renderer.query_triplane(model.decoder, positions, scene_codes[0])['color'].cpu().numpy()
     if settings['textureResolution'] != 'vertex':
         from .texture import bake
         resolution = {'1k': 1024, '2k': 2048}[settings['textureResolution']]

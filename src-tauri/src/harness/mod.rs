@@ -8,6 +8,7 @@ pub mod hardware;
 pub mod library;
 pub mod logging;
 pub mod masks;
+pub mod mesh_health;
 pub mod models;
 pub mod paths;
 pub mod process;
@@ -212,6 +213,93 @@ pub async fn get_engines(
 }
 
 #[tauri::command]
+pub async fn inspect_mesh_health(
+    harness: State<'_, SculptInferenceHarness>,
+    asset_id: String,
+) -> Result<mesh_health::MeshHealthReport, String> {
+    let (bytes, coord_sys) = harness
+        .library_work(move |library| {
+            let path = library.asset_path(&asset_id)?;
+            let coord_sys = library
+                .job(&asset_id)
+                .and_then(|j| j.asset)
+                .and_then(|a| {
+                    a.manifest
+                        .map(|m| m.geometry.coordinate_system.as_str().to_string())
+                        .or_else(|| {
+                            a.metrics.and_then(|m| {
+                                m.get("coordinateSystem")
+                                    .and_then(|v| v.as_str())
+                                    .map(String::from)
+                            })
+                        })
+                })
+                .unwrap_or_else(|| "glTF Y-up".to_string());
+            let bytes = assets::read_valid_glb(&path)?;
+            Ok((bytes, coord_sys))
+        })
+        .await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        mesh_health::inspect_glb_mesh_health_with_coords(&bytes, &coord_sys)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn preview_refinement(
+    harness: State<'_, SculptInferenceHarness>,
+    parent_asset_id: String,
+    settings: runtime::RefinementSettings,
+) -> Result<mesh_health::RefinementPreview, String> {
+    settings.validate()?;
+    let (bytes, parent, coord_sys) = harness
+        .library_work(move |library| {
+            let path = library.asset_path(&parent_asset_id)?;
+            let parent = library
+                .job(&parent_asset_id)
+                .ok_or("Unknown parent asset")?;
+            let coord_sys = parent
+                .asset
+                .as_ref()
+                .and_then(|a| {
+                    a.manifest
+                        .as_ref()
+                        .map(|m| m.geometry.coordinate_system.as_str().to_string())
+                        .or_else(|| {
+                            a.metrics.as_ref().and_then(|m| {
+                                m.get("coordinateSystem")
+                                    .and_then(|v| v.as_str())
+                                    .map(String::from)
+                            })
+                        })
+                })
+                .unwrap_or_else(|| "glTF Y-up".to_string());
+            let bytes = assets::read_valid_glb(&path)?;
+            Ok((bytes, parent, coord_sys))
+        })
+        .await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let adapter = engines::manifests()
+            .iter()
+            .find(|m| m.id == parent.request.engine_id)
+            .and_then(|m| m.adapter)
+            .unwrap_or(engines::RuntimeAdapter::TripoSr);
+        let requires_scene = requires_scene_reextraction(&parent, &settings, adapter);
+        let parent_settings = parent.request.refinement.as_ref();
+        mesh_health::preview_glb_refinement(
+            &bytes,
+            &settings,
+            parent_settings,
+            &coord_sys,
+            requires_scene,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub async fn generate_asset(
     app: AppHandle,
     harness: State<'_, SculptInferenceHarness>,
@@ -288,113 +376,166 @@ async fn run_asset(
     let output_dir = harness
         .library_work(move |library| library.job_directory(&output_id))
         .await?;
-    let runtime: Box<dyn InferenceRuntime> = match selection.adapter {
-        engines::RuntimeAdapter::TripoSr => {
-            let source_id = request
-                .source_id
-                .clone()
-                .ok_or("Import an image before generating")?;
-            let source = harness
-                .library_work(move |library| library.source(&source_id))
-                .await?;
-            let worker = paths::backend_file(&app, "worker.py")?;
-            let parent_id = request.parent_asset_id.clone();
-            let scene_cache = if let Some(parent_id) = parent_id {
-                Some(
-                    harness
-                        .library_work(move |library| verified_scene_cache(library, &parent_id))
-                        .await?,
-                )
-            } else {
-                None
-            };
-            Box::new(python::PythonRuntime {
-                root: paths::runtime_dir(&app)?,
-                worker,
-                source: source.path,
-                source_sha256: source.asset.sha256,
-                output_dir: output_dir.clone(),
-                scene_cache,
-                device: selection.device.as_str().into(),
-                mask: if let Some(hash) = request.mask_sha256.clone() {
-                    let source_id = source.asset.id.clone();
+    let is_mesh_refinement = if let (Some(parent_id), Some(ref ref_settings)) =
+        (&request.parent_asset_id, &request.refinement)
+    {
+        let pid = parent_id.clone();
+        let parent_job = harness
+            .library_work(move |library| library.job(&pid).ok_or("Unknown parent asset".into()))
+            .await?;
+        !requires_scene_reextraction(&parent_job, ref_settings, selection.adapter)
+    } else {
+        false
+    };
+    let runtime: Box<dyn InferenceRuntime> = if is_mesh_refinement {
+        let parent_id = request
+            .parent_asset_id
+            .clone()
+            .ok_or("Unknown parent asset")?;
+        let (parent_glb_path, parent_cache_path, coord_sys, has_cache) = harness
+            .library_work(move |library| {
+                let glb_path = library.asset_path(&parent_id)?;
+                let cache_path = verified_scene_cache(library, &parent_id).ok();
+                let coord_sys = library
+                    .job(&parent_id)
+                    .and_then(|j| j.asset)
+                    .and_then(|a| {
+                        a.manifest
+                            .map(|m| m.geometry.coordinate_system.as_str().to_string())
+                            .or_else(|| {
+                                a.metrics.and_then(|m| {
+                                    m.get("coordinateSystem")
+                                        .and_then(|v| v.as_str())
+                                        .map(String::from)
+                                })
+                            })
+                    })
+                    .unwrap_or_else(|| "glTF Y-up".to_string());
+                let has_cache = cache_path.is_some();
+                Ok((glb_path, cache_path, coord_sys, has_cache))
+            })
+            .await?;
+        Box::new(RustMeshRefineRuntime {
+            parent_glb_path,
+            parent_cache_path,
+            output_dir: output_dir.clone(),
+            parent_coordinate_system: coord_sys,
+            has_scene_cache: has_cache,
+            device: selection.device.as_str().into(),
+        })
+    } else {
+        match selection.adapter {
+            engines::RuntimeAdapter::TripoSr => {
+                let source_id = request
+                    .source_id
+                    .clone()
+                    .ok_or("Import an image before generating")?;
+                let source = harness
+                    .library_work(move |library| library.source(&source_id))
+                    .await?;
+                let worker = paths::backend_file(&app, "worker.py")?;
+                let parent_id = request.parent_asset_id.clone();
+                let scene_cache = if let Some(parent_id) = parent_id {
                     Some(
                         harness
-                            .library_work(move |library| {
-                                masks::mask_path(library, &source_id, &hash)
-                            })
+                            .library_work(move |library| verified_scene_cache(library, &parent_id))
                             .await?,
                     )
                 } else {
                     None
-                },
-            })
-        }
-        engines::RuntimeAdapter::Trellis2 => {
-            if request.refinement.is_some() {
-                return Err("Cached-scene refinement is not supported for TRELLIS.2 yet.".into());
+                };
+                Box::new(python::PythonRuntime {
+                    root: paths::runtime_dir(&app)?,
+                    worker,
+                    source: source.path,
+                    source_sha256: source.asset.sha256,
+                    output_dir: output_dir.clone(),
+                    scene_cache,
+                    device: selection.device.as_str().into(),
+                    mask: if let Some(hash) = request.mask_sha256.clone() {
+                        let source_id = source.asset.id.clone();
+                        Some(
+                            harness
+                                .library_work(move |library| {
+                                    masks::mask_path(library, &source_id, &hash)
+                                })
+                                .await?,
+                        )
+                    } else {
+                        None
+                    },
+                })
             }
-            let source_id = request
-                .source_id
-                .clone()
-                .ok_or("Import an image before generating")?;
-            let source = harness
-                .library_work(move |library| library.source(&source_id))
-                .await?;
-            let worker = paths::backend_file(&app, "trellis2_worker.py")?;
-            Box::new(python::Trellis2Runtime {
-                root: paths::runtime_dir(&app)?,
-                worker,
-                source: source.path,
-                source_sha256: source.asset.sha256,
-                output_dir: output_dir.clone(),
-                device: selection.device.as_str().into(),
-                mask: if let Some(hash) = request.mask_sha256.clone() {
-                    let source_id = source.asset.id.clone();
-                    Some(
-                        harness
-                            .library_work(move |library| {
-                                masks::mask_path(library, &source_id, &hash)
-                            })
-                            .await?,
-                    )
-                } else {
-                    None
-                },
-            })
-        }
-        engines::RuntimeAdapter::TrellisCpp => {
-            if request.refinement.is_some() {
-                return Err("Cached-scene refinement is not supported for trellis.cpp yet.".into());
+            engines::RuntimeAdapter::Trellis2 => {
+                if request.refinement.is_some() {
+                    return Err(
+                        "Cached-scene refinement is not supported for TRELLIS.2 yet.".into(),
+                    );
+                }
+                let source_id = request
+                    .source_id
+                    .clone()
+                    .ok_or("Import an image before generating")?;
+                let source = harness
+                    .library_work(move |library| library.source(&source_id))
+                    .await?;
+                let worker = paths::backend_file(&app, "trellis2_worker.py")?;
+                Box::new(python::Trellis2Runtime {
+                    root: paths::runtime_dir(&app)?,
+                    worker,
+                    source: source.path,
+                    source_sha256: source.asset.sha256,
+                    output_dir: output_dir.clone(),
+                    device: selection.device.as_str().into(),
+                    mask: if let Some(hash) = request.mask_sha256.clone() {
+                        let source_id = source.asset.id.clone();
+                        Some(
+                            harness
+                                .library_work(move |library| {
+                                    masks::mask_path(library, &source_id, &hash)
+                                })
+                                .await?,
+                        )
+                    } else {
+                        None
+                    },
+                })
             }
-            let source_id = request
-                .source_id
-                .clone()
-                .ok_or("Import an image before generating")?;
-            let source = harness
-                .library_work(move |library| library.source(&source_id))
-                .await?;
-            Box::new(trellis_cpp::TrellisCppRuntime {
-                root: paths::runtime_dir(&app)?,
-                source: source.path,
-                source_sha256: source.asset.sha256,
-                output_dir: output_dir.clone(),
-                device: selection.device.as_str().into(),
-                mask: if let Some(hash) = request.mask_sha256.clone() {
-                    let source_id = source.asset.id.clone();
-                    Some(
-                        harness
-                            .library_work(move |library| {
-                                masks::mask_path(library, &source_id, &hash)
-                            })
-                            .await?,
-                    )
-                } else {
-                    None
-                },
-            })
+            engines::RuntimeAdapter::TrellisCpp => {
+                if request.refinement.is_some() {
+                    return Err(
+                        "Cached-scene refinement is not supported for trellis.cpp yet.".into(),
+                    );
+                }
+                let source_id = request
+                    .source_id
+                    .clone()
+                    .ok_or("Import an image before generating")?;
+                let source = harness
+                    .library_work(move |library| library.source(&source_id))
+                    .await?;
+                Box::new(trellis_cpp::TrellisCppRuntime {
+                    root: paths::runtime_dir(&app)?,
+                    source: source.path,
+                    source_sha256: source.asset.sha256,
+                    output_dir: output_dir.clone(),
+                    device: selection.device.as_str().into(),
+                    mask: if let Some(hash) = request.mask_sha256.clone() {
+                        let source_id = source.asset.id.clone();
+                        Some(
+                            harness
+                                .library_work(move |library| {
+                                    masks::mask_path(library, &source_id, &hash)
+                                })
+                                .await?,
+                        )
+                    } else {
+                        None
+                    },
+                })
+            }
+            engines::RuntimeAdapter::Demo => Box::new(MockRuntime),
         }
-        engines::RuntimeAdapter::Demo => Box::new(MockRuntime),
     };
     let cancelled = Arc::new(AtomicBool::new(false));
     let job_registry = harness.jobs.clone();
@@ -513,6 +654,211 @@ fn verified_scene_cache(
         return Err("The refinement cache changed or is damaged. Generate the image again.".into());
     }
     Ok(path)
+}
+
+fn parent_extraction_baseline(
+    parent: &library::JobRecord,
+) -> (u32, f64, runtime::TextureResolution) {
+    if let Some(ref prev) = parent.request.refinement {
+        return (
+            prev.resolution,
+            prev.density_threshold,
+            prev.texture_resolution,
+        );
+    }
+    let metrics = parent.asset.as_ref().and_then(|a| a.metrics.as_ref());
+    let resolution = metrics
+        .and_then(|m| m.get("resolution").and_then(|v| v.as_u64()))
+        .map(|v| v as u32)
+        .unwrap_or(match parent.request.geometry {
+            runtime::GeometryQuality::Draft => 96,
+            runtime::GeometryQuality::Balanced => 128,
+            runtime::GeometryQuality::High => 256,
+        });
+    let tex_res = match metrics.and_then(|m| m.get("textureResolution").and_then(|v| v.as_str())) {
+        Some("1k" | "1K") => runtime::TextureResolution::OneK,
+        Some("2k" | "2K") => runtime::TextureResolution::TwoK,
+        _ => runtime::TextureResolution::Vertex,
+    };
+    (resolution, 25.0, tex_res)
+}
+
+fn requires_scene_reextraction(
+    parent: &library::JobRecord,
+    settings: &runtime::RefinementSettings,
+    adapter: engines::RuntimeAdapter,
+) -> bool {
+    if adapter != engines::RuntimeAdapter::TripoSr {
+        return false;
+    }
+    let (base_res, base_density, base_tex) = parent_extraction_baseline(parent);
+    if settings.resolution != base_res
+        || (settings.density_threshold - base_density).abs() > 1e-6
+        || settings.texture_resolution != base_tex
+    {
+        return true;
+    }
+    // If parent already used 1K/2K baked textures and geometry cleanup/decimation changed,
+    // re-baking from the cached scene keeps UV color projection sharp.
+    if settings.texture_resolution != runtime::TextureResolution::Vertex {
+        if let Some(ref prev) = parent.request.refinement {
+            if settings.smoothing_iterations != prev.smoothing_iterations
+                || settings.remove_small_components != prev.remove_small_components
+                || settings.target_face_count != prev.target_face_count
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+struct RustMeshRefineRuntime {
+    parent_glb_path: std::path::PathBuf,
+    parent_cache_path: Option<std::path::PathBuf>,
+    output_dir: std::path::PathBuf,
+    parent_coordinate_system: String,
+    has_scene_cache: bool,
+    device: String,
+}
+
+impl InferenceRuntime for RustMeshRefineRuntime {
+    fn kind(&self) -> runtime::RuntimeKind {
+        runtime::RuntimeKind::Native
+    }
+
+    fn generate(
+        &self,
+        request: GenerationRequest,
+        context: JobContext,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<GeneratedAsset, String>> + Send>>
+    {
+        let parent_glb_path = self.parent_glb_path.clone();
+        let parent_cache_path = self.parent_cache_path.clone();
+        let output_dir = self.output_dir.clone();
+        let parent_coord = self.parent_coordinate_system.clone();
+        let has_scene_cache = self.has_scene_cache;
+        let device = self.device.clone();
+        Box::pin(async move {
+            tauri::async_runtime::spawn_blocking(move || {
+                use sha2::{Digest, Sha256};
+                use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+                let started = Instant::now();
+                if context.cancelled.load(Ordering::Relaxed) {
+                    context.emit("cancelled", 0.0, "Refinement cancelled");
+                    return Err("Generation cancelled".into());
+                }
+                let settings = request
+                    .refinement
+                    .as_ref()
+                    .ok_or("Missing refinement settings")?;
+                settings.validate()?;
+                context.emit("analyzing", 10.0, "Reading saved parent mesh");
+                let parent_bytes = assets::read_valid_glb(&parent_glb_path)?;
+                if context.cancelled.load(Ordering::Relaxed) {
+                    context.emit("cancelled", 25.0, "Refinement cancelled");
+                    return Err("Generation cancelled".into());
+                }
+                context.emit("surface", 50.0, "Refining mesh geometry");
+                let refined = mesh_health::refine_glb(&parent_bytes, settings, &parent_coord)?;
+                if context.cancelled.load(Ordering::Relaxed) {
+                    context.emit("cancelled", 85.0, "Refinement cancelled");
+                    return Err("Generation cancelled".into());
+                }
+                context.emit("preparing", 90.0, "Saving refined mesh and health report");
+                std::fs::create_dir_all(&output_dir).map_err(|e| e.to_string())?;
+                library::write_atomic_private(
+                    &output_dir,
+                    &output_dir.join("mesh.glb"),
+                    ".mesh",
+                    &refined.glb_bytes,
+                )?;
+                let mut scene_cache_sha256: Option<String> = None;
+                if let Some(ref cache_src) = parent_cache_path {
+                    if let Ok(cache_bytes) = std::fs::read(cache_src) {
+                        if !cache_bytes.is_empty() && cache_bytes.len() <= 4 * 1024 * 1024 {
+                            let dest = output_dir.join("scene-cache.npz");
+                            if library::write_atomic_private(
+                                &output_dir,
+                                &dest,
+                                ".cache",
+                                &cache_bytes,
+                            )
+                            .is_ok()
+                            {
+                                scene_cache_sha256 =
+                                    Some(format!("{:x}", Sha256::digest(&cache_bytes)));
+                            }
+                        }
+                    }
+                }
+                let mut metrics = serde_json::json!({
+                    "engine": request.engine_id,
+                    "device": device,
+                    "operation": "refine",
+                    "refinement": settings,
+                    "canRefine": has_scene_cache && scene_cache_sha256.is_some(),
+                    "sceneCacheSha256": scene_cache_sha256,
+                    "faces": refined.after.face_count,
+                    "vertices": refined.after.vertex_count,
+                    "bounds": refined.after.bounds,
+                    "coordinateSystem": refined.coordinate_system,
+                    "meshQuality": {
+                        "watertight": refined.after.watertight.unwrap_or(false),
+                        "windingConsistent": refined.after.normals.consistent_winding.unwrap_or(false),
+                        "components": refined.after.connected_components.unwrap_or(1),
+                        "degenerateFaces": refined.after.degenerate_faces.unwrap_or(0),
+                        "boundaryEdges": refined.after.boundary_edges,
+                        "manifold": refined.after.manifold,
+                    },
+                    "meshHealth": refined.after,
+                    "beforeHealth": refined.before,
+                    "cleanup": {
+                        "componentsRemoved": refined.components_removed,
+                        "facesRemoved": refined.faces_removed_cleanup,
+                        "smoothingIterations": settings.smoothing_iterations,
+                        "facesBefore": refined.faces_before_decimation,
+                        "facesAfter": refined.faces_after_decimation,
+                        "reduced": refined.faces_after_decimation < refined.faces_before_decimation,
+                        "targetFaceCount": settings.target_face_count,
+                        "targetReached": refined.target_reached,
+                        "reductionLimited": refined.reduction_limited,
+                        "normalsFixed": refined.normals_fixed,
+                    },
+                    "totalSeconds": (started.elapsed().as_secs_f64() * 100.0).round() / 100.0,
+                    "fileBytes": refined.glb_bytes.len(),
+                });
+                if let Some(obj) = metrics.as_object_mut() {
+                    if obj.get("sceneCacheSha256").is_some_and(|v| v.is_null()) {
+                        obj.remove("sceneCacheSha256");
+                    }
+                }
+                let metrics_bytes =
+                    serde_json::to_vec_pretty(&metrics).map_err(|e| e.to_string())?;
+                library::write_atomic_private(
+                    &output_dir,
+                    &output_dir.join("metrics.json"),
+                    ".metrics",
+                    &metrics_bytes,
+                )?;
+                Ok(GeneratedAsset {
+                    id: context.id,
+                    seed: 0,
+                    generated_at: SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis()
+                        .to_string(),
+                    simulated: false,
+                    metrics: Some(metrics),
+                    manifest: None,
+                })
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        })
+    }
 }
 
 #[cfg(test)]

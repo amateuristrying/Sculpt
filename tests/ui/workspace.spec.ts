@@ -201,6 +201,107 @@ async function nativeBridge(page: Page, installed: boolean) {
             if (!saved.jobs.some((job: any) => job.id === args.assetId)) throw new Error('Asset unavailable')
             return Uint8Array.from(assets.get(args.assetId) || fixture).buffer
           }
+          case 'inspect_mesh_health': {
+            const job = saved.jobs.find((j: any) => j.id === args.assetId)
+            if (!job) throw new Error('Asset unavailable')
+            const custom = job.asset?.metrics?.meshHealth
+            if (custom) return custom
+            const faces = job.asset?.metrics?.faces ?? 4
+            const vertices = job.asset?.metrics?.vertices ?? 12
+            return {
+              vertexCount: vertices,
+              faceCount: faces,
+              bounds: { min: [-0.8, -0.6, -0.5], max: [0.8, 0.85, 0.8] },
+              dimensions: [1.6, 1.45, 1.3],
+              coordinateSystem: job.asset?.metrics?.coordinateSystem ?? 'glTF Y-up',
+              unit: 'meters',
+              degenerateFaces: 0,
+              connectedComponents: 1,
+              boundaryEdges: 0,
+              nonManifoldEdges: 0,
+              nonManifoldVertices: 0,
+              manifold: true,
+              watertight: true,
+              normals: { status: 'valid', hasVertexNormals: true, invalidNormalCount: 0, flippedAgainstFaceCount: 0, consistentWinding: true, outwardOriented: true, detail: 'Vertex normals are unit-length and closed-shell winding points outward.' },
+              checks: [
+                { id: 'degenerate_faces', label: 'Degenerate faces', status: 'pass', value: '0', detail: 'No zero-area or collapsed triangles detected.' },
+                { id: 'components', label: 'Connected components', status: 'pass', value: '1', detail: 'Single continuous mesh shell.' },
+                { id: 'boundary_edges', label: 'Boundary edges', status: 'pass', value: '0', detail: 'No open boundary edges detected.' },
+                { id: 'manifold', label: 'Manifold topology', status: 'pass', value: 'Manifold', detail: 'Every interior edge joins at most two faces.' },
+                { id: 'watertight', label: 'Watertight shell', status: 'pass', value: 'Closed', detail: 'Zero boundary edges and non-manifold edges.' },
+                { id: 'normals', label: 'Normals & winding', status: 'pass', value: 'Valid (outward)', detail: 'Vertex normals are unit-length.' },
+                { id: 'outward_orientation', label: 'Outward orientation', status: 'pass', value: 'Outward', detail: 'Closed mesh signed volume is positive.' },
+                { id: 'self_intersections', label: 'Self-intersections', status: 'unknown', value: 'Unknown', detail: 'Triangle self-intersection checks are not performed locally.' },
+              ],
+              warnings: [],
+              topologyMeasured: true,
+            }
+          }
+          case 'preview_refinement': {
+            const parent = saved.jobs.find((j: any) => j.id === args.parentAssetId)
+            if (!parent) throw new Error('Unknown parent asset')
+            const s = args.settings
+            const beforeFaces = parent.asset?.metrics?.faces ?? 4
+            const afterFaces = s.targetFaceCount && beforeFaces > s.targetFaceCount ? s.targetFaceCount : beforeFaces
+            const scale = s.scaleFactor ?? 1
+            const coord = s.upAxis === 'y_to_z' ? 'Z-up' : 'glTF Y-up'
+            const before = {
+              vertexCount: parent.asset?.metrics?.vertices ?? 12,
+              faceCount: beforeFaces,
+              bounds: { min: [-0.8, -0.6, -0.5], max: [0.8, 0.85, 0.8] },
+              dimensions: [1.6, 1.45, 1.3],
+              coordinateSystem: 'glTF Y-up',
+              unit: 'meters',
+              degenerateFaces: 1,
+              connectedComponents: 2,
+              boundaryEdges: 3,
+              nonManifoldEdges: 0,
+              nonManifoldVertices: 0,
+              manifold: true,
+              watertight: false,
+              normals: { status: 'mixed_winding', hasVertexNormals: true, invalidNormalCount: 0, flippedAgainstFaceCount: 1, consistentWinding: false, outwardOriented: null, detail: 'Adjacent triangles disagree on winding direction.' },
+              checks: [
+                { id: 'degenerate_faces', label: 'Degenerate faces', status: 'warn', value: '1', detail: '1 zero-area triangle detected.' },
+                { id: 'components', label: 'Connected components', status: 'warn', value: '2', detail: '2 disconnected parts found.' },
+                { id: 'boundary_edges', label: 'Boundary edges', status: 'warn', value: '3', detail: '3 open boundary edges detected.' },
+                { id: 'manifold', label: 'Manifold topology', status: 'pass', value: 'Manifold', detail: 'Every interior edge joins at most two faces.' },
+                { id: 'watertight', label: 'Watertight shell', status: 'warn', value: 'Open / non-watertight', detail: 'Open edges present.' },
+                { id: 'normals', label: 'Normals & winding', status: 'warn', value: 'Mixed winding', detail: 'Mixed winding detected.' },
+                { id: 'outward_orientation', label: 'Outward orientation', status: 'unknown', value: 'Unknown', detail: 'Outward orientation cannot be proven on open surfaces.' },
+                { id: 'self_intersections', label: 'Self-intersections', status: 'unknown', value: 'Unknown', detail: 'Triangle self-intersection checks are not performed locally.' },
+              ],
+              warnings: [{ code: 'OPEN_BOUNDARY_EDGES', message: 'Mesh has 3 open boundary edge(s).' }],
+              topologyMeasured: true,
+            }
+            const after = {
+              ...before,
+              faceCount: afterFaces,
+              dimensions: [1.6 * scale, 1.45 * scale, 1.3 * scale],
+              coordinateSystem: coord,
+              degenerateFaces: s.fixNormals ? 0 : 1,
+              connectedComponents: s.removeSmallComponents ? 1 : 2,
+              normals: { ...before.normals, status: s.fixNormals ? 'valid' : 'mixed_winding', consistentWinding: s.fixNormals ? true : false, outwardOriented: null },
+              checks: before.checks.map((c: any) =>
+                c.id === 'degenerate_faces' && s.fixNormals ? { ...c, status: 'pass', value: '0' } :
+                c.id === 'components' && s.removeSmallComponents ? { ...c, status: 'pass', value: '1' } :
+                c.id === 'normals' && s.fixNormals ? { ...c, status: 'pass', value: 'Unit normals (open shell)' } : c
+              ),
+            }
+            const glbBytes = Uint8Array.from(assets.get(args.parentAssetId) || fixture)
+            let binaryStr = ''
+            for (let i = 0; i < glbBytes.length; i++) binaryStr += String.fromCharCode(glbBytes[i])
+            return {
+              before,
+              after,
+              tradeoffs: [
+                ...(s.smoothingIterations > 0 ? [{ severity: 'warn', title: `Smoothing (${s.smoothingIterations} iterations)`, detail: 'Taubin smoothing reduces surface noise, but softens sharp creases.' }] : []),
+                { severity: 'info', title: 'Unmeasured checks remain Unknown', detail: 'Checks marked Unknown are never assumed to pass.' },
+              ],
+              previewGlbBase64: btoa(binaryStr),
+              requiresSceneExtraction: false,
+              sceneExtractionNote: null,
+            }
+          }
           case 'save_generated_glb': {
             if (!saved.jobs.some((job: any) => job.id === args.assetId)) throw new Error('Asset unavailable')
             host.__sculptTest.exported = [...(assets.get(args.assetId) || fixture)]; return '/test/export.glb'
@@ -373,7 +474,7 @@ test('baked texture controls send the selected settings without new image infere
   expect(calls.findLast((call: any) => call.command === 'refine_asset').args.settings).toMatchObject({ textureResolution: '1k', targetFaceCount: 10000 })
   expect(calls.filter((call: any) => call.command === 'generate_asset')).toHaveLength(1)
   await page.getByLabel('Texture output').selectOption('vertex')
-  await expect(page.getByLabel('Target faces')).toHaveCount(0)
+  await expect(page.getByLabel('Target faces')).toBeVisible()
 })
 
 test('benchmark meshes load in every view and export unchanged', async ({ page }) => {
@@ -1766,6 +1867,27 @@ test('prompt capability gating, task recommendation, local templates, composed p
             return asset
           }
           case 'read_generated_asset': return Uint8Array.from(fixture).buffer
+          case 'inspect_mesh_health': return {
+            vertexCount: 12,
+            faceCount: 4,
+            bounds: { min: [-1, -1, -1], max: [1, 1, 1] },
+            dimensions: [2, 2, 2],
+            coordinateSystem: 'glTF Y-up',
+            unit: 'meters',
+            degenerateFaces: 0,
+            connectedComponents: 1,
+            boundaryEdges: 0,
+            nonManifoldEdges: 0,
+            nonManifoldVertices: 0,
+            manifold: true,
+            watertight: true,
+            normals: { status: 'valid', hasVertexNormals: true, invalidNormalCount: 0, flippedAgainstFaceCount: 0, consistentWinding: true, outwardOriented: true, detail: 'Valid.' },
+            checks: [
+              { id: 'self_intersections', label: 'Self-intersections', status: 'unknown', value: 'Unknown', detail: 'Not measured locally.' },
+            ],
+            warnings: [],
+            topologyMeasured: true,
+          }
           default: throw new Error(`Unexpected IPC command: ${command}`)
         }
       },
@@ -1917,4 +2039,75 @@ test('guided image preparation shows input tips, crop validation, mask versionin
   const latestReq = await page.evaluate(() => (window as any).__sculptTest.saved.jobs[0].request)
   expect(latestReq.background).toBe('keep')
   expect(latestReq.maskSha256).toBeUndefined()
+})
+
+test('non-destructive refinement preview displays trade-offs, preserves parent version, and inspector shows mesh health with unknown checks', async ({ page }) => {
+  await nativeBridge(page, true)
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Open Sculpt', exact: true }).click()
+  await page.locator('input[type=file]').setInputFiles(await imageFixture(page))
+  await approveMask(page)
+  await page.getByRole('button', { name: 'Generate 3D', exact: true }).click()
+  await expect(page.locator('.viewport-title-tag')).toHaveText('RECONSTRUCTED')
+  const parentId = await page.evaluate(() => (window as any).__sculptTest.saved.jobs[0].id)
+
+  // Open Inspector via Asset Details shortcut and verify Mesh Health + Unknown self-intersections
+  await page.getByRole('button', { name: 'Inspect mesh health' }).click()
+  const healthSection = page.getByRole('region', { name: 'Mesh health' })
+  await expect(healthSection).toBeVisible()
+  await expect(healthSection).toContainText('Degenerate faces')
+  await expect(healthSection).toContainText('Connected components')
+  await expect(healthSection).toContainText('Boundary edges')
+  await expect(healthSection).toContainText('Manifold topology')
+  await expect(healthSection).toContainText('Self-intersections')
+  await expect(healthSection).toContainText('Unknown')
+
+  // Switch back to Sculpt stack, configure smoothing, fragment cleanup, decimation, scale/orientation, and normals fix
+  await page.getByRole('button', { name: /Sculpt stack/ }).click()
+  await page.getByLabel('Smoothing iterations').fill('4')
+  await page.getByLabel('Remove tiny fragments').check()
+  await page.getByLabel('Target faces').selectOption('5000')
+  await page.locator('.refine-transform-details summary').click()
+  await page.getByLabel(/Scale multiplier/).fill('2')
+  await page.getByLabel('Up-axis orientation').selectOption('y_to_z')
+  await page.getByLabel('Rotate Y (°)').fill('90')
+  await page.getByLabel('Center XZ and rest base on floor').check()
+  await page.getByLabel('Fix normals & strip degenerate faces').check()
+
+  // Live trade-offs must be visible before preview/apply
+  const tradeoffs = page.getByLabel('Refinement trade-offs')
+  await expect(tradeoffs).toContainText('Smoothing (4 iterations)')
+  await expect(tradeoffs).toContainText('Tiny fragment removal')
+  await expect(tradeoffs).toContainText('Face reduction')
+  await expect(tradeoffs).toContainText('Geometry transform & normals')
+
+  // Preview changes without creating a job or mutating parent
+  await page.getByRole('button', { name: 'Preview changes' }).click()
+  await expect(page.locator('.viewport-title-tag')).toHaveText('PREVIEW')
+  const previewBox = page.getByRole('region', { name: 'Refinement preview comparison' })
+  await expect(previewBox).toContainText('Preview active · Parent preserved')
+  await expect(previewBox).toContainText('mixed_winding → valid')
+  expect(await page.evaluate(() => (window as any).__sculptTest.saved.jobs.length)).toBe(1)
+
+  // Reset preview snaps back to parent
+  await page.getByRole('button', { name: 'Reset preview' }).click()
+  await expect(page.locator('.viewport-title-tag')).toHaveText('RECONSTRUCTED')
+
+  // Apply refinement creates a child version while preserving parent
+  await page.getByRole('button', { name: 'Apply refinement' }).click()
+  await expect(page.getByText('Refined version saved', { exact: true })).toBeVisible()
+  const jobs = await page.evaluate(() => (window as any).__sculptTest.saved.jobs)
+  expect(jobs).toHaveLength(2)
+  expect(jobs[1].id).toBe(parentId)
+  expect(jobs[0].request.parentAssetId).toBe(parentId)
+  expect(jobs[0].request.refinement).toMatchObject({
+    smoothingIterations: 4,
+    removeSmallComponents: true,
+    targetFaceCount: 5000,
+    scaleFactor: 2,
+    upAxis: 'y_to_z',
+    rotationDeg: [0, 90, 0],
+    centerOnFloor: true,
+    fixNormals: true,
+  })
 })

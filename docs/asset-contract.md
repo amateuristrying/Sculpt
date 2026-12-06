@@ -116,8 +116,9 @@ The manifest is stored as formatted JSON adhering to schema version 1.
 - **Prompt Reproducibility:** When a prompt-capable engine generates or refines an asset, `manifest.json` is written atomically alongside `mesh.glb` and records `workflow`, `originalPrompt`, `composedPrompt`, and `promptTemplate` (`subject`, `shape`, `materials`, `viewpoint`, `exclusions`) inside `sourceInputs`. Image-only engines omit prompt fields and reject any prompt payload.
 
 ### 3.2 Geometry and Coordinate Systems
-- **Standard Space:** The default coordinate system is **`glTF Y-up`** with units in **`meters`**.
+- **Standard Space:** The default coordinate system is **`glTF Y-up`** with units in **`meters`**. If a refinement converts orientation to `Z-up`, the manifest records `coordinateSystem: "Z-up"` alongside `scaleFactor`, `upAxis`, `rotationDeg`, `centerOnFloor`, and `fixNormals` inside `parameters.extra`.
 - **Coordinate Conversion:** Exporters (such as STL export) convert `glTF Y-up` to target standards (e.g., STL `Z-up` with physical `millimeters` scale) and record the transform applied.
+- **Mesh Health & Unknown Checks:** Completed non-simulated assets inspect the saved GLB for degenerate faces, connected components, boundary edges, manifoldness, watertightness, and vertex normals/winding. Measurable issues are recorded in `warnings` (such as `DEGENERATE_FACES`, `MULTIPLE_COMPONENTS`, `OPEN_BOUNDARY_EDGES`, `NON_MANIFOLD_TOPOLOGY`, `NORMALS_ISSUE`), while unmeasured checks (such as self-intersections, or outward orientation on open surfaces) remain `unknown`.
 - **Bounding Box Integrity:** Bounding box bounds `[x, y, z]` must satisfy `min <= max` for all axes, with finite floating point values.
 
 ### 3.3 Material Capabilities & Truthful PBR Declarations

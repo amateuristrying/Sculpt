@@ -1066,3 +1066,80 @@ describe('guided image preparation and mask versioning', () => {
     expect(invoke).toHaveBeenCalledWith('list_masks', { sourceId: 'source-1' })
   })
 })
+
+describe('mesh health inspection and refinement preview', () => {
+  it('inspects BufferGeometry health and keeps open-surface outward orientation and self-intersections unknown', async () => {
+    const THREE = await import('three')
+    const { inspectGeometriesHealth, computeRefinementTradeoffs } = await import('../geometry/meshHealth')
+
+    const closedBox = new THREE.BoxGeometry(1, 1, 1)
+    const closedReport = inspectGeometriesHealth([closedBox])
+    expect(closedReport.watertight).toBe(true)
+    expect(closedReport.manifold).toBe(true)
+    expect(closedReport.connectedComponents).toBe(1)
+    expect(closedReport.boundaryEdges).toBe(0)
+    expect(closedReport.degenerateFaces).toBe(0)
+    expect(closedReport.normals.outwardOriented).toBe(true)
+    expect(closedReport.checks.find(c => c.id === 'self_intersections')?.status).toBe('unknown')
+
+    const openTri = new THREE.BufferGeometry()
+    openTri.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3))
+    const openReport = inspectGeometriesHealth([openTri])
+    expect(openReport.watertight).toBe(false)
+    expect(openReport.boundaryEdges).toBe(3)
+    expect(openReport.normals.outwardOriented).toBeNull()
+    expect(openReport.checks.find(c => c.id === 'outward_orientation')?.status).toBe('unknown')
+
+    const tradeoffs = computeRefinementTradeoffs(
+      {
+        resolution: 128,
+        densityThreshold: 25,
+        removeSmallComponents: true,
+        smoothingIterations: 3,
+        textureResolution: '1k',
+        targetFaceCount: 5000,
+        scaleFactor: 2,
+        upAxis: 'y_to_z',
+        fixNormals: true,
+      },
+      { before: openReport, canSceneExtract: true },
+    )
+    expect(tradeoffs.some(t => t.title.includes('Smoothing'))).toBe(true)
+    expect(tradeoffs.some(t => t.title.includes('Tiny fragment'))).toBe(true)
+    expect(tradeoffs.some(t => t.title.includes('Face reduction'))).toBe(true)
+    expect(tradeoffs.some(t => t.detail.includes('does not repair'))).toBe(true)
+    expect(tradeoffs.some(t => t.title.includes('Unknown'))).toBe(true)
+    closedBox.dispose()
+    openTri.dispose()
+  })
+
+  it('forwards inspectMeshHealth and previewRefinement via native IPC and rejects browser preview', async () => {
+    const { inspectMeshHealth, previewRefinement } = await import('../harness')
+    await expect(inspectMeshHealth('asset-1')).rejects.toThrow(/desktop/)
+    await expect(
+      previewRefinement('asset-1', {
+        resolution: 128,
+        densityThreshold: 25,
+        removeSmallComponents: false,
+        smoothingIterations: 2,
+      }),
+    ).rejects.toThrow(/desktop/)
+
+    vi.mocked(isTauri).mockReturnValue(true)
+    vi.mocked(invoke).mockResolvedValueOnce({ faceCount: 12 }).mockResolvedValueOnce({ before: { faceCount: 12 }, after: { faceCount: 8 }, tradeoffs: [] })
+    expect(await inspectMeshHealth('asset-1')).toEqual({ faceCount: 12 })
+    expect(invoke).toHaveBeenCalledWith('inspect_mesh_health', { assetId: 'asset-1' })
+    const previewSettings = {
+      resolution: 128,
+      densityThreshold: 25,
+      removeSmallComponents: false,
+      smoothingIterations: 2,
+      scaleFactor: 1.5,
+    }
+    expect(await previewRefinement('asset-1', previewSettings)).toMatchObject({ after: { faceCount: 8 } })
+    expect(invoke).toHaveBeenCalledWith('preview_refinement', {
+      parentAssetId: 'asset-1',
+      settings: previewSettings,
+    })
+  })
+})

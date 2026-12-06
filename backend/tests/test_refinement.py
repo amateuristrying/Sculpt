@@ -63,3 +63,29 @@ def test_refinement_memory_accounts_for_resolution_without_full_encoder():
     check_refinement_memory(256, 3.1)
     with pytest.raises(ValueError, match='headroom'):
         check_refinement_memory(256, 2.9)
+
+
+def test_refinement_accepts_scale_orientation_and_normals_and_rejects_invalid_bounds():
+    parsed = refinement_settings({
+        'scaleFactor': 2.5,
+        'upAxis': 'z_to_y',
+        'rotationDeg': [0, 90, -45],
+        'centerOnFloor': True,
+        'fixNormals': True,
+    })
+    assert parsed['scaleFactor'] == 2.5
+    assert parsed['upAxis'] == 'z_to_y'
+    assert parsed['rotationDeg'] == [0, 90, -45]
+    assert parsed['centerOnFloor'] is True
+    assert parsed['fixNormals'] is True
+
+    for invalid in [
+        {'scaleFactor': 0},
+        {'scaleFactor': 150},
+        {'upAxis': 'x_up'},
+        {'rotationDeg': [400, 0, 0]},
+        {'rotationDeg': [0, 0]},
+        {'fixNormals': 'yes'},
+    ]:
+        with pytest.raises(ValueError):
+            refinement_settings(invalid)

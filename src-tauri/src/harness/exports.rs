@@ -4,9 +4,9 @@ use serde_json::Value;
 use std::path::Path;
 use tauri::State;
 
-type Matrix = [[f64; 4]; 4]; // row-major internally; glTF serializes column-major
+pub(super) type Matrix = [[f64; 4]; 4]; // row-major internally; glTF serializes column-major
 type Triangle = [[f64; 3]; 3];
-const IDENTITY: Matrix = [
+pub(super) const IDENTITY: Matrix = [
     [1., 0., 0., 0.],
     [0., 1., 0., 0.],
     [0., 0., 1., 0.],
@@ -14,7 +14,7 @@ const IDENTITY: Matrix = [
 ];
 const MAX_FACES: usize = (assets::MAX_GLB_BYTES - 84) / 50;
 
-fn multiply(a: Matrix, b: Matrix) -> Matrix {
+pub(super) fn multiply(a: Matrix, b: Matrix) -> Matrix {
     std::array::from_fn(|r| std::array::from_fn(|c| (0..4).map(|k| a[r][k] * b[k][c]).sum()))
 }
 
@@ -36,7 +36,7 @@ fn numbers<const N: usize>(value: Option<&Value>, fallback: [f64; N]) -> Result<
     Ok(result)
 }
 
-fn transform(node: &Value) -> Result<Matrix, String> {
+pub(super) fn transform(node: &Value) -> Result<Matrix, String> {
     if let Some(value) = node.get("matrix") {
         if ["translation", "rotation", "scale"]
             .iter()
@@ -88,7 +88,7 @@ fn transform(node: &Value) -> Result<Matrix, String> {
     Ok(matrix)
 }
 
-fn determinant(m: Matrix) -> f64 {
+pub(super) fn determinant(m: Matrix) -> f64 {
     m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
         - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
         + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])

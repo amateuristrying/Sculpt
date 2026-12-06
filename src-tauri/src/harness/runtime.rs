@@ -84,6 +84,29 @@ pub struct GenerationRequest {
     pub prompt_template: Option<PromptTemplateSelection>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpAxisConversion {
+    #[default]
+    Keep,
+    ZToY,
+    YToZ,
+}
+
+impl UpAxisConversion {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Keep => "keep",
+            Self::ZToY => "z_to_y",
+            Self::YToZ => "y_to_z",
+        }
+    }
+}
+
+fn default_scale_factor() -> f64 {
+    1.0
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RefinementSettings {
@@ -95,9 +118,45 @@ pub struct RefinementSettings {
     pub texture_resolution: TextureResolution,
     #[serde(default)]
     pub target_face_count: Option<u32>,
+    #[serde(default = "default_scale_factor")]
+    pub scale_factor: f64,
+    #[serde(default)]
+    pub up_axis: UpAxisConversion,
+    #[serde(default)]
+    pub rotation_deg: [f64; 3],
+    #[serde(default)]
+    pub center_on_floor: bool,
+    #[serde(default)]
+    pub fix_normals: bool,
+}
+
+impl Default for RefinementSettings {
+    fn default() -> Self {
+        Self {
+            resolution: 128,
+            density_threshold: 25.0,
+            remove_small_components: false,
+            smoothing_iterations: 0,
+            texture_resolution: TextureResolution::Vertex,
+            target_face_count: None,
+            scale_factor: 1.0,
+            up_axis: UpAxisConversion::Keep,
+            rotation_deg: [0.0, 0.0, 0.0],
+            center_on_floor: false,
+            fix_normals: false,
+        }
+    }
 }
 
 impl RefinementSettings {
+    pub fn has_post_mesh_transform(&self) -> bool {
+        (self.scale_factor - 1.0).abs() > 1e-6
+            || self.up_axis != UpAxisConversion::Keep
+            || self.rotation_deg.iter().any(|&deg| deg.abs() > 1e-6)
+            || self.center_on_floor
+            || self.fix_normals
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !(96..=256).contains(&self.resolution)
             || !self.density_threshold.is_finite()
@@ -113,11 +172,23 @@ impl RefinementSettings {
                 return Err("Texture face target must be between 256 and 250000.".into());
             }
         }
+        if !self.scale_factor.is_finite() || !(0.01..=100.0).contains(&self.scale_factor) {
+            return Err("Scale factor must be a finite number between 0.01 and 100.".into());
+        }
+        if self
+            .rotation_deg
+            .iter()
+            .any(|deg| !deg.is_finite() || !(-360.0..=360.0).contains(deg))
+        {
+            return Err(
+                "Rotation angles must be finite numbers between -360 and 360 degrees.".into(),
+            );
+        }
         Ok(())
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TextureResolution {
     #[default]

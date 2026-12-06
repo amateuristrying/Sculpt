@@ -95,6 +95,8 @@ pub fn run() {
             harness::get_engines,
             harness::generate_asset,
             harness::refine_asset,
+            harness::preview_refinement,
+            harness::inspect_mesh_health,
             harness::cancel_generation,
             harness::list_generation_jobs,
             harness::read_asset_manifest,

@@ -384,6 +384,8 @@ export interface GenerationRequest {
   promptTemplate?: PromptTemplateSelection
 }
 
+export type UpAxisConversion = 'keep' | 'z_to_y' | 'y_to_z'
+
 export interface RefinementSettings {
   resolution: number
   densityThreshold: number
@@ -391,6 +393,67 @@ export interface RefinementSettings {
   smoothingIterations: number
   textureResolution?: 'vertex' | '1k' | '2k'
   targetFaceCount?: number | null
+  scaleFactor?: number
+  upAxis?: UpAxisConversion
+  rotationDeg?: [number, number, number]
+  centerOnFloor?: boolean
+  fixNormals?: boolean
+}
+
+export type HealthCheckStatus = 'pass' | 'warn' | 'fail' | 'unknown'
+export type NormalsStatus = 'valid' | 'missing' | 'non_unit' | 'inverted' | 'mixed_winding' | 'unknown'
+
+export interface MeshHealthCheck {
+  id: string
+  label: string
+  status: HealthCheckStatus
+  value: string
+  detail: string
+}
+
+export interface NormalsReport {
+  status: NormalsStatus
+  hasVertexNormals: boolean
+  invalidNormalCount?: number | null
+  flippedAgainstFaceCount?: number | null
+  consistentWinding?: boolean | null
+  outwardOriented?: boolean | null
+  detail: string
+}
+
+export interface MeshHealthReport {
+  vertexCount: number
+  faceCount: number
+  bounds: BoundingBox
+  dimensions: [number, number, number]
+  coordinateSystem: string
+  unit: string
+  degenerateFaces?: number | null
+  connectedComponents?: number | null
+  boundaryEdges?: number | null
+  nonManifoldEdges?: number | null
+  nonManifoldVertices?: number | null
+  manifold?: boolean | null
+  watertight?: boolean | null
+  normals: NormalsReport
+  checks: MeshHealthCheck[]
+  warnings: ValidationWarning[]
+  topologyMeasured: boolean
+}
+
+export interface RefinementTradeoff {
+  severity: 'info' | 'warn'
+  title: string
+  detail: string
+}
+
+export interface RefinementPreview {
+  before: MeshHealthReport
+  after: MeshHealthReport
+  tradeoffs: RefinementTradeoff[]
+  previewGlbBase64?: string | null
+  requiresSceneExtraction: boolean
+  sceneExtractionNote?: string | null
 }
 
 export type GenerationStage = 'analyzing' | 'loading' | 'geometry' | 'surface' | 'preparing' | 'complete' | 'cancelled' | 'failed'
@@ -517,7 +580,28 @@ export interface GeneratedAsset {
   seed: number
   generatedAt: string
   simulated: boolean
-  metrics?: { device: string; totalSeconds: number; faces: number; vertices: number; sourceSha256?: string; canRefine?: boolean; operation?: 'generate' | 'refine'; resolution?: number; textureResolution?: string; refinement?: RefinementSettings; meshQuality?: { watertight: boolean; windingConsistent: boolean; components: number; degenerateFaces: number } }
+  metrics?: {
+    device: string
+    totalSeconds: number
+    faces: number
+    vertices: number
+    sourceSha256?: string
+    canRefine?: boolean
+    operation?: 'generate' | 'refine'
+    resolution?: number
+    textureResolution?: string
+    coordinateSystem?: string
+    refinement?: RefinementSettings
+    meshQuality?: {
+      watertight: boolean
+      windingConsistent: boolean
+      components: number
+      degenerateFaces: number
+      boundaryEdges?: number | null
+      manifold?: boolean | null
+    }
+    meshHealth?: MeshHealthReport
+  }
   manifest?: AssetManifest | null
 }
 
@@ -599,6 +683,8 @@ export interface SculptHarness {
   importSource(name: string, dataUrl: string): Promise<SourceAsset | null>
   readGeneratedAsset(assetId: string): Promise<ArrayBuffer>
   readAssetManifest(assetId: string): Promise<AssetManifest>
+  inspectMeshHealth(assetId: string): Promise<MeshHealthReport>
+  previewRefinement(parentAssetId: string, settings: RefinementSettings): Promise<RefinementPreview>
   readSource(sourceId: string): Promise<StoredSource>
   listGenerationJobs(): Promise<GenerationJob[]>
   generate(request: GenerationRequest, onProgress: (progress: GenerationProgress) => void, signal?: AbortSignal): Promise<GeneratedAsset>
