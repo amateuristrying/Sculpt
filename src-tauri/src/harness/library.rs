@@ -4,6 +4,7 @@
 //! Paths are derived from canonical UUIDs, never accepted from saved JSON. The
 //! lifetime file lock also prevents two app processes from writing conflicting snapshots.
 use super::{
+    asset_manifest::{AssetManifest, OutputArtifact},
     assets::{self, SourceAsset, SourceRecord},
     runtime::{GeneratedAsset, GenerationRequest},
 };
@@ -386,29 +387,93 @@ impl Library {
             }
         };
         if old.state != JobState::Running {
+            let mut incoming = asset.clone();
+            if let (Some(existing), Some(inc)) = (&old.asset, &mut incoming) {
+                if inc.manifest.is_none() {
+                    inc.manifest = existing.manifest.clone();
+                }
+            }
             if old.state == state
                 && old.error == error
                 && serde_json::to_value(&old.asset).map_err(storage_error)?
-                    == serde_json::to_value(&asset).map_err(storage_error)?
+                    == serde_json::to_value(&incoming).map_err(storage_error)?
             {
                 return Ok(old.clone());
             }
             return Err("A completed generation cannot change state".into());
         }
+        let mut asset = asset;
         let artifact = if asset.as_ref().is_some_and(|asset| !asset.simulated) {
-            if let Some(source_id) = old.request.source_id.as_deref() {
-                self.source(source_id)?;
+            let source_asset = if let Some(source_id) = old.request.source_id.as_deref() {
+                Some(self.source(source_id)?.asset)
             } else if !allows_prompt_without_source(&old.request) {
                 return Err("The job has no source image".into());
-            }
+            } else {
+                None
+            };
             let path = self.mesh_path(id)?;
             let bytes = assets::read_valid_glb(&path)?;
             #[cfg(unix)]
             open_private(&path, false)?
                 .sync_all()
                 .map_err(storage_error)?;
-            sync_directory(path.parent().ok_or("Invalid asset directory")?)?;
-            Some((format!("{:x}", Sha256::digest(&bytes)), bytes.len() as u64))
+            let job_dir = path.parent().ok_or("Invalid asset directory")?;
+            sync_directory(job_dir)?;
+            let mesh_sha256 = format!("{:x}", Sha256::digest(&bytes));
+            let mesh_byte_length = bytes.len() as u64;
+
+            if let Some(ref mut generated_asset) = asset {
+                let mut extra_artifacts = Vec::new();
+                let cache_path = job_dir.join("scene-cache.npz");
+                if fs::symlink_metadata(&cache_path)
+                    .is_ok_and(|meta| meta.is_file() && !meta.is_symlink() && meta.len() > 0)
+                {
+                    if let Ok(mut cache_file) = open_private(&cache_path, false) {
+                        let mut cache_bytes = Vec::new();
+                        if Read::by_ref(&mut cache_file)
+                            .take(64 * 1024 * 1024)
+                            .read_to_end(&mut cache_bytes)
+                            .is_ok()
+                            && !cache_bytes.is_empty()
+                        {
+                            extra_artifacts.push(OutputArtifact {
+                                path: "scene-cache.npz".into(),
+                                mime_type: "application/x-numpy".into(),
+                                byte_length: cache_bytes.len() as u64,
+                                sha256: format!("{:x}", Sha256::digest(&cache_bytes)),
+                            });
+                        }
+                    }
+                }
+                let ancestors = ancestor_chain(&self.snapshot, &old.request);
+                let engine_manifest = super::engines::manifests()
+                    .iter()
+                    .find(|m| m.id == old.request.engine_id);
+                let manifest = AssetManifest::from_completed_job(
+                    id,
+                    &old.request,
+                    source_asset.as_ref(),
+                    generated_asset,
+                    OutputArtifact {
+                        path: "mesh.glb".into(),
+                        mime_type: "model/gltf-binary".into(),
+                        byte_length: mesh_byte_length,
+                        sha256: mesh_sha256.clone(),
+                    },
+                    extra_artifacts,
+                    ancestors,
+                    engine_manifest,
+                )?;
+                let manifest_json = manifest.to_json()?;
+                write_atomic_private(
+                    job_dir,
+                    &job_dir.join("manifest.json"),
+                    ".manifest",
+                    manifest_json.as_bytes(),
+                )?;
+                generated_asset.manifest = Some(manifest);
+            }
+            Some((mesh_sha256, mesh_byte_length))
         } else {
             None
         };
@@ -485,6 +550,65 @@ impl Library {
         Ok(path)
     }
 
+    pub fn read_manifest(&self, id: &str) -> Result<AssetManifest, String> {
+        let job = self
+            .snapshot
+            .jobs
+            .get(id)
+            .ok_or("Unknown generated asset")?;
+        if job.state != JobState::Succeeded
+            || !job.asset.as_ref().is_some_and(|asset| !asset.simulated)
+        {
+            return Err("This job does not have a completed 3D asset".into());
+        }
+        let manifest_path = self.job_directory(id)?.join("manifest.json");
+        if fs::symlink_metadata(&manifest_path).is_ok() {
+            reject_symlink(&manifest_path)?;
+            let mut file = open_private(&manifest_path, false)?;
+            let mut raw = String::new();
+            Read::by_ref(&mut file)
+                .take(4 * 1024 * 1024)
+                .read_to_string(&mut raw)
+                .map_err(storage_error)?;
+            return AssetManifest::parse(&raw);
+        }
+        if let Some(manifest) = job.asset.as_ref().and_then(|a| a.manifest.as_ref()) {
+            manifest.validate()?;
+            return Ok(manifest.clone());
+        }
+        let artifact = match (&job.artifact_sha256, job.artifact_byte_length) {
+            (Some(sha), Some(len)) if valid_sha(sha) && len > 0 => Some(OutputArtifact {
+                path: "mesh.glb".into(),
+                mime_type: "model/gltf-binary".into(),
+                byte_length: len,
+                sha256: sha.clone(),
+            }),
+            _ => None,
+        };
+        let metrics = job
+            .asset
+            .as_ref()
+            .and_then(|a| a.metrics.as_ref())
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let mut migrated =
+            AssetManifest::from_legacy_metrics(id, &job.created_at, &metrics, artifact)?;
+        if migrated.source_inputs.original_prompt.is_none() {
+            migrated.source_inputs.original_prompt = job.request.original_prompt.clone();
+        }
+        if migrated.source_inputs.composed_prompt.is_none() {
+            migrated.source_inputs.composed_prompt = job.request.composed_prompt.clone();
+        }
+        if migrated.source_inputs.workflow.is_none() {
+            migrated.source_inputs.workflow = job.request.workflow;
+        }
+        if migrated.source_inputs.prompt_template.is_none() {
+            migrated.source_inputs.prompt_template = job.request.prompt_template.clone();
+        }
+        migrated.validate()?;
+        Ok(migrated)
+    }
+
     fn mesh_path(&self, id: &str) -> Result<PathBuf, String> {
         let path = self.job_directory(id)?.join("mesh.glb");
         reject_symlink(&path)?;
@@ -507,33 +631,60 @@ impl Library {
                 return Err("The Sculpt library location is not a regular file".into());
             }
         }
-        let temporary = self
-            .root
-            .join(format!(".library-{}.tmp", uuid::Uuid::new_v4()));
-        let result = (|| {
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-            let mut file = options.open(&temporary).map_err(storage_error)?;
-            file.write_all(&bytes).map_err(storage_error)?;
-            file.sync_all().map_err(storage_error)?;
-            // Opening/syncing the directory before rename catches inaccessible or
-            // unsupported storage before the commit point.
-            super::paths::sync_directory(&self.root).map_err(storage_error)?;
-            super::paths::atomic_replace(&temporary, &destination).map_err(storage_error)?;
-            // Rename is the commit point. Keep memory aligned even if a filesystem
-            // cannot confirm the final directory flush after accepting the rename.
-            self.snapshot = next;
-            super::paths::sync_directory(&self.root).map_err(|e| {
-                format!("The library was saved, but its durability could not be confirmed: {e}")
-            })
-        })();
-        if temporary.exists() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result
+        write_atomic_private(&self.root, &destination, ".library", &bytes)?;
+        self.snapshot = next;
+        super::paths::sync_directory(&self.root).map_err(|e| {
+            format!("The library was saved, but its durability could not be confirmed: {e}")
+        })
     }
+}
+
+fn ancestor_chain(snapshot: &Snapshot, request: &GenerationRequest) -> Vec<String> {
+    let mut ancestors = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut cursor = request.parent_asset_id.as_deref();
+    while let Some(pid) = cursor {
+        if !seen.insert(pid.to_string()) {
+            break;
+        }
+        ancestors.push(pid.to_string());
+        cursor = snapshot
+            .jobs
+            .get(pid)
+            .and_then(|job| job.request.parent_asset_id.as_deref());
+    }
+    ancestors
+}
+
+fn write_atomic_private(
+    dir: &Path,
+    destination: &Path,
+    prefix: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    if fs::symlink_metadata(destination).is_ok() {
+        reject_symlink(destination)?;
+        if !destination.is_file() {
+            return Err("The target location is not a regular file".into());
+        }
+    }
+    let temporary = dir.join(format!("{prefix}-{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        let mut file = options.open(&temporary).map_err(storage_error)?;
+        file.write_all(bytes).map_err(storage_error)?;
+        file.sync_all().map_err(storage_error)?;
+        super::paths::sync_directory(dir).map_err(storage_error)?;
+        super::paths::atomic_replace(&temporary, destination).map_err(storage_error)?;
+        super::paths::sync_directory(dir).map_err(storage_error)
+    })();
+    if temporary.exists() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
 }
 
 // Deserialize obsolete entitlements only to migrate old libraries. Never retain
@@ -708,27 +859,7 @@ fn validate_request(request: &GenerationRequest) -> Result<(), String> {
         }
     }
     if let Some(template) = &request.prompt_template {
-        for field in [
-            template.subject.as_deref(),
-            template.shape.as_deref(),
-            template.materials.as_deref(),
-            template.viewpoint.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if field.trim().is_empty() || field.len() > 256 {
-                return Err("Invalid prompt template field".into());
-            }
-        }
-        if template.exclusions.len() > 16
-            || template
-                .exclusions
-                .iter()
-                .any(|item| item.trim().is_empty() || item.len() > 256)
-        {
-            return Err("Invalid prompt template exclusions".into());
-        }
+        template.validate()?;
     }
     if request.workflow == Some(super::engines::PromptWorkflowMode::ImageOnly)
         && (request.original_prompt.is_some()
@@ -1055,6 +1186,7 @@ mod tests {
             generated_at: now(),
             simulated,
             metrics: None,
+            manifest: None,
         }
     }
     fn write_mesh(library: &Library, job: &str) {
@@ -1801,6 +1933,117 @@ mod tests {
             Some(super::super::engines::PromptWorkflowMode::MultiStage)
         );
         assert!(saved_t2i.request.source_id.is_none());
+
+        drop(reopened);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn finish_job_persists_manifest_json_with_prompt_reproducibility_and_refine_lineage() {
+        let root =
+            std::env::temp_dir().join(format!("sculpt-prompt-manifest-{}", uuid::Uuid::new_v4()));
+        let mut library = Library::open(root.clone()).unwrap();
+        let src = source(&mut library);
+
+        let parent_id = id();
+        let req = GenerationRequest {
+            engine_id: "prompt-engine".into(),
+            image_name: "owl.png".into(),
+            source_id: Some(src.id.clone()),
+            mask_sha256: None,
+            geometry: GeometryQuality::Balanced,
+            background: BackgroundMode::Auto,
+            parent_asset_id: None,
+            refinement: None,
+            allow_experimental: true,
+            allow_cpu_fallback: false,
+            workflow: Some(super::super::engines::PromptWorkflowMode::ImagePrompt),
+            original_prompt: Some("glazed ceramic owl".into()),
+            composed_prompt: Some("glazed ceramic owl, Clean closed silhouette".into()),
+            prompt_template: Some(super::super::runtime::PromptTemplateSelection {
+                subject: None,
+                shape: Some("Clean closed silhouette".into()),
+                materials: None,
+                viewpoint: None,
+                exclusions: vec![],
+            }),
+        };
+        library.begin_job(&parent_id, req.clone()).unwrap();
+        write_mesh(&library, &parent_id);
+        let finished = library
+            .finish_job(&parent_id, Ok(asset(&parent_id, false)), false)
+            .unwrap();
+
+        let parent_manifest = finished
+            .asset
+            .as_ref()
+            .and_then(|a| a.manifest.as_ref())
+            .expect("finish_job must attach AssetManifest");
+        assert_eq!(
+            parent_manifest.source_inputs.original_prompt.as_deref(),
+            Some("glazed ceramic owl")
+        );
+        assert_eq!(
+            parent_manifest.source_inputs.composed_prompt.as_deref(),
+            Some("glazed ceramic owl, Clean closed silhouette")
+        );
+        assert_eq!(
+            parent_manifest
+                .source_inputs
+                .prompt_template
+                .as_ref()
+                .and_then(|t| t.shape.as_deref()),
+            Some("Clean closed silhouette")
+        );
+
+        let manifest_file = library
+            .job_directory(&parent_id)
+            .unwrap()
+            .join("manifest.json");
+        assert!(manifest_file.is_file());
+        let raw_manifest = fs::read_to_string(&manifest_file).unwrap();
+        assert!(raw_manifest.contains("\"exclusions\": []"));
+
+        // Refine child preserves prompt lineage from parent request in its own manifest.json
+        let child_id = id();
+        let refine_req = GenerationRequest {
+            parent_asset_id: Some(parent_id.clone()),
+            refinement: Some(super::super::runtime::RefinementSettings {
+                resolution: 160,
+                density_threshold: 25.0,
+                remove_small_components: true,
+                smoothing_iterations: 2,
+                texture_resolution: super::super::runtime::TextureResolution::Vertex,
+                target_face_count: None,
+            }),
+            ..req
+        };
+        library.begin_job(&child_id, refine_req).unwrap();
+        write_mesh(&library, &child_id);
+        library
+            .finish_job(&child_id, Ok(asset(&child_id, false)), false)
+            .unwrap();
+        drop(library);
+
+        let reopened = Library::open(root.clone()).unwrap();
+        let read_parent = reopened.read_manifest(&parent_id).unwrap();
+        assert_eq!(
+            read_parent.source_inputs.composed_prompt.as_deref(),
+            Some("glazed ceramic owl, Clean closed silhouette")
+        );
+        let read_child = reopened.read_manifest(&child_id).unwrap();
+        assert_eq!(
+            read_child.lineage.operation,
+            super::super::asset_manifest::AssetOperation::Refine
+        );
+        assert_eq!(
+            read_child.lineage.parent_asset_id.as_deref(),
+            Some(parent_id.as_str())
+        );
+        assert_eq!(
+            read_child.source_inputs.original_prompt.as_deref(),
+            Some("glazed ceramic owl")
+        );
 
         drop(reopened);
         let _ = fs::remove_dir_all(root);

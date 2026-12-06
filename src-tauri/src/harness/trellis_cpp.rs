@@ -605,6 +605,7 @@ fn execute_trellis_cpp_cli(
             .to_string(),
         simulated: false,
         metrics: Some(metrics),
+        manifest: None,
     })
 }
 

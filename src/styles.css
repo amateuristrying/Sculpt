@@ -144,9 +144,10 @@
 .prompt-exclusions { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; font-size: 10px; color: #909e89; }
 .prompt-exclusions > div { display: flex; flex-wrap: wrap; gap: 6px 10px; }
 .exclusion-check { display: inline-flex; align-items: center; gap: 4px; color: var(--soft); font-size: 11px; }
-.prompt-template-actions { display: flex; justify-content: flex-end; margin-top: 6px; }
+.prompt-template-actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 6px; }
 .prompt-preview { margin-top: 8px; padding: 8px 10px; border-radius: 6px; border: 1px solid #2b3329; background: #121513; font-size: 11px; display: flex; flex-direction: column; gap: 4px; }
 .prompt-preview strong { color: #9cb092; }
+.asset-prompt-row dd { word-break: break-word; max-width: 170px; text-align: right; }
 .multistage-disclosure { margin-top: 8px; padding: 8px 10px; border-radius: 6px; border: 1px solid #594a29; background: #1e1b13; font-size: 11px; color: #e2c98d; display: flex; flex-direction: column; gap: 4px; }
 .task-selector { margin-bottom: 12px; display: flex; flex-direction: column; gap: 6px; }
 .task-selector-pills { display: flex; flex-wrap: wrap; gap: 6px; }

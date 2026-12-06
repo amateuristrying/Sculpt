@@ -560,6 +560,7 @@ fn windows_library_reopen_and_glb_stl_export_with_spaces_and_unicode() {
             "vertices": 3,
             "totalSeconds": 1.2
         })),
+        manifest: None,
     };
     library.finish_job(&job_id, Ok(asset), false).unwrap();
     drop(library);

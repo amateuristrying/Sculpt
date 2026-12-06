@@ -50,7 +50,36 @@ export interface ComposedPromptResult {
   differsFromOriginal: boolean
 }
 
-export function hasTemplateSelections(selection?: PromptTemplateSelection | null): boolean {
+export function canonicalizeExclusions(exclusions?: readonly string[] | null): string[] {
+  const unique = Array.from(
+    new Set((exclusions ?? []).map((item) => item.trim()).filter(Boolean)),
+  )
+  const knownOrder = new Map<string, number>(
+    EXCLUSION_TEMPLATES.map((item, index) => [item, index]),
+  )
+  return unique.sort((a, b) => {
+    const idxA = knownOrder.get(a)
+    const idxB = knownOrder.get(b)
+    if (idxA !== undefined && idxB !== undefined) return idxA - idxB
+    if (idxA !== undefined) return -1
+    if (idxB !== undefined) return 1
+    return 0
+  })
+}
+
+export function normalizePromptTemplate(
+  selection?: Partial<PromptTemplateSelection> | null,
+): PromptTemplateSelection {
+  return {
+    ...(selection?.subject?.trim() ? { subject: selection.subject.trim() } : {}),
+    ...(selection?.shape?.trim() ? { shape: selection.shape.trim() } : {}),
+    ...(selection?.materials?.trim() ? { materials: selection.materials.trim() } : {}),
+    ...(selection?.viewpoint?.trim() ? { viewpoint: selection.viewpoint.trim() } : {}),
+    exclusions: canonicalizeExclusions(selection?.exclusions),
+  }
+}
+
+export function hasTemplateSelections(selection?: Partial<PromptTemplateSelection> | null): boolean {
   if (!selection) return false
   return Boolean(
     selection.subject?.trim() ||
@@ -61,23 +90,31 @@ export function hasTemplateSelections(selection?: PromptTemplateSelection | null
   )
 }
 
+export function formatPromptTemplateSummary(
+  selection?: Partial<PromptTemplateSelection> | null,
+): string[] {
+  if (!selection) return []
+  const normalized = normalizePromptTemplate(selection)
+  const parts: string[] = []
+  if (normalized.subject) parts.push(`Subject: ${normalized.subject}`)
+  if (normalized.shape) parts.push(`Shape: ${normalized.shape}`)
+  if (normalized.materials) parts.push(`Materials: ${normalized.materials}`)
+  if (normalized.viewpoint) parts.push(`Viewpoint: ${normalized.viewpoint}`)
+  if (normalized.exclusions.length > 0) parts.push(`Avoid: ${normalized.exclusions.join(', ')}`)
+  return parts
+}
+
 /**
  * Deterministic, strictly local prompt template composer.
  * Never alters or overwrites user intent silently, and makes zero network or LLM calls.
  */
 export function composeLocalPrompt(
   rawPrompt: string,
-  selection?: PromptTemplateSelection | null,
+  selection?: Partial<PromptTemplateSelection> | null,
 ): ComposedPromptResult {
   const hasRaw = rawPrompt.trim().length > 0
   const originalPrompt = hasRaw ? rawPrompt : null
-  const normalizedSelection: PromptTemplateSelection = {
-    subject: selection?.subject?.trim() || undefined,
-    shape: selection?.shape?.trim() || undefined,
-    materials: selection?.materials?.trim() || undefined,
-    viewpoint: selection?.viewpoint?.trim() || undefined,
-    exclusions: (selection?.exclusions ?? []).map((item) => item.trim()).filter(Boolean),
-  }
+  const normalizedSelection = normalizePromptTemplate(selection)
   const hasTemplateAdditions = hasTemplateSelections(normalizedSelection)
 
   if (!hasTemplateAdditions) {

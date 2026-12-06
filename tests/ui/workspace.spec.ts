@@ -1740,7 +1740,28 @@ test('prompt capability gating, task recommendation, local templates, composed p
           }
           case 'read_source': return saved.sources[args.sourceId]
           case 'generate_asset': {
-            const asset = { id: args.jobId, seed: 5, simulated: false, generatedAt: String(Date.now()), metrics: { faces: 4, vertices: 12, totalSeconds: 1, device: 'mps' } }
+            const si = args.request.workflow && args.request.workflow !== 'image_only'
+              ? {
+                  sourceImageId: args.request.sourceId ?? null,
+                  workflow: args.request.workflow,
+                  originalPrompt: args.request.originalPrompt ?? null,
+                  composedPrompt: args.request.composedPrompt ?? null,
+                  promptTemplate: args.request.promptTemplate ?? null,
+                }
+              : { sourceImageId: args.request.sourceId ?? null }
+            const manifest = {
+              schemaVersion: 1,
+              assetId: args.jobId,
+              createdAt: new Date().toISOString(),
+              sourceInputs: si,
+              provenance: { engineId: args.request.engineId, backend: 'Metal', device: 'mps' },
+              parameters: { quality: args.request.geometry },
+              lineage: { operation: 'generate' },
+              geometry: { vertexCount: 12, faceCount: 4, boundingBox: { min: [-1, -1, -1], max: [1, 1, 1] }, coordinateSystem: 'glTF Y-up', unit: 'meters' },
+              materials: { channels: ['vertex_color'], pbr: false },
+              artifacts: [{ path: 'mesh.glb', mimeType: 'model/gltf-binary', byteLength: 128, sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' }],
+            }
+            const asset = { id: args.jobId, seed: 5, simulated: false, generatedAt: String(Date.now()), metrics: { faces: 4, vertices: 12, totalSeconds: 1, device: 'mps' }, manifest }
             saved.jobs.unshift({ id: args.jobId, request: args.request, state: 'succeeded', createdAt: asset.generatedAt, updatedAt: asset.generatedAt, error: null, asset })
             return asset
           }
@@ -1795,12 +1816,26 @@ test('prompt capability gating, task recommendation, local templates, composed p
     allowExperimental: true,
     promptTemplate: { shape: 'Clean closed silhouette', exclusions: [] },
   })
+  await expect(page.locator('.asset-metadata')).toContainText('Original prompt')
+  await expect(page.locator('.asset-metadata')).toContainText('carved jade dragon')
+  await expect(page.locator('.asset-metadata')).toContainText('Composed prompt')
+  await expect(page.locator('.asset-metadata')).toContainText('carved jade dragon, Clean closed silhouette')
+  await expect(page.locator('.asset-metadata')).toContainText('Shape: Clean closed silhouette')
+  await expect(page.locator('.asset-prompt-row')).toHaveCount(3)
+
+  // Clear prompt locally, then reopen from Local library to prove prompt + template reproducibility
+  await page.getByRole('button', { name: 'Clear prompt' }).click()
+  await expect(page.locator('#workspace-prompt')).toHaveValue('')
 
   // 3. Library displays workflow + prompt lineage and switching back to image-only engine hides prompt controls completely
   await page.getByRole('button', { name: /Local library/ }).click()
   await expect(page.locator('.library-jobs')).toContainText('Text → Image → 3D (Experimental)')
   await expect(page.locator('.library-jobs')).toContainText('Prompt: carved jade dragon')
-  await page.getByRole('button', { name: 'Close dialog' }).click()
+  await expect(page.locator('.library-jobs')).toContainText('Templates: Shape: Clean closed silhouette')
+  await page.getByRole('button', { name: /^Open carved jade dragon/ }).click()
+  await expect(page.locator('#workspace-prompt')).toHaveValue('carved jade dragon')
+  await expect(page.getByLabel('Template shape')).toHaveValue('Clean closed silhouette')
+  await expect(page.locator('.prompt-preview')).toContainText('Composed: carved jade dragon, Clean closed silhouette')
 
   await page.locator('.selected-engine').click()
   await page.locator('#engine-profile').selectOption('triposr')

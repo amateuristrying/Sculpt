@@ -489,6 +489,7 @@ fn ubuntu_xdg_library_reopen_refine_and_glb_stl_export() {
                     "vertices": 3,
                     "totalSeconds": 1.1
                 })),
+                manifest: None,
             }),
             false,
         )
@@ -535,6 +536,7 @@ fn ubuntu_xdg_library_reopen_refine_and_glb_stl_export() {
                     "faces": 1,
                     "vertices": 3
                 })),
+                manifest: None,
             }),
             false,
         )

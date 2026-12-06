@@ -113,6 +113,7 @@ The manifest is stored as formatted JSON adhering to schema version 1.
 - **Operation Types:** `generate` (initial inference from image/prompt), `refine` (geometry or texture modification), `export` (conversion to external target format), or `import` (external asset ingested).
 - **Lineage Enforcement:** For any operation of type `refine`, `parentAssetId` is **mandatory** and must reference an existing completed asset in the local library.
 - **Immutability:** Refinement operations generate a new child asset with its own UUID and manifest; the parent asset and its original artifacts are never mutated.
+- **Prompt Reproducibility:** When a prompt-capable engine generates or refines an asset, `manifest.json` is written atomically alongside `mesh.glb` and records `workflow`, `originalPrompt`, `composedPrompt`, and `promptTemplate` (`subject`, `shape`, `materials`, `viewpoint`, `exclusions`) inside `sourceInputs`. Image-only engines omit prompt fields and reject any prompt payload.
 
 ### 3.2 Geometry and Coordinate Systems
 - **Standard Space:** The default coordinate system is **`glTF Y-up`** with units in **`meters`**.

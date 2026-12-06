@@ -454,8 +454,10 @@ export interface SourceInputs {
   sourceImageSha256?: string | null
   maskId?: string | null
   maskSha256?: string | null
+  workflow?: PromptWorkflowMode | null
   originalPrompt?: string | null
   composedPrompt?: string | null
+  promptTemplate?: PromptTemplateSelection | null
 }
 
 export interface EngineProvenance {
@@ -596,6 +598,7 @@ export interface SculptHarness {
   clearDownloadCache(): Promise<BackendStatus>
   importSource(name: string, dataUrl: string): Promise<SourceAsset | null>
   readGeneratedAsset(assetId: string): Promise<ArrayBuffer>
+  readAssetManifest(assetId: string): Promise<AssetManifest>
   readSource(sourceId: string): Promise<StoredSource>
   listGenerationJobs(): Promise<GenerationJob[]>
   generate(request: GenerationRequest, onProgress: (progress: GenerationProgress) => void, signal?: AbortSignal): Promise<GeneratedAsset>

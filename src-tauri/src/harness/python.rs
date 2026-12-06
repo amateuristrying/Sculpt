@@ -618,6 +618,7 @@ fn stream_worker_command(
             .to_string(),
         simulated: false,
         metrics: Some(metrics),
+        manifest: None,
     })
 }
 

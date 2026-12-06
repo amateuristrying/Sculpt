@@ -898,6 +898,51 @@ describe('prompt capability, deterministic local templates, and task recommendat
     expect(reverted.hasTemplateAdditions).toBe(false)
   })
 
+  it('canonicalizes exclusion order, normalizes partial template selections, and formats summaries', async () => {
+    const {
+      composeLocalPrompt,
+      normalizePromptTemplate,
+      formatPromptTemplateSummary,
+    } = await import('../harness/promptTemplates')
+
+    const reversed = composeLocalPrompt('brass compass', {
+      subject: 'Mechanical part',
+      exclusions: ['text or watermarks', 'background clutter', 'background clutter'],
+    })
+    const ordered = composeLocalPrompt('brass compass', {
+      subject: 'Mechanical part',
+      exclusions: ['background clutter', 'text or watermarks'],
+    })
+    expect(reversed.composedPrompt).toBe(ordered.composedPrompt)
+    expect(reversed.composedPrompt).toBe(
+      'brass compass, Mechanical part. Avoid: background clutter, text or watermarks',
+    )
+
+    const partial = normalizePromptTemplate({ subject: 'Architectural prop' })
+    expect(partial).toEqual({ subject: 'Architectural prop', exclusions: [] })
+    expect(normalizePromptTemplate(null)).toEqual({ exclusions: [] })
+
+    expect(formatPromptTemplateSummary({
+      subject: 'Mechanical part',
+      materials: 'Brushed anodised metal',
+      exclusions: ['floating fragments', 'background clutter'],
+    })).toEqual([
+      'Subject: Mechanical part',
+      'Materials: Brushed anodised metal',
+      'Avoid: background clutter, floating fragments',
+    ])
+  })
+
+  it('reads asset manifest over desktop IPC when available', async () => {
+    const { readAssetManifest } = await import('../harness')
+    vi.mocked(isTauri).mockReturnValue(true)
+    vi.mocked(invoke).mockResolvedValueOnce({ schemaVersion: 1, assetId: 'asset-1' })
+
+    const manifest = await readAssetManifest('asset-1')
+    expect(invoke).toHaveBeenCalledWith('read_asset_manifest', { assetId: 'asset-1' })
+    expect(manifest.assetId).toBe('asset-1')
+  })
+
   it('gates prompt support strictly on promptCapabilities and supportedInputs', async () => {
     const { supportsTextPrompt, supportsTask, formatWorkflowSummary } = await import('../harness/engineCatalog')
     const base: import('../harness/types').EngineProfile = {

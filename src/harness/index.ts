@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import triposrDescriptor from '../../backend/engines/triposr.json'
 import trellis2Descriptor from '../../backend/engines/trellis2.json'
 import trellisCppDescriptor from '../../backend/engines/trellis-cpp.json'
-import type { MaskPreview, MaskVersion, RefinementSettings, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, GenerationTask, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus, ModelInstallStatus, PromptCapabilities } from './types'
+import type { AssetManifest, MaskPreview, MaskVersion, RefinementSettings, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, GenerationTask, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus, ModelInstallStatus, PromptCapabilities } from './types'
 
 export type * from './types'
 
@@ -406,6 +406,11 @@ export async function readGeneratedAsset(assetId: string): Promise<ArrayBuffer> 
   return bytes instanceof ArrayBuffer ? bytes : Uint8Array.from(bytes).buffer
 }
 
+export async function readAssetManifest(assetId: string): Promise<AssetManifest> {
+  if (!isTauri()) throw new Error('Asset manifests require the desktop app')
+  return invoke<AssetManifest>('read_asset_manifest', { assetId })
+}
+
 export async function saveGeneratedGlb(assetId: string, defaultName: string): Promise<string | null> {
   if (!isTauri()) throw new Error('Saved asset export requires the Sculpt desktop app')
   return invoke<string | null>('save_generated_glb', { assetId, defaultName })
@@ -577,4 +582,4 @@ export async function listMasks(sourceId: string): Promise<MaskVersion[]> {
   return invoke<MaskVersion[]>('list_masks', { sourceId })
 }
 
-export const sculptHarness: SculptHarness = { prepareMask, saveMask, readMask, listMasks, detectHardware, getEngines, backendStatus, installRuntime, repairRuntime, uninstallRuntime, modelStatus, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, readSource, listGenerationJobs, generate, refine, saveGeneratedGlb, saveGeneratedStl, saveGlb }
+export const sculptHarness: SculptHarness = { prepareMask, saveMask, readMask, listMasks, detectHardware, getEngines, backendStatus, installRuntime, repairRuntime, uninstallRuntime, modelStatus, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, readAssetManifest, readSource, listGenerationJobs, generate, refine, saveGeneratedGlb, saveGeneratedStl, saveGlb }

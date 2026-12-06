@@ -20,8 +20,35 @@ pub struct PromptTemplateSelection {
     pub materials: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewpoint: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub exclusions: Vec<String>,
+}
+
+impl PromptTemplateSelection {
+    pub fn validate(&self) -> Result<(), String> {
+        for field in [
+            self.subject.as_deref(),
+            self.shape.as_deref(),
+            self.materials.as_deref(),
+            self.viewpoint.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if field.trim().is_empty() || field.len() > 256 {
+                return Err("Invalid prompt template field".into());
+            }
+        }
+        if self.exclusions.len() > 16
+            || self
+                .exclusions
+                .iter()
+                .any(|item| item.trim().is_empty() || item.len() > 256)
+        {
+            return Err("Invalid prompt template exclusions".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -137,6 +164,8 @@ pub struct GeneratedAsset {
     pub simulated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metrics: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<super::asset_manifest::AssetManifest>,
 }
 
 /// These runtimes are alternatives, not a requirement to convert every model to ONNX.
@@ -260,6 +289,7 @@ impl InferenceRuntime for MockRuntime {
                     .to_string(),
                 simulated: true,
                 metrics: None,
+                manifest: None,
             };
             context.emit("complete", 100.0, "Preview asset ready");
             Ok(result)

@@ -141,6 +141,7 @@ fn generated(id: &str) -> GeneratedAsset {
             .to_string(),
         simulated: false,
         metrics: None,
+        manifest: None,
     }
 }
 

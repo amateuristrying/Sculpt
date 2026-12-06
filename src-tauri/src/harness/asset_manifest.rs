@@ -275,10 +275,14 @@ pub struct SourceInputs {
     pub mask_id: Option<String>,
     #[serde(default)]
     pub mask_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<super::engines::PromptWorkflowMode>,
     #[serde(default)]
     pub original_prompt: Option<String>,
     #[serde(default)]
     pub composed_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_template: Option<super::runtime::PromptTemplateSelection>,
 }
 
 impl SourceInputs {
@@ -304,14 +308,28 @@ impl SourceInputs {
             }
         }
         if let Some(ref prompt) = self.original_prompt {
-            if prompt.trim().is_empty() {
-                return Err("originalPrompt cannot be an empty string".into());
+            if prompt.trim().is_empty() || prompt.len() > 4096 {
+                return Err(
+                    "originalPrompt must be a non-empty string up to 4096 characters".into(),
+                );
             }
         }
         if let Some(ref prompt) = self.composed_prompt {
-            if prompt.trim().is_empty() {
-                return Err("composedPrompt cannot be an empty string".into());
+            if prompt.trim().is_empty() || prompt.len() > 8192 {
+                return Err(
+                    "composedPrompt must be a non-empty string up to 8192 characters".into(),
+                );
             }
+        }
+        if let Some(ref template) = self.prompt_template {
+            template.validate()?;
+        }
+        if self.workflow == Some(super::engines::PromptWorkflowMode::ImageOnly)
+            && (self.original_prompt.is_some()
+                || self.composed_prompt.is_some()
+                || self.prompt_template.is_some())
+        {
+            return Err("Image-only workflow cannot record text prompts in sourceInputs".into());
         }
         Ok(())
     }
@@ -555,6 +573,352 @@ impl AssetManifest {
             .map_err(|e| format!("Failed to serialize asset manifest: {e}"))
     }
 
+    /// Build and validate an `AssetManifest` from a completed non-simulated generation or refinement job.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_completed_job(
+        job_id: &str,
+        request: &super::runtime::GenerationRequest,
+        source: Option<&super::assets::SourceAsset>,
+        asset: &super::runtime::GeneratedAsset,
+        mesh_artifact: OutputArtifact,
+        extra_artifacts: Vec<OutputArtifact>,
+        ancestor_asset_ids: Vec<String>,
+        engine_manifest: Option<&super::engines::EngineManifest>,
+    ) -> Result<Self, String> {
+        if !is_valid_uuid(job_id) {
+            return Err(format!("Invalid assetId: '{job_id}'"));
+        }
+
+        let created_at = normalize_timestamp(&asset.generated_at);
+        let metrics = asset.metrics.as_ref();
+
+        let device = metrics
+            .and_then(|m| m.get("device"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("cpu")
+            .to_string();
+
+        let backend = metrics
+            .and_then(|m| m.get("backend"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| match device.as_str() {
+                "mps" => "Metal".into(),
+                "cuda" => "CUDA".into(),
+                "vulkan" => "Vulkan".into(),
+                "directml" => "DirectML".into(),
+                "winml" => "WinML".into(),
+                _ => "CPU".into(),
+            });
+
+        let engine_revision = metrics
+            .and_then(|m| m.get("engineRevision").or_else(|| m.get("modelRevision")))
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .or_else(|| engine_manifest.and_then(|m| m.engine_revision.clone()));
+
+        let mut model_weight_hashes = BTreeMap::new();
+        if let Some(download) = engine_manifest.and_then(|m| m.model_download.as_ref()) {
+            for artifact in &download.artifacts {
+                if let Some(ref sha) = artifact.sha256 {
+                    if is_valid_sha256(sha) {
+                        model_weight_hashes.insert(artifact.filename.clone(), sha.clone());
+                    }
+                }
+            }
+        }
+
+        let runtime_version = metrics
+            .and_then(|m| m.get("runtime"))
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .or_else(|| {
+                metrics
+                    .and_then(|m| m.get("torchVersion"))
+                    .and_then(|v| v.as_str())
+                    .map(|t| format!("pytorch-{t}"))
+            });
+
+        let driver_version = metrics
+            .and_then(|m| m.get("driverVersion"))
+            .and_then(|v| v.as_str())
+            .map(String::from);
+
+        let quality = match request.geometry {
+            super::runtime::GeometryQuality::Draft => "draft",
+            super::runtime::GeometryQuality::Balanced => "balanced",
+            super::runtime::GeometryQuality::High => "high",
+        };
+
+        let mut extra = BTreeMap::new();
+        extra.insert(
+            "background".into(),
+            serde_json::json!(match request.background {
+                super::runtime::BackgroundMode::Auto => "auto",
+                super::runtime::BackgroundMode::Keep => "keep",
+            }),
+        );
+        if let Some(wf) = request.workflow {
+            extra.insert("workflow".into(), serde_json::json!(wf.as_str()));
+        }
+        if let Some(secs) = metrics
+            .and_then(|m| m.get("totalSeconds"))
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+        {
+            extra.insert("totalSeconds".into(), serde_json::json!(secs));
+        }
+
+        let raw_vertices = metrics
+            .and_then(|m| m.get("vertices"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let raw_faces = metrics
+            .and_then(|m| m.get("faces"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let (vertex_count, face_count) = if raw_faces > 0 && raw_vertices < 3 {
+            (0, 0)
+        } else {
+            (raw_vertices, raw_faces)
+        };
+
+        let component_count = metrics
+            .and_then(|m| m.get("meshQuality"))
+            .and_then(|mq| mq.get("components"))
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32);
+        let watertight = metrics
+            .and_then(|m| m.get("meshQuality"))
+            .and_then(|mq| mq.get("watertight"))
+            .and_then(|v| v.as_bool());
+
+        let bounding_box = metrics
+            .and_then(|m| m.get("bounds"))
+            .and_then(|b| serde_json::from_value::<BoundingBox>(b.clone()).ok())
+            .filter(|bb| bb.validate().is_ok())
+            .unwrap_or_else(|| BoundingBox::new([-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]));
+
+        let mut channels: Vec<ManifestMaterialChannel> = metrics
+            .and_then(|m| m.get("channels"))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.as_str())
+                    .filter_map(|s| {
+                        serde_json::from_value(serde_json::Value::String(s.into())).ok()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if channels.is_empty() {
+            if let Some(tex_res) = metrics
+                .and_then(|m| m.get("textureResolution"))
+                .and_then(|v| v.as_str())
+            {
+                channels = match tex_res {
+                    "1k" | "2k" => vec![ManifestMaterialChannel::DiffuseTexture],
+                    _ => vec![ManifestMaterialChannel::VertexColor],
+                };
+            } else if let Some(em) = engine_manifest {
+                channels = em
+                    .material_capabilities
+                    .channels
+                    .iter()
+                    .map(|c| match c {
+                        super::engines::MaterialChannel::VertexColor => {
+                            ManifestMaterialChannel::VertexColor
+                        }
+                        super::engines::MaterialChannel::DiffuseColor => {
+                            ManifestMaterialChannel::DiffuseColor
+                        }
+                        super::engines::MaterialChannel::Normal => ManifestMaterialChannel::Normal,
+                        super::engines::MaterialChannel::Roughness => {
+                            ManifestMaterialChannel::Roughness
+                        }
+                        super::engines::MaterialChannel::Metallic => {
+                            ManifestMaterialChannel::Metallic
+                        }
+                        super::engines::MaterialChannel::AmbientOcclusion => {
+                            ManifestMaterialChannel::AmbientOcclusion
+                        }
+                        super::engines::MaterialChannel::Emissive => {
+                            ManifestMaterialChannel::Emissive
+                        }
+                    })
+                    .collect();
+            }
+        }
+        if channels.is_empty() {
+            channels.push(ManifestMaterialChannel::VertexColor);
+        }
+
+        let texture_res = metrics
+            .and_then(|m| m.get("textureResolution"))
+            .and_then(|v| v.as_str());
+        let (texture_width, texture_height) = match (
+            metrics
+                .and_then(|m| m.get("textureWidth"))
+                .and_then(|v| v.as_u64())
+                .map(|v| v as u32)
+                .filter(|&v| v > 0),
+            metrics
+                .and_then(|m| m.get("textureHeight"))
+                .and_then(|v| v.as_u64())
+                .map(|v| v as u32)
+                .filter(|&v| v > 0),
+        ) {
+            (Some(w), Some(h)) => (Some(w), Some(h)),
+            _ => match metrics
+                .and_then(|m| m.get("atlasSize"))
+                .and_then(|v| v.as_u64())
+                .map(|v| v as u32)
+                .filter(|&v| v > 0)
+            {
+                Some(sz) => (Some(sz), Some(sz)),
+                None => match texture_res {
+                    Some("1k") => (Some(1024), Some(1024)),
+                    Some("2k") => (Some(2048), Some(2048)),
+                    _ => (None, None),
+                },
+            },
+        };
+
+        let has_full_pbr = channels.iter().any(|c| {
+            matches!(
+                c,
+                ManifestMaterialChannel::DiffuseTexture
+                    | ManifestMaterialChannel::DiffuseColor
+                    | ManifestMaterialChannel::VertexColor
+            )
+        }) && channels
+            .iter()
+            .any(|c| matches!(c, ManifestMaterialChannel::Normal))
+            && channels
+                .iter()
+                .any(|c| matches!(c, ManifestMaterialChannel::Roughness))
+            && channels
+                .iter()
+                .any(|c| matches!(c, ManifestMaterialChannel::Metallic));
+
+        let claims_pbr = metrics
+            .and_then(|m| m.get("pbr"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or_else(|| engine_manifest.is_some_and(|m| m.material_capabilities.claims_pbr));
+
+        let mut artifacts = vec![mesh_artifact];
+        for extra_art in extra_artifacts {
+            if !artifacts.iter().any(|a| a.path == extra_art.path) {
+                artifacts.push(extra_art);
+            }
+        }
+
+        let parent_asset_version = request
+            .parent_asset_id
+            .as_ref()
+            .map(|_| ancestor_asset_ids.len() as u32);
+        let operation = if request.parent_asset_id.is_some() {
+            AssetOperation::Refine
+        } else {
+            AssetOperation::Generate
+        };
+
+        let manifest = Self {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            asset_id: job_id.to_string(),
+            created_at,
+            source_inputs: SourceInputs {
+                source_image_id: source
+                    .map(|s| s.id.clone())
+                    .or_else(|| request.source_id.clone()),
+                source_image_sha256: source.map(|s| s.sha256.clone()),
+                mask_id: None,
+                mask_sha256: request.mask_sha256.clone(),
+                workflow: request.workflow,
+                original_prompt: request.original_prompt.clone(),
+                composed_prompt: request.composed_prompt.clone(),
+                prompt_template: request.prompt_template.clone(),
+            },
+            provenance: EngineProvenance {
+                engine_id: request.engine_id.clone(),
+                engine_revision,
+                model_weight_hashes,
+                runtime_version,
+                backend,
+                device,
+                driver_version,
+            },
+            parameters: GenerationParameters {
+                quality: Some(quality.into()),
+                seed: Some(asset.seed),
+                resolution: request
+                    .refinement
+                    .as_ref()
+                    .map(|r| r.resolution)
+                    .or_else(|| {
+                        metrics
+                            .and_then(|m| m.get("resolution"))
+                            .and_then(|v| v.as_u64())
+                            .map(|v| v as u32)
+                            .filter(|&r| r > 0)
+                    }),
+                density_threshold: request.refinement.as_ref().map(|r| r.density_threshold),
+                smoothing_iterations: request.refinement.as_ref().map(|r| r.smoothing_iterations),
+                remove_small_components: request
+                    .refinement
+                    .as_ref()
+                    .map(|r| r.remove_small_components),
+                target_face_count: request
+                    .refinement
+                    .as_ref()
+                    .and_then(|r| r.target_face_count)
+                    .or_else(|| {
+                        metrics
+                            .and_then(|m| m.get("targetFaceCount"))
+                            .and_then(|v| v.as_u64())
+                            .map(|v| v as u32)
+                            .filter(|&f| f > 0)
+                    }),
+                extra,
+            },
+            lineage: AssetLineage {
+                parent_asset_id: request.parent_asset_id.clone(),
+                parent_asset_version,
+                operation,
+                ancestor_asset_ids,
+            },
+            geometry: GeometryInventory {
+                vertex_count,
+                face_count,
+                component_count,
+                watertight,
+                bounding_box,
+                coordinate_system: CoordinateSystem::GltfYUp,
+                unit: PhysicalUnit::Meters,
+            },
+            materials: MaterialInventory {
+                channels,
+                texture_width,
+                texture_height,
+                texture_color_space: if texture_width.is_some() {
+                    Some(TextureColorSpace::Srgb)
+                } else {
+                    None
+                },
+                pbr: claims_pbr && has_full_pbr,
+                unknown_channels: Vec::new(),
+            },
+            artifacts,
+            warnings: Vec::new(),
+        };
+
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
     /// Migration policy: synthesize a valid `AssetManifest` from legacy v1 unmanifested metrics.
     ///
     /// Preserves existing metrics, populates geometry, material, and provenance defaults,
@@ -570,14 +934,7 @@ impl AssetManifest {
         }
 
         // Normalize created_at to RFC 3339 if given as epoch milliseconds.
-        let normalized_created_at = if let Ok(epoch_ms) = created_at.parse::<u128>() {
-            let secs = (epoch_ms / 1000) as u64;
-            format_epoch_secs_to_rfc3339(secs)
-        } else if is_valid_rfc3339(created_at) {
-            created_at.to_string()
-        } else {
-            "1970-01-01T00:00:00Z".to_string()
-        };
+        let normalized_created_at = normalize_timestamp(created_at);
 
         let engine_id = metrics
             .get("engine")
@@ -741,6 +1098,18 @@ impl AssetManifest {
             }
         };
 
+        let original_prompt = metrics
+            .get("originalPrompt")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from);
+
+        let composed_prompt = metrics
+            .get("composedPrompt")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from);
+
         let manifest = Self {
             schema_version: CURRENT_SCHEMA_VERSION,
             asset_id: asset_id.to_string(),
@@ -750,8 +1119,10 @@ impl AssetManifest {
                 source_image_sha256,
                 mask_id: None,
                 mask_sha256,
-                original_prompt: None,
-                composed_prompt: None,
+                workflow: None,
+                original_prompt,
+                composed_prompt,
+                prompt_template: None,
             },
             provenance: EngineProvenance {
                 engine_id,
@@ -884,6 +1255,17 @@ pub fn is_valid_rfc3339(timestamp: &str) -> bool {
     false
 }
 
+fn normalize_timestamp(created_at: &str) -> String {
+    if let Ok(epoch_ms) = created_at.parse::<u128>() {
+        let secs = (epoch_ms / 1000) as u64;
+        format_epoch_secs_to_rfc3339(secs)
+    } else if is_valid_rfc3339(created_at) {
+        created_at.to_string()
+    } else {
+        "1970-01-01T00:00:00Z".to_string()
+    }
+}
+
 fn format_epoch_secs_to_rfc3339(epoch_secs: u64) -> String {
     // Days since unix epoch
     let mut days = epoch_secs / 86400;
@@ -952,8 +1334,10 @@ mod tests {
                 ),
                 mask_id: None,
                 mask_sha256: None,
+                workflow: None,
                 original_prompt: None,
                 composed_prompt: None,
+                prompt_template: None,
             },
             provenance: EngineProvenance {
                 engine_id: "triposr".into(),
@@ -1320,5 +1704,134 @@ mod tests {
         assert_eq!(parsed.schema_version, 1);
         assert_eq!(parsed.provenance.engine_id, "triposr");
         assert_eq!(parsed.artifacts.len(), 2);
+    }
+
+    #[test]
+    fn source_inputs_with_prompt_template_validates_and_rejects_image_only() {
+        let mut manifest = valid_test_manifest();
+        manifest.source_inputs.workflow =
+            Some(super::super::engines::PromptWorkflowMode::ImagePrompt);
+        manifest.source_inputs.original_prompt = Some("glazed ceramic owl".into());
+        manifest.source_inputs.composed_prompt = Some(
+            "glazed ceramic owl, Single isolated object, Matte painted ceramic. Avoid: background clutter"
+                .into(),
+        );
+        manifest.source_inputs.prompt_template =
+            Some(super::super::runtime::PromptTemplateSelection {
+                subject: Some("Single isolated object".into()),
+                shape: None,
+                materials: Some("Matte painted ceramic".into()),
+                viewpoint: None,
+                exclusions: vec!["background clutter".into()],
+            });
+
+        let json_str = manifest
+            .to_json()
+            .expect("Prompt manifest should serialize");
+        let parsed = AssetManifest::parse(&json_str).expect("Prompt manifest should parse");
+        assert_eq!(
+            parsed.source_inputs.workflow,
+            Some(super::super::engines::PromptWorkflowMode::ImagePrompt)
+        );
+        assert_eq!(
+            parsed.source_inputs.original_prompt.as_deref(),
+            Some("glazed ceramic owl")
+        );
+        assert_eq!(
+            parsed
+                .source_inputs
+                .prompt_template
+                .as_ref()
+                .and_then(|t| t.materials.as_deref()),
+            Some("Matte painted ceramic")
+        );
+
+        let mut invalid = manifest.clone();
+        invalid.source_inputs.workflow = Some(super::super::engines::PromptWorkflowMode::ImageOnly);
+        assert!(invalid
+            .validate()
+            .unwrap_err()
+            .contains("Image-only workflow cannot record text prompts"));
+    }
+
+    #[test]
+    fn from_completed_job_records_prompt_reproducibility_and_truthful_pbr() {
+        let req = super::super::runtime::GenerationRequest {
+            engine_id: "prompt-engine".into(),
+            image_name: "owl.png".into(),
+            source_id: Some("550e8400-e29b-41d4-a716-446655440001".into()),
+            mask_sha256: None,
+            geometry: super::super::runtime::GeometryQuality::Balanced,
+            background: super::super::runtime::BackgroundMode::Auto,
+            parent_asset_id: None,
+            refinement: None,
+            allow_experimental: true,
+            allow_cpu_fallback: false,
+            workflow: Some(super::super::engines::PromptWorkflowMode::ImagePrompt),
+            original_prompt: Some("ceramic owl".into()),
+            composed_prompt: Some("ceramic owl, Clean closed silhouette".into()),
+            prompt_template: Some(super::super::runtime::PromptTemplateSelection {
+                subject: None,
+                shape: Some("Clean closed silhouette".into()),
+                materials: None,
+                viewpoint: None,
+                exclusions: vec![],
+            }),
+        };
+        let asset = super::super::runtime::GeneratedAsset {
+            id: "550e8400-e29b-41d4-a716-446655440000".into(),
+            seed: 7,
+            generated_at: "1732450000000".into(),
+            simulated: false,
+            metrics: Some(serde_json::json!({
+                "device": "mps",
+                "vertices": 1200,
+                "faces": 2400,
+                "pbr": true,
+                "textureResolution": "1k"
+            })),
+            manifest: None,
+        };
+        let mesh_artifact = OutputArtifact {
+            path: "mesh.glb".into(),
+            mime_type: "model/gltf-binary".into(),
+            byte_length: 4096,
+            sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+        };
+
+        let manifest = AssetManifest::from_completed_job(
+            &asset.id,
+            &req,
+            None,
+            &asset,
+            mesh_artifact,
+            Vec::new(),
+            Vec::new(),
+            None,
+        )
+        .expect("Build manifest from completed job");
+
+        assert_eq!(
+            manifest.source_inputs.workflow,
+            Some(super::super::engines::PromptWorkflowMode::ImagePrompt)
+        );
+        assert_eq!(
+            manifest.source_inputs.original_prompt.as_deref(),
+            Some("ceramic owl")
+        );
+        assert_eq!(
+            manifest.source_inputs.composed_prompt.as_deref(),
+            Some("ceramic owl, Clean closed silhouette")
+        );
+        assert_eq!(
+            manifest
+                .source_inputs
+                .prompt_template
+                .as_ref()
+                .and_then(|t| t.shape.as_deref()),
+            Some("Clean closed silhouette")
+        );
+        // Even if worker metrics claim pbr: true, without normal+roughness+metallic channels it stays false.
+        assert!(!manifest.materials.pbr);
     }
 }

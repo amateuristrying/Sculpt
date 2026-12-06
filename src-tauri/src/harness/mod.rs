@@ -94,12 +94,15 @@ impl JobReservation {
         } else {
             result
         };
-        with_library(&self.library, |library| {
+        let committed = with_library(&self.library, |library| {
             library.finish_job(&self.id, result.clone(), was_cancelled)
         })?;
         self.finalized = true;
         jobs.remove(&self.id);
-        result
+        match committed.asset {
+            Some(asset) if result.is_ok() => Ok(asset),
+            _ => result,
+        }
     }
 }
 
@@ -133,6 +136,16 @@ pub async fn list_generation_jobs(
 ) -> Result<Vec<library::JobRecord>, String> {
     harness
         .library_work(move |library| Ok(library.list_jobs(limit.unwrap_or(50).clamp(1, 100))))
+        .await
+}
+
+#[tauri::command]
+pub async fn read_asset_manifest(
+    harness: State<'_, SculptInferenceHarness>,
+    asset_id: String,
+) -> Result<asset_manifest::AssetManifest, String> {
+    harness
+        .library_work(move |library| library.read_manifest(&asset_id))
         .await
 }
 
