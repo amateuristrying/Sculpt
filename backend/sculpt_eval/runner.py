@@ -31,9 +31,9 @@ def machine_info():
     return data
 
 
-def run(manifest_path, output, quality, masks=None, device='mps', case_ids=None):
-    if device not in {'mps', 'cpu'}:
-        raise ValueError('Evaluation device must be explicit: mps or cpu')
+def run(manifest_path, output, quality, masks=None, device='mps', case_ids=None, engine='triposr', precision=None):
+    if device not in {'mps', 'cpu', 'cuda', 'vulkan'}:
+        raise ValueError('Evaluation device must be explicit: mps, cuda, vulkan, or cpu')
     manifest_path = manifest_path.resolve()
     dataset = load_manifest(manifest_path)
     cases = dataset['cases']
@@ -54,7 +54,9 @@ def run(manifest_path, output, quality, masks=None, device='mps', case_ids=None)
     dirty = subprocess.run(['git', 'status', '--porcelain'], capture_output=True, text=True)
     report = {'schemaVersion': 1, 'dataset': dataset, 'datasetSha256': sha256(manifest_path),
               'createdAt': datetime.datetime.now(datetime.timezone.utc).isoformat(),
-              'engine': 'triposr', 'quality': quality, 'device': device, 'hardware': machine_info(),
+              'engine': engine, 'modelRevision': SPEC.get('modelRevision'),
+              'backend': device, 'precision': precision or ('fp16' if device in {'mps', 'cuda'} else 'fp32'),
+              'quality': quality, 'device': device, 'hardware': machine_info(),
               'selectedCaseIds': [case['id'] for case in cases],
               'codeCommit': git.stdout.strip(), 'codeDirty': bool(dirty.stdout.strip()),
               'runtimeSpec': SPEC, 'results': []}

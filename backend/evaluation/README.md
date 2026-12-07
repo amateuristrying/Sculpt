@@ -12,6 +12,8 @@ The [M4 baseline findings](FINDINGS.md) record 68 actual Metal reconstructions,
 four-view comparisons, numerical results, and visible failure cases.
 The [foreground evaluation](../../docs/foreground-masks.md) records mask-model
 comparisons and corrected-selection reconstruction separately.
+See [Evaluation Corpus & Cross-Engine Benchmark Report](../../docs/evaluation-and-benchmarks.md)
+for the expanded synthetic stress corpus (`edge-fixtures`) and multi-engine `benchmark-report` CLI.
 
 ## Data provenance and licenses
 
