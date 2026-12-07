@@ -2,6 +2,7 @@ pub mod asset_manifest;
 pub mod assets;
 pub mod cache;
 pub mod catalog;
+pub mod diagnostics;
 pub mod engines;
 pub mod exports;
 pub mod hardware;
@@ -52,6 +53,10 @@ impl SculptInferenceHarness {
             .lock()
             .map_err(|_| "Local library unavailable")?;
         guard.as_ref().map(|_| ()).map_err(|e| e.clone())
+    }
+
+    pub fn library_root_path(&self) -> Option<std::path::PathBuf> {
+        self.library_root.clone()
     }
 
     // Filesystem work never blocks Tauri's async executor or the window thread.
@@ -151,6 +156,53 @@ pub async fn read_asset_manifest(
     harness
         .library_work(move |library| library.read_manifest(&asset_id))
         .await
+}
+
+#[tauri::command]
+pub async fn preview_diagnostic_bundle(
+    app: AppHandle,
+    harness: State<'_, SculptInferenceHarness>,
+    options: Option<diagnostics::DiagnosticBundleOptions>,
+) -> Result<diagnostics::DiagnosticBundlePreview, String> {
+    let inputs = diagnostics::collect_inputs(&app, &harness);
+    let opts = options.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        diagnostics::build_diagnostic_bundle(&inputs, &opts)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn export_diagnostic_bundle(
+    app: AppHandle,
+    harness: State<'_, SculptInferenceHarness>,
+    options: Option<diagnostics::DiagnosticBundleOptions>,
+) -> Result<Option<diagnostics::DiagnosticExportResult>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let inputs = diagnostics::collect_inputs(&app, &harness);
+    let opts = options.unwrap_or_default();
+    let app_for_dialog = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let preview = diagnostics::build_diagnostic_bundle(&inputs, &opts)?;
+        let selected = app_for_dialog
+            .dialog()
+            .file()
+            .set_title("Save diagnostic bundle")
+            .set_file_name(&preview.suggested_filename)
+            .add_filter("Diagnostic archive", &["zip"])
+            .blocking_save_file();
+        let Some(selected) = selected else {
+            return Ok(None);
+        };
+        let mut path = selected.into_path().map_err(|e| e.to_string())?;
+        if path.extension().is_none() {
+            path.set_extension("zip");
+        }
+        diagnostics::write_diagnostic_zip(&path, &preview).map(Some)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

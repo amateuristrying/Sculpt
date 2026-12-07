@@ -285,3 +285,24 @@
 .asset-lineage-row dd { text-align: right; }
 .asset-lineage-controls { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .asset-lineage-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.diagnostics-modal { display: flex; flex-direction: column; gap: 14px; }
+.diagnostics-grid { display: grid; grid-template-columns: 270px 1fr; gap: 16px; min-height: 300px; }
+.diagnostics-controls { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border); border-radius: 10px; padding: 12px; background: var(--surface-soft); }
+.diag-check { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text); cursor: pointer; }
+.diag-redact-input-row { display: flex; gap: 6px; }
+.diag-redact-input-row input { flex: 1; min-width: 0; }
+.diag-redact-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.diag-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); font-size: 11px; background: var(--surface); }
+.diag-chip button { border: none; background: transparent; color: inherit; cursor: pointer; padding: 0; display: inline-flex; }
+.diag-excluded-list { margin: 0; padding-left: 16px; font-size: 11.5px; color: var(--muted); display: flex; flex-direction: column; gap: 3px; }
+.diagnostics-preview { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--surface-soft); min-width: 0; }
+.diag-preview-header { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+.diag-preview-header small { color: var(--muted); }
+.diag-file-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 10px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.diag-file-tabs button { border: 1px solid var(--border); background: transparent; color: var(--muted); border-radius: 6px; padding: 4px 8px; font-size: 11.5px; cursor: pointer; }
+.diag-file-tabs button.active { color: var(--text); border-color: var(--accent); background: var(--surface-soft); }
+.diag-file-content { margin: 0; padding: 12px; font-size: 11.5px; line-height: 1.5; overflow: auto; max-height: 290px; white-space: pre-wrap; word-break: break-word; }
+.diag-saved-banner { padding: 10px 12px; border-radius: 8px; border: 1px solid rgba(114, 194, 134, 0.4); background: rgba(114, 194, 134, 0.08); font-size: 12.5px; }
+.diag-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+.diag-issue-link { text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+@media (max-width: 760px) { .diagnostics-grid { grid-template-columns: 1fr; } }

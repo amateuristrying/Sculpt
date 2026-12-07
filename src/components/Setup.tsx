@@ -80,7 +80,7 @@ function resourceSummary(engine: EngineProfile): string | null {
   return parts.length ? parts.join(' · ') : null;
 }
 
-export default function Setup({ hardware, engines, selectedEngine, task = 'image_to_3d', onSelectTask, onSelect, onContinue, error, onRetry, backend, runtimeSetup, cpuConfirmed = false, onConfirmCpu }: {
+export default function Setup({ hardware, engines, selectedEngine, task = 'image_to_3d', onSelectTask, onSelect, onContinue, error, onRetry, backend, runtimeSetup, cpuConfirmed = false, onConfirmCpu, onOpenDiagnostics }: {
   hardware: HardwareProfile | null;
   backend: BackendStatus | null;
   runtimeSetup: RuntimeSetupProps;
@@ -94,6 +94,7 @@ export default function Setup({ hardware, engines, selectedEngine, task = 'image
   onRetry: () => void;
   cpuConfirmed?: boolean;
   onConfirmCpu?: (confirmed: boolean) => void;
+  onOpenDiagnostics?: () => void;
 }) {
   const metal = hardware?.computeBackends.some((backend) => backend.toLowerCase().includes('metal'));
   const gpuBackendDetected = !!hardware?.computeBackends.some((item) => item !== 'CPU');
@@ -216,7 +217,7 @@ export default function Setup({ hardware, engines, selectedEngine, task = 'image
       </div>
       <div className="setup-bottom"><div><ShieldCheck size={19} /><p><strong>Your hardware. Your files. Your inference.</strong><span>No uploads. No cloud credits. Just your creative process.</span></p></div><button className="primary-button setup-continue" onClick={onContinue} disabled={!hardware || !selectedEngine || (needsCpuConfirm && !cpuConfirmed)}>Open Sculpt <ArrowRight size={16} /></button></div>
     </div>
-    <footer className="setup-footer"><span><LockKeyhole size={12} /> PRIVATE BY DESIGN</span><span>IMAGE <ChevronRight size={11} /> GEOMETRY <ChevronRight size={11} /> REFINE <ChevronRight size={11} /> EXPORT</span><span>MADE FOR WHAT’S NEXT</span></footer>
+    <footer className="setup-footer"><span><LockKeyhole size={12} /> PRIVATE BY DESIGN</span><span>IMAGE <ChevronRight size={11} /> GEOMETRY <ChevronRight size={11} /> REFINE <ChevronRight size={11} /> EXPORT</span>{onOpenDiagnostics ? <button type="button" className="text-button" onClick={onOpenDiagnostics}>Diagnostics &amp; support</button> : <span>MADE FOR WHAT’S NEXT</span>}</footer>
   </main>;
 }
 

@@ -104,6 +104,8 @@ pub fn run() {
             harness::verify_library_integrity,
             harness::open_library_folder,
             harness::backup_library,
+            harness::preview_diagnostic_bundle,
+            harness::export_diagnostic_bundle,
             harness::assets::import_source,
             harness::assets::read_source,
             harness::assets::read_generated_asset,

@@ -811,6 +811,45 @@ export interface LibraryBackupResult {
   integrityWarnings: string[]
 }
 
+export interface DiagnosticBundleOptions {
+  includeAppInfo: boolean
+  includeHardware: boolean
+  includeEngines: boolean
+  includeLibrarySummary: boolean
+  includeLogs: boolean
+  redactPaths: boolean
+  redactSecrets: boolean
+  customRedactions: string[]
+}
+
+export interface DiagnosticBundleFile {
+  path: string
+  sizeBytes: number
+  redactedCount: number
+  content: string
+}
+
+export interface DiagnosticBundlePreview {
+  bundleVersion: number
+  suggestedFilename: string
+  generatedAtMs: number
+  githubIssuesUrl: string
+  autoUpload: boolean
+  excludedByDefault: string[]
+  totalRedactions: number
+  totalBytes: number
+  files: DiagnosticBundleFile[]
+}
+
+export interface DiagnosticExportResult {
+  savedPath?: string | null
+  suggestedFilename: string
+  fileCount: number
+  totalBytes: number
+  totalRedactions: number
+  sha256: string
+}
+
 export interface SculptHarness {
   prepareMask(sourceId: string, background: 'auto' | 'keep', onProgress: (value: GenerationProgress) => void, signal?: AbortSignal): Promise<MaskPreview>
   saveMask(sourceId: string, dataUrl: string, options?: { parentSha256?: string | null; background?: 'auto' | 'keep' }): Promise<MaskPreview>
@@ -834,6 +873,8 @@ export interface SculptHarness {
   verifyLibraryIntegrity(): Promise<LibraryIntegrityReport>
   openLibraryFolder(): Promise<string>
   backupLibrary(): Promise<LibraryBackupResult | null>
+  previewDiagnosticBundle(options?: Partial<DiagnosticBundleOptions>): Promise<DiagnosticBundlePreview>
+  exportDiagnosticBundle(options?: Partial<DiagnosticBundleOptions>): Promise<DiagnosticExportResult | null>
   inspectMeshHealth(assetId: string): Promise<MeshHealthReport>
   inspectExportAsset(assetId: string, defaultName?: string): Promise<ExportAssetInspection>
   previewRefinement(parentAssetId: string, settings: RefinementSettings): Promise<RefinementPreview>

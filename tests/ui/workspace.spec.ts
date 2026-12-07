@@ -436,6 +436,48 @@ async function nativeBridge(page: Page, installed: boolean) {
               libraryJsonSha256: 'a'.repeat(64),
               integrityWarnings: [],
             }
+          case 'preview_diagnostic_bundle': {
+            const opts = args?.options ?? {}
+            const custom = Array.isArray(opts.customRedactions) ? opts.customRedactions : []
+            return {
+              bundleVersion: 1,
+              suggestedFilename: 'sculpt-diagnostics-123.zip',
+              generatedAtMs: 123,
+              githubIssuesUrl: 'https://github.com/amateuristrying/Sculpt/issues/new',
+              autoUpload: false,
+              excludedByDefault: [
+                'Source images (library/sources/)',
+                'Foreground masks (library/masks/)',
+                'User prompts and prompt template text',
+                '3D meshes (GLB/OBJ/STL) and scene caches',
+              ],
+              totalRedactions: 2 + custom.length,
+              totalBytes: 420,
+              files: [
+                {
+                  path: 'manifest.json',
+                  sizeBytes: 120,
+                  redactedCount: 0,
+                  content: `{\n  "autoUpload": false,\n  "bundleVersion": 1,\n  "customRedactions": ${JSON.stringify(custom)}\n}\n`,
+                },
+                {
+                  path: 'logs/sculpt.log',
+                  sizeBytes: 300,
+                  redactedCount: 2,
+                  content: '[100] [INFO] [shell] Path <USER_HOME>/Sculpt token=<REDACTED>\n',
+                },
+              ],
+            }
+          }
+          case 'export_diagnostic_bundle':
+            return {
+              savedPath: '/test/sculpt-diagnostics-123.zip',
+              suggestedFilename: 'sculpt-diagnostics-123.zip',
+              fileCount: 2,
+              totalBytes: 512,
+              totalRedactions: 2,
+              sha256: 'deadbeef'.repeat(8),
+            }
           default: throw new Error(`Unexpected IPC command: ${command}`)
         }
       },
@@ -1575,7 +1617,7 @@ test('optional upstream model download displays host/revision/size/licence and s
     const host = window as any
     host.isTauri = true
     const callbacks = new Map<number, (event: any) => void>(), events = new Map<string, number>()
-    let next = 1, optState: 'not_installed' | 'installed' | 'repair_required' = 'not_installed', cancel = false
+    let next = 1, optState: 'not_installed' | 'installed' | 'repair_required' = 'not_installed', cancel = false, installAttempt = 0
     const emit = (name: string, payload: any) => callbacks.get(events.get(name)!)?.({ event: name, payload })
     host.__sculptOptCalls = [] as string[]
     host.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_: string, id: number) => callbacks.delete(id) }
@@ -1653,9 +1695,11 @@ test('optional upstream model download displays host/revision/size/licence and s
           case 'install_engine_models': {
             if (!args.userInitiated) throw new Error('Expected userInitiated=true')
             cancel = false
+            installAttempt++
             emit('sculpt://setup-progress', { jobId: args.jobId, stage: 'models', progress: 40, message: 'Downloading weights from huggingface.co (upstream-lab/opt-3d)' })
-            for (let i = 0; i < 16; i++) {
-              await new Promise(resolve => setTimeout(resolve, 40))
+            const steps = installAttempt === 1 ? 300 : 4
+            for (let i = 0; i < steps; i++) {
+              await new Promise(resolve => setTimeout(resolve, 50))
               if (cancel) throw new Error('Model download cancelled. Partial files are preserved for resume.')
             }
             optState = 'installed'
@@ -2409,4 +2453,49 @@ test('library shows version lineage, interrupted-job recovery, integrity verific
   await page.getByRole('button', { name: /Local library/ }).click()
   await page.getByRole('button', { name: 'Retry source crashed-lamp.png', exact: true }).click()
   await expect(page.getByText('Source restored. You can retry generation.')).toBeVisible()
+})
+
+test('diagnostics modal previews redacted bundle, excludes user content, and links to GitHub Issues without auto-upload', async ({ page }) => {
+  await nativeBridge(page, true)
+
+  const outboundRequests: string[] = []
+  page.on('request', req => {
+    const url = req.url()
+    if (!url.startsWith('http://127.0.0.1:1420') && !url.startsWith('http://localhost:1420') && !url.startsWith('data:') && !url.startsWith('blob:')) {
+      outboundRequests.push(url)
+    }
+  })
+
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Diagnostics & support' }).click()
+
+  const dialog = page.getByRole('dialog', { name: 'Diagnostics & support.' })
+  await expect(dialog).toContainText('zero automatic upload or telemetry')
+  await expect(dialog).toContainText('Source images (library/sources/)')
+  await expect(dialog).toContainText('User prompts and prompt template text')
+
+  // Inspect log tab preview
+  await dialog.getByRole('tab', { name: 'logs/sculpt.log' }).click()
+  await expect(dialog.locator('.diag-file-content')).toContainText('<USER_HOME>/Sculpt')
+  await expect(dialog.locator('.diag-file-content')).toContainText('<REDACTED>')
+
+  // Add custom redaction term and verify IPC receives it
+  await dialog.getByLabel('Additional terms to redact').fill('MyStudioHost')
+  await dialog.getByRole('button', { name: 'Add', exact: true }).click()
+  await expect(dialog).toContainText('MyStudioHost')
+
+  // Save bundle locally via native command
+  await dialog.getByRole('button', { name: 'Save diagnostic bundle (.zip)' }).click()
+  await expect(dialog).toContainText('Diagnostic archive saved locally')
+  await expect(dialog).toContainText('/test/sculpt-diagnostics-123.zip')
+
+  // GitHub Issues link is external, manual-only, never auto-submits
+  const issueLink = dialog.getByRole('link', { name: /Open GitHub Issues/ })
+  await expect(issueLink).toHaveAttribute('href', 'https://github.com/amateuristrying/Sculpt/issues/new')
+  await expect(issueLink).toHaveAttribute('target', '_blank')
+
+  const exportCalls = await page.evaluate(() => (window as any).__sculptTest.calls.filter((c: any) => c.command === 'export_diagnostic_bundle'))
+  expect(exportCalls).toHaveLength(1)
+  expect(exportCalls[0].args.options.customRedactions).toContain('MyStudioHost')
+  expect(outboundRequests).toEqual([])
 })

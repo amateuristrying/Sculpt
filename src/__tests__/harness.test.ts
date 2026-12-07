@@ -1253,4 +1253,56 @@ describe('versioned library lineage, integrity, and backup bridge', () => {
     expect((await backupLibrary())?.verifiedOk).toBe(true)
     expect(invoke).toHaveBeenCalledWith('backup_library')
   })
+
+  it('previews and redacts diagnostic bundles without telemetry or auto-upload', async () => {
+    const { applyPreviewRedactions, previewDiagnosticBundle, exportDiagnosticBundle } = await import('../harness')
+
+    const redacted = applyPreviewRedactions(
+      'C:\\Users\\Alice\\Documents\\secret-project hf_secret12345678 Bearer tok99 custom_word',
+      {
+        includeAppInfo: true,
+        includeHardware: true,
+        includeEngines: true,
+        includeLibrarySummary: true,
+        includeLogs: true,
+        redactPaths: true,
+        redactSecrets: true,
+        customRedactions: ['custom_word'],
+      },
+    )
+    expect(redacted.text).not.toContain('Alice')
+    expect(redacted.text).not.toContain('hf_secret12345678')
+    expect(redacted.text).not.toContain('tok99')
+    expect(redacted.text).not.toContain('custom_word')
+    expect(redacted.count).toBe(4)
+
+    const preview = await previewDiagnosticBundle({ includeHardware: false, customRedactions: ['preview'] })
+    expect(preview.autoUpload).toBe(false)
+    expect(preview.githubIssuesUrl).toBe('https://github.com/amateuristrying/Sculpt/issues/new')
+    expect(preview.excludedByDefault.some(x => x.includes('Source images'))).toBe(true)
+    expect(preview.files.map(f => f.path)).toEqual([
+      'manifest.json',
+      'app-environment.json',
+      'engine-catalog.json',
+      'library-summary.json',
+      'logs/sculpt.log',
+    ])
+
+    await expect(exportDiagnosticBundle()).rejects.toThrow(/desktop/)
+
+    vi.mocked(isTauri).mockReturnValue(true)
+    vi.mocked(invoke).mockResolvedValueOnce({
+      savedPath: 'D:\\Diagnostics\\sculpt-diagnostics.zip',
+      suggestedFilename: 'sculpt-diagnostics.zip',
+      fileCount: 5,
+      totalBytes: 2048,
+      totalRedactions: 2,
+      sha256: 'a'.repeat(64),
+    })
+    const exported = await exportDiagnosticBundle({ includeLogs: false })
+    expect(exported?.savedPath).toContain('sculpt-diagnostics.zip')
+    expect(invoke).toHaveBeenCalledWith('export_diagnostic_bundle', expect.objectContaining({
+      options: expect.objectContaining({ includeLogs: false, redactPaths: true, redactSecrets: true }),
+    }))
+  })
 })

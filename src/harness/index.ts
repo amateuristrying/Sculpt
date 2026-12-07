@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import triposrDescriptor from '../../backend/engines/triposr.json'
 import trellis2Descriptor from '../../backend/engines/trellis2.json'
 import trellisCppDescriptor from '../../backend/engines/trellis-cpp.json'
-import type { AssetManifest, ExportAssetInspection, LibraryBackupResult, LibraryInfo, LibraryIntegrityReport, MaskPreview, MaskVersion, MeshHealthReport, ObjExportOptions, ObjExportResult, RefinementPreview, RefinementSettings, StlExportOptions, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, GenerationTask, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus, ModelInstallStatus, PromptCapabilities } from './types'
+import type { AssetManifest, DiagnosticBundleFile, DiagnosticBundleOptions, DiagnosticBundlePreview, DiagnosticExportResult, ExportAssetInspection, LibraryBackupResult, LibraryInfo, LibraryIntegrityReport, MaskPreview, MaskVersion, MeshHealthReport, ObjExportOptions, ObjExportResult, RefinementPreview, RefinementSettings, StlExportOptions, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, GenerationTask, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus, ModelInstallStatus, PromptCapabilities } from './types'
 
 export type * from './types'
 
@@ -640,4 +640,103 @@ export async function backupLibrary(): Promise<LibraryBackupResult | null> {
   return invoke<LibraryBackupResult | null>('backup_library')
 }
 
-export const sculptHarness: SculptHarness = { prepareMask, saveMask, readMask, listMasks, detectHardware, getEngines, backendStatus, installRuntime, repairRuntime, uninstallRuntime, modelStatus, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, readAssetManifest, getLibraryInfo, verifyLibraryIntegrity, openLibraryFolder, backupLibrary, inspectMeshHealth, inspectExportAsset, previewRefinement, readSource, listGenerationJobs, generate, refine, saveGeneratedGlb, saveGeneratedObj, saveGeneratedStl, saveGlb }
+const DEFAULT_DIAGNOSTIC_OPTIONS: DiagnosticBundleOptions = {
+  includeAppInfo: true,
+  includeHardware: true,
+  includeEngines: true,
+  includeLibrarySummary: true,
+  includeLogs: true,
+  redactPaths: true,
+  redactSecrets: true,
+  customRedactions: [],
+}
+
+export function applyPreviewRedactions(text: string, options: DiagnosticBundleOptions): { text: string; count: number } {
+  let out = text
+  let count = 0
+  if (options.redactPaths) {
+    for (const pattern of [/[A-Za-z]:\\Users\\[^\s\\/"']+/g, /\/Users\/[^\s/"']+/g, /\/home\/[^\s/"']+/g]) {
+      out = out.replace(pattern, () => { count += 1; return '<USER_HOME>' })
+    }
+  }
+  if (options.redactSecrets) {
+    for (const pattern of [/\bhf_[A-Za-z0-9_-]{8,}\b/g, /\bgh[pous]_[A-Za-z0-9]{8,}\b/g, /\bsk-[A-Za-z0-9_-]{8,}\b/g]) {
+      out = out.replace(pattern, () => { count += 1; return '<REDACTED_TOKEN>' })
+    }
+    out = out.replace(/(Bearer|Basic)\s+[^\s"']+/g, (_m, scheme: string) => { count += 1; return `${scheme} <REDACTED>` })
+  }
+  for (const term of options.customRedactions) {
+    const trimmed = term.trim()
+    if (!trimmed) continue
+    const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    out = out.replace(new RegExp(escaped, 'gi'), () => { count += 1; return '<REDACTED_CUSTOM>' })
+  }
+  return { text: out, count }
+}
+
+export async function previewDiagnosticBundle(partial?: Partial<DiagnosticBundleOptions>): Promise<DiagnosticBundlePreview> {
+  const opts: DiagnosticBundleOptions = { ...DEFAULT_DIAGNOSTIC_OPTIONS, ...partial, customRedactions: partial?.customRedactions ?? [] }
+  if (isTauri()) {
+    return invoke<DiagnosticBundlePreview>('preview_diagnostic_bundle', { options: opts })
+  }
+  const now = Date.now()
+  const rawFiles: [string, string][] = []
+  if (opts.includeAppInfo) {
+    rawFiles.push(['app-environment.json', `${JSON.stringify({ app: 'Sculpt', version: '0.1.0', mode: 'browser-preview' }, null, 2)}\n`])
+  }
+  if (opts.includeHardware) {
+    const hw = await detectHardware()
+    rawFiles.push(['hardware-profile.json', `${JSON.stringify(hw, null, 2)}\n`])
+  }
+  if (opts.includeEngines) {
+    const hw = await detectHardware()
+    const engines = await getEngines(hw)
+    rawFiles.push(['engine-catalog.json', `${JSON.stringify(engines.map(e => ({ id: e.id, name: e.name, compatibility: e.compatibility, installState: e.installState })), null, 2)}\n`])
+  }
+  if (opts.includeLibrarySummary) {
+    rawFiles.push(['library-summary.json', `${JSON.stringify({ schemaVersion: 3, libraryStatus: 'preview', totalJobs: 0, sourceImagesIncluded: false, masksIncluded: false, promptsIncluded: false, meshesIncluded: false }, null, 2)}\n`])
+  }
+  if (opts.includeLogs) {
+    rawFiles.push(['logs/sculpt.log', '[preview] [INFO] [shell] Browser preview session (native logs available in desktop app)\n'])
+  }
+  let totalRedactions = 0
+  let totalBytes = 0
+  const files: DiagnosticBundleFile[] = rawFiles.map(([path, raw]) => {
+    const { text, count } = applyPreviewRedactions(raw, opts)
+    totalRedactions += count
+    totalBytes += text.length
+    return { path, sizeBytes: text.length, redactedCount: count, content: text }
+  })
+  const excludedByDefault = [
+    'Source images (library/sources/)',
+    'Foreground masks (library/masks/)',
+    'User prompts and prompt template text',
+    '3D meshes (GLB/OBJ/STL) and scene caches',
+    'Credentials, tokens, .env files, and license keys',
+    'Personal home/user directory paths (redacted by default)',
+  ]
+  const manifestContent = `${JSON.stringify({ bundleVersion: 1, generatedAtMs: now, autoUpload: false, githubIssuesUrl: 'https://github.com/amateuristrying/Sculpt/issues/new', excludedByDefault, options: opts }, null, 2)}\n`
+  const manifestRedacted = applyPreviewRedactions(manifestContent, opts)
+  totalRedactions += manifestRedacted.count
+  totalBytes += manifestRedacted.text.length
+  files.unshift({ path: 'manifest.json', sizeBytes: manifestRedacted.text.length, redactedCount: manifestRedacted.count, content: manifestRedacted.text })
+  return {
+    bundleVersion: 1,
+    suggestedFilename: `sculpt-diagnostics-${now}.zip`,
+    generatedAtMs: now,
+    githubIssuesUrl: 'https://github.com/amateuristrying/Sculpt/issues/new',
+    autoUpload: false,
+    excludedByDefault,
+    totalRedactions,
+    totalBytes,
+    files,
+  }
+}
+
+export async function exportDiagnosticBundle(partial?: Partial<DiagnosticBundleOptions>): Promise<DiagnosticExportResult | null> {
+  const opts: DiagnosticBundleOptions = { ...DEFAULT_DIAGNOSTIC_OPTIONS, ...partial, customRedactions: partial?.customRedactions ?? [] }
+  if (!isTauri()) throw new Error('Saving a diagnostic archive requires the Sculpt desktop app')
+  return invoke<DiagnosticExportResult | null>('export_diagnostic_bundle', { options: opts })
+}
+
+export const sculptHarness: SculptHarness = { prepareMask, saveMask, readMask, listMasks, detectHardware, getEngines, backendStatus, installRuntime, repairRuntime, uninstallRuntime, modelStatus, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, readAssetManifest, getLibraryInfo, verifyLibraryIntegrity, openLibraryFolder, backupLibrary, previewDiagnosticBundle, exportDiagnosticBundle, inspectMeshHealth, inspectExportAsset, previewRefinement, readSource, listGenerationJobs, generate, refine, saveGeneratedGlb, saveGeneratedObj, saveGeneratedStl, saveGlb }
