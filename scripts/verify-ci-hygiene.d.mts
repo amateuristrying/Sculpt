@@ -33,4 +33,12 @@ export function verifyArtifactDirectory(
   matchedArtifacts: Array<{ relativePath: string; fileName: string; bytes: number; sha256: string }>
   checksumManifest: string | null
 }
+export function validateSecurityAndSupplyChain(rootDir?: string): {
+  licensePreserved: boolean
+  uiOutboundCalls: number
+  cspLocked: boolean
+  capabilitiesMinimal: boolean
+  sbomComponentCount: number
+  engineCount: number
+}
 export function runCiHygiene(argv?: string[], rootDir?: string): Record<string, unknown>

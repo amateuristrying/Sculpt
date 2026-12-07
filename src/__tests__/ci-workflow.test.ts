@@ -9,9 +9,11 @@ import {
   scanPublicFilesForLeaks,
   validateCiWorkflow,
   validateGitignore,
+  validateSecurityAndSupplyChain,
   validateTauriBundleConfigs,
   verifyArtifactDirectory,
 } from '../../scripts/verify-ci-hygiene.mjs'
+import { buildSbomDocument, parsePythonLock } from '../../scripts/generate-sbom.mjs'
 
 const REPO_ROOT = resolve(import.meta.dirname, '../..')
 const PRIVATE_PLANNING_DIR = ['.', 'agents'].join('')
@@ -180,5 +182,22 @@ describe('CI workflow, privacy hygiene, and candidate artifact checks', () => {
     } finally {
       rmSync(tempDir, { recursive: true, force: true })
     }
+  })
+
+  it('verifies security supply chain, zero UI outbound network calls, and offline CycloneDX SBOM generation', () => {
+    const sec = validateSecurityAndSupplyChain(REPO_ROOT)
+    expect(sec.licensePreserved).toBe(true)
+    expect(sec.uiOutboundCalls).toBe(0)
+    expect(sec.cspLocked).toBe(true)
+    expect(sec.capabilitiesMinimal).toBe(true)
+    expect(sec.sbomComponentCount).toBeGreaterThan(50)
+    expect(sec.engineCount).toBeGreaterThanOrEqual(3)
+
+    const sbom = buildSbomDocument(REPO_ROOT)
+    expect(sbom.bomFormat).toBe('CycloneDX')
+    expect(sbom.specVersion).toBe('1.5')
+    expect(sbom.engines.map((e: { id: string }) => e.id)).toEqual(['trellis-cpp', 'trellis-2', 'triposr'])
+
+    expect(() => parsePythonLock('requests==2.32.3\n', { requireHashes: true })).toThrow(/missing SHA-256 hashes/)
   })
 })

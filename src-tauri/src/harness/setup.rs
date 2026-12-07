@@ -171,19 +171,26 @@ pub fn resolve_uv(tools_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Validates archive entry paths to prevent directory traversal or absolute-path overwrites.
+/// Validates archive entry paths to prevent directory traversal, symlinks, control chars, or absolute-path overwrites.
 pub fn validate_archive_entries<S: AsRef<str>>(entries: &[S]) -> Result<(), String> {
     for entry in entries {
         let entry_str = entry.as_ref().trim();
         if entry_str.is_empty() {
             continue;
         }
+        if entry_str.chars().any(char::is_control) {
+            return Err(format!(
+                "Unsafe archive path (control characters): {entry_str}"
+            ));
+        }
         let path = Path::new(entry_str);
         if path.is_absolute() || entry_str.starts_with('/') || entry_str.starts_with('\\') {
             return Err(format!("Unsafe archive path (absolute path): {entry_str}"));
         }
-        if entry_str.len() >= 2 && entry_str.as_bytes()[1] == b':' {
-            return Err(format!("Unsafe archive path (drive prefix): {entry_str}"));
+        if entry_str.contains(':') {
+            return Err(format!(
+                "Unsafe archive path (drive/ADS prefix): {entry_str}"
+            ));
         }
         for component in path.components() {
             match component {
@@ -199,6 +206,53 @@ pub fn validate_archive_entries<S: AsRef<str>>(entries: &[S]) -> Result<(), Stri
                 }
                 std::path::Component::CurDir | std::path::Component::Normal(_) => {}
             }
+        }
+    }
+    Ok(())
+}
+
+fn verify_extracted_uv_binary(path: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("Runtime manager binary metadata check failed: {e}"))?;
+    if meta.is_symlink() || !meta.is_file() {
+        return Err("Unsafe runtime manager entry: expected regular file, not symlink".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let expected_machine = if cfg!(target_arch = "aarch64") {
+            0xaa64
+        } else {
+            0x8664
+        };
+        let actual = super::trellis_cpp::inspect_pe_machine(path)?;
+        if actual != expected_machine {
+            return Err(format!(
+                "Runtime manager PE architecture mismatch (expected 0x{expected_machine:04x}, found 0x{actual:04x})"
+            ));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut header = [0u8; 24];
+        let mut file = std::fs::File::open(path)
+            .map_err(|e| format!("Failed opening runtime manager binary: {e}"))?;
+        let n = std::io::Read::read(&mut file, &mut header)
+            .map_err(|e| format!("Failed reading runtime manager binary: {e}"))?;
+        if n < 20 || &header[..4] != b"\x7fELF" || header[4] != 2 || header[5] != 1 {
+            return Err(
+                "Runtime manager binary is not a valid little-endian ELF64 executable".into(),
+            );
+        }
+        let e_machine = u16::from_le_bytes([header[18], header[19]]);
+        let expected_elf = if cfg!(target_arch = "aarch64") {
+            0x00B7
+        } else {
+            0x003E
+        };
+        if e_machine != expected_elf {
+            return Err(format!(
+                "Runtime manager ELF architecture mismatch (expected 0x{expected_elf:04x}, found 0x{e_machine:04x})"
+            ));
         }
     }
     Ok(())
@@ -288,40 +342,53 @@ pub fn ensure_uv(
     )?;
     validate_archive_entries(&entries)?;
 
-    // Extract binary
-    let mut extract_cmd = Command::new(&tar_cmd);
-    if release.is_zip {
-        extract_cmd
-            .arg("-xf")
-            .arg(&archive)
-            .arg("-C")
-            .arg(tools)
-            .arg(release.binary_name);
-    } else {
-        extract_cmd.arg("-xzf").arg(&archive).arg("-C").arg(tools);
-        if let Some(prefix) = release.archive_member_prefix {
-            extract_cmd.args([
-                "--strip-components",
-                "1",
-                &format!("{prefix}/{}", release.binary_name),
-            ]);
+    // Extract binary into isolated staging directory first so symlinks/corrupt binaries never touch tools/
+    let staging = tools.join(format!(".uv-extract-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+    let staged_res = (|| -> Result<PathBuf, String> {
+        let mut extract_cmd = Command::new(&tar_cmd);
+        if release.is_zip {
+            extract_cmd
+                .arg("-xf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(&staging)
+                .arg(release.binary_name);
         } else {
-            extract_cmd.arg(release.binary_name);
+            extract_cmd
+                .arg("-xzf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(&staging);
+            if let Some(prefix) = release.archive_member_prefix {
+                extract_cmd.args([
+                    "--strip-components",
+                    "1",
+                    &format!("{prefix}/{}", release.binary_name),
+                ]);
+            } else {
+                extract_cmd.arg(release.binary_name);
+            }
         }
-    }
-    extract_cmd.stderr(Stdio::from(log.try_clone().map_err(|e| e.to_string())?));
-    process::run(
-        &mut extract_cmd,
-        &context.cancelled,
-        Duration::from_secs(30),
-        |_| Ok(()),
-    )?;
+        extract_cmd.stderr(Stdio::from(log.try_clone().map_err(|e| e.to_string())?));
+        process::run(
+            &mut extract_cmd,
+            &context.cancelled,
+            Duration::from_secs(30),
+            |_| Ok(()),
+        )?;
 
-    let uv_bin = tools.join(release.binary_name);
-    if !uv_bin.is_file() {
-        return Err("Runtime manager extraction failed: binary not found".into());
-    }
-    Ok(uv_bin)
+        let staged_bin = staging.join(release.binary_name);
+        verify_extracted_uv_binary(&staged_bin)?;
+        let uv_bin = tools.join(release.binary_name);
+        paths::atomic_replace(&staged_bin, &uv_bin)?;
+        if !uv_bin.is_file() {
+            return Err("Runtime manager extraction failed: binary not found".into());
+        }
+        Ok(uv_bin)
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    staged_res
 }
 
 /// Resolves the runtime dependency profile for a target OS and architecture.
@@ -800,6 +867,16 @@ mod tests {
         assert!(!root.join("package-cache").exists());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validate_archive_entries_rejects_traversal_ads_and_control_chars() {
+        assert!(validate_archive_entries(&["uv.exe", "bin/uv"]).is_ok());
+        assert!(validate_archive_entries(&["../escape.exe"]).is_err());
+        assert!(validate_archive_entries(&["/etc/passwd"]).is_err());
+        assert!(validate_archive_entries(&["C:\\Windows\\uv.exe"]).is_err());
+        assert!(validate_archive_entries(&["uv.exe:Zone.Identifier"]).is_err());
+        assert!(validate_archive_entries(&["uv\x00.exe"]).is_err());
     }
 
     #[test]

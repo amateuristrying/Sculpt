@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildSbomDocument } from './generate-sbom.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const PRIVATE_DIR = ['.', 'agents'].join('')
@@ -101,6 +102,7 @@ const EXPECTED_JOBS = {
 const PUBLIC_SCAN_TARGETS = [
   'README.md',
   'LICENSE',
+  'THIRD_PARTY_NOTICES.md',
   'index.html',
   'package.json',
   '.env.example',
@@ -486,6 +488,57 @@ export function verifyArtifactDirectory(releaseDir, { artifactGlob = null, write
   }
 }
 
+export function validateSecurityAndSupplyChain(rootDir = root) {
+  // 1. Preserve existing MIT LICENSE unchanged
+  const license = readFileSync(join(rootDir, 'LICENSE'), 'utf8')
+  assert.match(license, /^MIT License\b/m, 'LICENSE must preserve MIT License header')
+  assert.match(license, /wantedchip\s*&\s*amateuristrying/i, 'LICENSE copyright line must be preserved')
+
+  // 2. Verify frontend UI contains zero outbound network/telemetry calls
+  const uiDir = join(rootDir, 'src')
+  const outboundHits = []
+  function scanUi(dir) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (entry.name === '__tests__') continue
+        scanUi(full)
+      } else if (/\.(ts|tsx|js|jsx)$/.test(entry.name)) {
+        const text = readFileSync(full, 'utf8')
+        if (/\b(?:fetch|XMLHttpRequest|WebSocket|axios)\s*\(/.test(text) || /\bnew\s+(?:XMLHttpRequest|WebSocket)\b/.test(text)) {
+          outboundHits.push(relative(rootDir, full).replaceAll('\\', '/'))
+        }
+      }
+    }
+  }
+  scanUi(uiDir)
+  assert.deepEqual(outboundHits, [], `UI source must not contain outbound network calls: ${outboundHits.join(', ')}`)
+
+  // 3. Verify strict CSP and minimal Tauri capabilities
+  const tauriConf = JSON.parse(readFileSync(join(rootDir, 'src-tauri/tauri.conf.json'), 'utf8'))
+  const csp = String(tauriConf.app?.security?.csp ?? '')
+  assert.ok(csp.includes("default-src 'self'"), 'Tauri CSP must lock default-src to self')
+  assert.ok(csp.includes("script-src 'self'"), 'Tauri CSP must lock script-src to self')
+  assert.ok(csp.includes("connect-src ipc: http://ipc.localhost 'self'"), 'Tauri CSP must restrict connect-src to local IPC/self')
+  assert.ok(!csp.includes('https:'), 'Production Tauri CSP must not allow external https: connections')
+
+  const cap = JSON.parse(readFileSync(join(rootDir, 'src-tauri/capabilities/default.json'), 'utf8'))
+  const perms = cap.permissions ?? []
+  assert.ok(perms.every(p => typeof p === 'string' && !p.startsWith('http:') && !p.startsWith('shell:')), `Unexpected broad capability permission: ${JSON.stringify(perms)}`)
+
+  // 4. Verify offline SBOM, lockfile SHA-256 hashes, and allowlisted engine hosts
+  const sbom = buildSbomDocument(rootDir)
+  assert.ok(sbom.components.length > 0, 'SBOM must list pinned components')
+  return {
+    licensePreserved: true,
+    uiOutboundCalls: outboundHits.length,
+    cspLocked: true,
+    capabilitiesMinimal: true,
+    sbomComponentCount: sbom.components.length,
+    engineCount: sbom.engines.length,
+  }
+}
+
 export function runCiHygiene(argv = process.argv.slice(2), rootDir = root) {
   const parsed = parseArgs(argv)
   const report = {}
@@ -506,12 +559,14 @@ export function runCiHygiene(argv = process.argv.slice(2), rootDir = root) {
     const workflowText = readFileSync(join(workflowDir, 'ci.yml'), 'utf8')
     const workflowSummary = validateCiWorkflow(workflowText)
     const tauriSummary = validateTauriBundleConfigs(rootDir)
+    const securitySummary = validateSecurityAndSupplyChain(rootDir)
 
     report.repoHygiene = {
       requiredIgnores,
       publicLeaks: leaks.length,
       workflow: workflowSummary,
       tauriBundles: tauriSummary,
+      securitySupplyChain: securitySummary,
     }
   }
 

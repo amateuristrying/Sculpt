@@ -532,6 +532,11 @@ fn execute_trellis_cpp_cli(
         .arg("--normal-map")
         .arg(if normal_map { "on" } else { "off" })
         .arg("--verbose")
+        .env("HF_HUB_OFFLINE", "1")
+        .env("TRANSFORMERS_OFFLINE", "1")
+        .env("HF_HUB_DISABLE_TELEMETRY", "1")
+        .env("DO_NOT_TRACK", "1")
+        .env_remove("HF_ENDPOINT")
         .stderr(Stdio::from(log));
 
     if device != "cpu" {

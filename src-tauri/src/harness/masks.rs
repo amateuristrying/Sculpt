@@ -572,6 +572,11 @@ fn run_mask_worker(
         .env("SCULPT_RUNTIME_DIR", root)
         .env("OMP_NUM_THREADS", "4")
         .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("HF_HUB_OFFLINE", "1")
+        .env("TRANSFORMERS_OFFLINE", "1")
+        .env("HF_HUB_DISABLE_TELEMETRY", "1")
+        .env("DO_NOT_TRACK", "1")
+        .env_remove("HF_ENDPOINT")
         .stderr(Stdio::from(
             std::fs::File::create(&log).map_err(|e| e.to_string())?,
         ));
