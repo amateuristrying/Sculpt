@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import triposrDescriptor from '../../backend/engines/triposr.json'
 import trellis2Descriptor from '../../backend/engines/trellis2.json'
 import trellisCppDescriptor from '../../backend/engines/trellis-cpp.json'
-import type { AssetManifest, ExportAssetInspection, MaskPreview, MaskVersion, MeshHealthReport, ObjExportOptions, ObjExportResult, RefinementPreview, RefinementSettings, StlExportOptions, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, GenerationTask, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus, ModelInstallStatus, PromptCapabilities } from './types'
+import type { AssetManifest, ExportAssetInspection, LibraryBackupResult, LibraryInfo, LibraryIntegrityReport, MaskPreview, MaskVersion, MeshHealthReport, ObjExportOptions, ObjExportResult, RefinementPreview, RefinementSettings, StlExportOptions, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, GenerationTask, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus, ModelInstallStatus, PromptCapabilities } from './types'
 
 export type * from './types'
 
@@ -605,4 +605,39 @@ export async function listMasks(sourceId: string): Promise<MaskVersion[]> {
   return invoke<MaskVersion[]>('list_masks', { sourceId })
 }
 
-export const sculptHarness: SculptHarness = { prepareMask, saveMask, readMask, listMasks, detectHardware, getEngines, backendStatus, installRuntime, repairRuntime, uninstallRuntime, modelStatus, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, readAssetManifest, inspectMeshHealth, inspectExportAsset, previewRefinement, readSource, listGenerationJobs, generate, refine, saveGeneratedGlb, saveGeneratedObj, saveGeneratedStl, saveGlb }
+export async function getLibraryInfo(): Promise<LibraryInfo> {
+  if (!isTauri()) {
+    return {
+      libraryPath: 'Desktop application required for persistent local library',
+      schemaVersion: 3,
+      storage: { totalBytes: 0, sourcesBytes: 0, masksBytes: 0, jobsBytes: 0, metadataBytes: 0 },
+      sourceCount: 0,
+      jobCount: 0,
+      succeededCount: 0,
+      interruptedCount: 0,
+      backupFiles: [],
+      restoreGuidance: [
+        'Open the Sculpt desktop app to view your local library folder, verify asset hashes, and create verified backups.',
+      ],
+      openError: null,
+    }
+  }
+  return invoke<LibraryInfo>('get_library_info')
+}
+
+export async function verifyLibraryIntegrity(): Promise<LibraryIntegrityReport> {
+  if (!isTauri()) throw new Error('Library integrity verification requires the Sculpt desktop app')
+  return invoke<LibraryIntegrityReport>('verify_library_integrity')
+}
+
+export async function openLibraryFolder(): Promise<string> {
+  if (!isTauri()) throw new Error('Opening the library folder requires the Sculpt desktop app')
+  return invoke<string>('open_library_folder')
+}
+
+export async function backupLibrary(): Promise<LibraryBackupResult | null> {
+  if (!isTauri()) throw new Error('Library backup requires the Sculpt desktop app')
+  return invoke<LibraryBackupResult | null>('backup_library')
+}
+
+export const sculptHarness: SculptHarness = { prepareMask, saveMask, readMask, listMasks, detectHardware, getEngines, backendStatus, installRuntime, repairRuntime, uninstallRuntime, modelStatus, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, readAssetManifest, getLibraryInfo, verifyLibraryIntegrity, openLibraryFolder, backupLibrary, inspectMeshHealth, inspectExportAsset, previewRefinement, readSource, listGenerationJobs, generate, refine, saveGeneratedGlb, saveGeneratedObj, saveGeneratedStl, saveGlb }

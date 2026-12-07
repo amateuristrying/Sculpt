@@ -727,6 +727,90 @@ export interface ObjExportResult {
   warnings: string[]
 }
 
+export type IntegrityState =
+  | 'ok'
+  | 'missing'
+  | 'corrupt'
+  | 'legacy_synthesizable'
+  | 'invalid'
+  | 'not_applicable'
+
+export type JobOverallIntegrity = 'ok' | 'degraded' | 'damaged' | 'not_applicable'
+
+export interface SourceIntegrityItem {
+  sourceId: string
+  name: string
+  mimeType: string
+  expectedSha256: string
+  byteLength: number
+  status: IntegrityState
+  detail: string
+}
+
+export interface JobIntegrityItem {
+  jobId: string
+  imageName: string
+  state: GenerationJob['state']
+  isSimulated: boolean
+  parentAssetId?: string | null
+  versionNumber: number
+  meshStatus: IntegrityState
+  manifestStatus: IntegrityState
+  sourceStatus: IntegrityState
+  maskStatus: IntegrityState
+  cacheStatus: IntegrityState
+  overallStatus: JobOverallIntegrity
+  issues: string[]
+}
+
+export interface LibraryStorageBreakdown {
+  totalBytes: number
+  sourcesBytes: number
+  masksBytes: number
+  jobsBytes: number
+  metadataBytes: number
+}
+
+export interface LibraryInfo {
+  libraryPath: string
+  schemaVersion: number
+  storage: LibraryStorageBreakdown
+  sourceCount: number
+  jobCount: number
+  succeededCount: number
+  interruptedCount: number
+  backupFiles: string[]
+  restoreGuidance: string[]
+  openError?: string | null
+}
+
+export interface LibraryIntegrityReport {
+  libraryPath: string
+  schemaVersion: number
+  verifiedAt: string
+  storage: LibraryStorageBreakdown
+  sourceCount: number
+  jobCount: number
+  succeededCount: number
+  interruptedCount: number
+  verifiedOkCount: number
+  degradedCount: number
+  damagedCount: number
+  backupFiles: string[]
+  sources: SourceIntegrityItem[]
+  jobs: JobIntegrityItem[]
+  warnings: string[]
+}
+
+export interface LibraryBackupResult {
+  backupPath: string
+  fileCount: number
+  totalBytes: number
+  verifiedOk: boolean
+  libraryJsonSha256: string
+  integrityWarnings: string[]
+}
+
 export interface SculptHarness {
   prepareMask(sourceId: string, background: 'auto' | 'keep', onProgress: (value: GenerationProgress) => void, signal?: AbortSignal): Promise<MaskPreview>
   saveMask(sourceId: string, dataUrl: string, options?: { parentSha256?: string | null; background?: 'auto' | 'keep' }): Promise<MaskPreview>
@@ -746,6 +830,10 @@ export interface SculptHarness {
   importSource(name: string, dataUrl: string): Promise<SourceAsset | null>
   readGeneratedAsset(assetId: string): Promise<ArrayBuffer>
   readAssetManifest(assetId: string): Promise<AssetManifest>
+  getLibraryInfo(): Promise<LibraryInfo>
+  verifyLibraryIntegrity(): Promise<LibraryIntegrityReport>
+  openLibraryFolder(): Promise<string>
+  backupLibrary(): Promise<LibraryBackupResult | null>
   inspectMeshHealth(assetId: string): Promise<MeshHealthReport>
   inspectExportAsset(assetId: string, defaultName?: string): Promise<ExportAssetInspection>
   previewRefinement(parentAssetId: string, settings: RefinementSettings): Promise<RefinementPreview>

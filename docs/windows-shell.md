@@ -84,12 +84,12 @@ src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/Sculpt_<version>_x64
 
 Packaged Windows builds store local data under `%LOCALAPPDATA%\com.sculpt.desktop\`:
 
-- `library\` — versioned local asset library (`library.json`, `.library.lock`, `sources\`, `jobs\`)
+- `library\` — versioned local asset library (`library.json` schema v3, `library.v*.bak.json`, `.library.lock`, `sources\`, `masks\`, `jobs\`)
 - `library-development\` — separate library directory used by debug/dev builds
 - `logs\sculpt.log` — bounded privacy-safe desktop shell lifecycle log (rotates to `sculpt.prev.log` at 2 MB; records `process`, `host`, and `mode` such as `native-arm64` vs `x64-emulation-on-arm64`, while excluding user images, masks, prompts, and personal file names)
 - `runtime\` — reserved for local inference runtime files (`%LOCALAPPDATA%\com.sculpt.desktop\runtime\` in packaged builds, `.sculpt-runtime\` in debug builds, or `SCULPT_RUNTIME_DIR`)
 
-The NSIS installer uses `currentUser` install mode (installing to `%LOCALAPPDATA%\Sculpt` without requiring administrator elevation) and leaves user library/log data intact on uninstall unless manually removed.
+The NSIS installer uses `currentUser` install mode (installing to `%LOCALAPPDATA%\Sculpt` without requiring administrator elevation) and leaves user library/log data intact on uninstall unless manually removed. See [library, recovery, and backup guide](library-and-backup.md) for schema migrations, integrity verification, and verified backup/restore steps.
 
 ## CI candidate builds
 

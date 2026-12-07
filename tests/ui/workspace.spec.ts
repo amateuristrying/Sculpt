@@ -368,6 +368,74 @@ async function nativeBridge(page: Page, installed: boolean) {
             return host.__sculptTest.cancelExport ? null : '/test/export.stl'
           }
           case 'save_glb': host.__sculptTest.exported = args.bytes; return '/test/export.glb'
+          case 'get_library_info': {
+            const succeededCount = saved.jobs.filter((j: any) => j.state === 'succeeded').length
+            const interruptedCount = saved.jobs.filter((j: any) => j.state === 'interrupted').length
+            return host.__sculptTest.libraryInfo ?? {
+              libraryPath: '/test/Sculpt/library',
+              schemaVersion: 3,
+              storage: {
+                totalBytes: 4096 + succeededCount * 2048,
+                sourcesBytes: Object.keys(saved.sources).length * 1024,
+                masksBytes: Object.keys(saved.masks).length * 512,
+                jobsBytes: succeededCount * 2048,
+                metadataBytes: 512,
+              },
+              sourceCount: Object.keys(saved.sources).length,
+              jobCount: saved.jobs.length,
+              succeededCount,
+              interruptedCount,
+              backupFiles: ['library.v2.bak.json'],
+              restoreGuidance: [
+                'Back up the entire library folder before major Sculpt upgrades or downgrades.',
+                'To restore: close Sculpt completely and replace the library folder contents with a verified backup.',
+              ],
+              openError: null,
+            }
+          }
+          case 'verify_library_integrity':
+            return host.__sculptTest.integrityReport ?? {
+              libraryPath: '/test/Sculpt/library',
+              schemaVersion: 3,
+              verifiedAt: String(Date.now()),
+              storage: { totalBytes: 4096, sourcesBytes: 1024, masksBytes: 512, jobsBytes: 2048, metadataBytes: 512 },
+              sourceCount: Object.keys(saved.sources).length,
+              jobCount: saved.jobs.length,
+              succeededCount: saved.jobs.filter((j: any) => j.state === 'succeeded').length,
+              interruptedCount: saved.jobs.filter((j: any) => j.state === 'interrupted').length,
+              verifiedOkCount: saved.jobs.filter((j: any) => j.state === 'succeeded').length,
+              degradedCount: 0,
+              damagedCount: 0,
+              backupFiles: ['library.v2.bak.json'],
+              sources: [],
+              jobs: saved.jobs.map((j: any) => ({
+                jobId: j.id,
+                imageName: j.request.imageName,
+                state: j.state,
+                isSimulated: !!j.asset?.simulated,
+                parentAssetId: j.request.parentAssetId ?? null,
+                versionNumber: j.request.parentAssetId ? 2 : 1,
+                meshStatus: j.state === 'succeeded' ? 'ok' : 'not_applicable',
+                manifestStatus: j.state === 'succeeded' ? 'ok' : 'not_applicable',
+                sourceStatus: 'ok',
+                maskStatus: j.request.maskSha256 ? 'ok' : 'not_applicable',
+                cacheStatus: 'not_applicable',
+                overallStatus: j.state === 'succeeded' ? 'ok' : 'not_applicable',
+                issues: [],
+              })),
+              warnings: [],
+            }
+          case 'open_library_folder':
+            return '/test/Sculpt/library'
+          case 'backup_library':
+            return host.__sculptTest.backupResult ?? {
+              backupPath: '/test/Backups/Sculpt-library-backup-2026-12-06',
+              fileCount: 6,
+              totalBytes: 6144,
+              verifiedOk: true,
+              libraryJsonSha256: 'a'.repeat(64),
+              integrityWarnings: [],
+            }
           default: throw new Error(`Unexpected IPC command: ${command}`)
         }
       },
@@ -2260,4 +2328,85 @@ test('export panel shows truthful GLB material channels, OBJ+MTL+texture sidecar
     unit: 'cm',
     upAxis: 'keep_z_up',
   })
+})
+
+test('library shows version lineage, interrupted-job recovery, integrity verification, backup, and direct export', async ({ page }) => {
+  await page.addInitScript(() => {
+    const existing = JSON.parse(localStorage.getItem('sculpt-test-library') || '{"jobs":[],"sources":{}}')
+    if (!existing.jobs.some((j: any) => j.state === 'interrupted')) {
+      existing.sources['interrupted-src'] = {
+        asset: { id: 'interrupted-src', name: 'crashed-lamp.png', sha256: 'b'.repeat(64), mimeType: 'image/png', width: 64, height: 64 },
+        dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        size: 128,
+      }
+      existing.jobs.push({
+        id: 'interrupted-job-1',
+        request: { engineId: 'triposr', sourceId: 'interrupted-src', imageName: 'crashed-lamp.png', geometry: 'balanced', background: 'keep' },
+        state: 'interrupted',
+        createdAt: String(Date.now() - 5000),
+        updatedAt: String(Date.now() - 4000),
+        error: 'Sculpt closed before this generation completed. Generate again to retry.',
+        asset: null,
+      })
+      localStorage.setItem('sculpt-test-library', JSON.stringify(existing))
+    }
+  })
+  await nativeBridge(page, true)
+
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Open Sculpt', exact: true }).click()
+  await page.locator('input[type=file]').setInputFiles(await imageFixture(page, 'vase.png'))
+  await approveMask(page)
+  await page.getByRole('button', { name: 'Generate 3D', exact: true }).click()
+  await expect(page.locator('.viewport-title-tag')).toHaveText('RECONSTRUCTED')
+  const parentId = await page.evaluate(() => (window as any).__sculptTest.saved.jobs[0].id)
+
+  // Refine to create v2 child while preserving v1 parent
+  await page.getByLabel('Smoothing iterations').fill('2')
+  await page.getByRole('button', { name: 'Apply refinement' }).click()
+  await expect(page.getByText('Refined version saved', { exact: true })).toBeVisible()
+  const childId = await page.evaluate(() => (window as any).__sculptTest.saved.jobs[0].id)
+  expect(childId).not.toBe(parentId)
+
+  // Asset Details displays version lineage and allows navigating directly to parent v1
+  await expect(page.locator('.asset-metadata')).toContainText('v2 of 2')
+  await page.getByRole('button', { name: 'Open parent v1' }).click()
+  await expect(page.locator('.asset-metadata')).toContainText('v1 of 2')
+  await expect(page.getByRole('button', { name: 'Open child v2' })).toBeVisible()
+
+  // Open Local library modal and check interrupted recovery, lineage, locate/verify/backup, and direct export
+  await page.getByRole('button', { name: /Local library/ }).click()
+  const dialog = page.getByRole('dialog', { name: 'Your local library.' })
+  await expect(dialog).toContainText('1 interrupted job recovered on startup')
+  await expect(dialog).toContainText('v2 · Refined from v1')
+  await expect(dialog).toContainText('v1 · Base (1 refined)')
+  await expect(dialog).toContainText('/test/Sculpt/library')
+  await expect(dialog).toContainText('Schema v3')
+  await expect(dialog).toContainText('library.v2.bak.json')
+
+  // Verify integrity & create backup
+  await dialog.getByRole('button', { name: 'Verify integrity' }).click()
+  await expect(dialog).toContainText('All 2 saved assets')
+  await dialog.getByRole('button', { name: 'Back up library' }).click()
+  await expect(dialog).toContainText('Backup verified (6 files, 6.0 KB)')
+  await expect(dialog).toContainText('/test/Backups/Sculpt-library-backup-2026-12-06')
+  await dialog.getByRole('button', { name: 'Open library folder' }).click()
+
+  // Filter to Interrupted and verify Retry source restores interrupted source
+  await dialog.getByRole('button', { name: /Interrupted \(1\)/ }).click()
+  await expect(dialog).toContainText('crashed-lamp.png')
+  await dialog.getByRole('button', { name: /All \(/ }).click()
+
+  // Direct Export from Library exports child v2 GLB without reopening into viewport first
+  await dialog.getByRole('button', { name: 'Export vase.png' }).first().click()
+  await expect(page.getByRole('dialog', { name: 'Ready for the next step.' })).toBeVisible()
+  await page.getByRole('button', { name: 'Export GLB', exact: true }).click()
+  await expect(page.getByText('GLB exported · /test/export.glb')).toBeVisible()
+  const exportCall = await page.evaluate(() => (window as any).__sculptTest.calls.findLast((c: any) => c.command === 'save_generated_glb'))
+  expect(exportCall.args.assetId).toBe(childId)
+
+  // Reopen library and retry the interrupted job
+  await page.getByRole('button', { name: /Local library/ }).click()
+  await page.getByRole('button', { name: 'Retry source crashed-lamp.png', exact: true }).click()
+  await expect(page.getByText('Source restored. You can retry generation.')).toBeVisible()
 })

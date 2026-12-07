@@ -1336,7 +1336,7 @@ fn normalize_timestamp(created_at: &str) -> String {
     }
 }
 
-fn format_epoch_secs_to_rfc3339(epoch_secs: u64) -> String {
+pub(super) fn format_epoch_secs_to_rfc3339(epoch_secs: u64) -> String {
     // Days since unix epoch
     let mut days = epoch_secs / 86400;
     let day_secs = epoch_secs % 86400;

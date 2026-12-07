@@ -136,7 +136,8 @@ The manifest is stored as formatted JSON adhering to schema version 1.
 
 ## 4. Migration Policy
 
-For legacy assets created prior to schema version 1 (which stored unstandardized metrics JSON):
-1. **Compatibility Wrapper:** The library automatically constructs a synthetic `AssetManifest` v1 on initial load using available metrics and source records.
-2. **Deterministic Defaults:** Unspecified coordinate systems default to `glTF Y-up`, unit to `meters`, and `pbr` to `false`.
-3. **Integrity Migration:** Missing artifact hashes are computed from local disk files during migration; if a file is missing or corrupted, a warning is recorded in `warnings`.
+For legacy assets created prior to schema version 1 (which stored unstandardized metrics JSON) or legacy v1/v2 `library.json` snapshots:
+1. **Schema Migration & Backup:** When opening a v1 or v2 library, Sculpt writes a pre-migration snapshot (`library.v1.bak.json` / `library.v2.bak.json`), upgrades `library.json` to schema v3, and backfills missing `jobs/<id>/manifest.json` files for intact completed assets without deleting damaged records.
+2. **Compatibility Wrapper:** For any unmanifested legacy asset, the library synthesizes a valid `AssetManifest` v1 using recorded metrics, request lineage (`parentAssetId`, `ancestorAssetIds`), source/mask hashes, and prompt history.
+3. **Deterministic Defaults:** Unspecified coordinate systems default to `glTF Y-up`, unit to `meters`, and `pbr` to `false`.
+4. **Integrity Verification & Backup:** Use **Local library → Verify integrity** to inspect sources, masks, `mesh.glb`, `manifest.json`, and `scene-cache.npz` SHA-256 checksums without altering user files. See [library, recovery, and backup guide](library-and-backup.md).

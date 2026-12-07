@@ -55,7 +55,8 @@ skips setup on the next launch. Use the hardware settings to revisit setup.
 Do not delete the `library` directory to repair an installation: it contains
 your sources, masks and saved assets. Packaged builds store data under
 `~/Library/Application Support/com.sculpt.desktop/`; developer builds use a
-separate `library-development` directory.
+separate `library-development` directory. See [library, recovery, and backup guide](library-and-backup.md)
+for version lineage, integrity checks, and verified backup/restore steps.
 
 ## What this preview does not finish
 

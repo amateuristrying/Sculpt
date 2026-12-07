@@ -126,10 +126,12 @@ sudo apt-get remove -y sculpt
 
 Packaged Linux builds follow XDG user directories (`$XDG_DATA_HOME/com.sculpt.desktop/`, defaulting to `~/.local/share/com.sculpt.desktop/`):
 
-- `library/` — versioned local asset library (`library.json`, `.library.lock`, `sources/`, `jobs/`)
+- `library/` — versioned local asset library (`library.json` schema v3, `library.v*.bak.json`, `.library.lock`, `sources/`, `masks/`, `jobs/`)
 - `library-development/` — separate library directory used by debug/dev builds
 - `logs/sculpt.log` — bounded privacy-safe desktop shell lifecycle log (rotates to `sculpt.prev.log` at 2 MB; excludes user images, masks, prompts, and personal file names)
 - `runtime/` — reserved for local inference runtime files (`~/.local/share/com.sculpt.desktop/runtime/` in packaged builds, `.sculpt-runtime/` in debug builds, or `SCULPT_RUNTIME_DIR`)
+
+See [library, recovery, and backup guide](library-and-backup.md) for schema migrations, integrity verification, and backup/restore steps.
 
 Linux process supervision and library recovery guarantees:
 

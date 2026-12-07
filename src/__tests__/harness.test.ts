@@ -1177,3 +1177,80 @@ describe('mesh health inspection and refinement preview', () => {
     })
   })
 })
+
+describe('versioned library lineage, integrity, and backup bridge', () => {
+  it('computes parent/child version lineage, guards against cycles, and formats storage sizes', async () => {
+    const { buildLibraryLineage, getLineageFamily, formatStorageBytes } = await import('../harness/libraryLineage')
+    const baseJob = {
+      id: 'job-1',
+      state: 'succeeded',
+      createdAt: '1000',
+      updatedAt: '1000',
+      request: { engineId: 'triposr', sourceId: 'src-1', imageName: 'owl.png', geometry: 'balanced' },
+      asset: { id: 'job-1', seed: 1, generatedAt: '1000', simulated: false },
+    } as any
+    const childJob = {
+      id: 'job-2',
+      state: 'succeeded',
+      createdAt: '2000',
+      updatedAt: '2000',
+      request: { engineId: 'triposr', sourceId: 'src-1', parentAssetId: 'job-1', imageName: 'owl.png', geometry: 'balanced' },
+      asset: { id: 'job-2', seed: 1, generatedAt: '2000', simulated: false },
+    } as any
+    const grandChildJob = {
+      id: 'job-3',
+      state: 'succeeded',
+      createdAt: '3000',
+      updatedAt: '3000',
+      request: { engineId: 'triposr', sourceId: 'src-1', parentAssetId: 'job-2', imageName: 'owl.png', geometry: 'balanced' },
+      asset: { id: 'job-3', seed: 1, generatedAt: '3000', simulated: false },
+    } as any
+
+    const map = buildLibraryLineage([grandChildJob, childJob, baseJob])
+    expect(map.get('job-1')?.versionNumber).toBe(1)
+    expect(map.get('job-2')?.versionNumber).toBe(2)
+    expect(map.get('job-3')?.versionNumber).toBe(3)
+    expect(map.get('job-3')?.rootAssetId).toBe('job-1')
+    expect(map.get('job-2')?.parentJob?.id).toBe('job-1')
+    expect(map.get('job-1')?.childJobs.map(c => c.id)).toEqual(['job-2'])
+
+    const family = getLineageFamily([grandChildJob, childJob, baseJob], 'job-2')
+    expect(family.map(n => `${n.job.id}:v${n.versionNumber}`)).toEqual(['job-1:v1', 'job-2:v2', 'job-3:v3'])
+
+    // Cycle safety: self-cycle or 2-node cycle never loops infinitely
+    const cyclicA = { ...baseJob, id: 'cyc-a', request: { ...baseJob.request, parentAssetId: 'cyc-b' } }
+    const cyclicB = { ...baseJob, id: 'cyc-b', request: { ...baseJob.request, parentAssetId: 'cyc-a' } }
+    const cycMap = buildLibraryLineage([cyclicA, cyclicB])
+    expect(cycMap.get('cyc-a')?.versionNumber).toBe(2)
+
+    expect(formatStorageBytes(0)).toBe('0 B')
+    expect(formatStorageBytes(1536)).toBe('1.5 KB')
+    expect(formatStorageBytes(2 * 1024 * 1024)).toBe('2.0 MB')
+  })
+
+  it('forwards getLibraryInfo, verifyLibraryIntegrity, openLibraryFolder, and backupLibrary via native IPC', async () => {
+    const { getLibraryInfo, verifyLibraryIntegrity, openLibraryFolder, backupLibrary } = await import('../harness')
+
+    const browserInfo = await getLibraryInfo()
+    expect(browserInfo.schemaVersion).toBe(3)
+    await expect(verifyLibraryIntegrity()).rejects.toThrow(/desktop/)
+    await expect(openLibraryFolder()).rejects.toThrow(/desktop/)
+    await expect(backupLibrary()).rejects.toThrow(/desktop/)
+
+    vi.mocked(isTauri).mockReturnValue(true)
+    vi.mocked(invoke)
+      .mockResolvedValueOnce({ libraryPath: 'C:\\Users\\Test\\AppData\\Local\\com.sculpt.desktop\\library', schemaVersion: 3 })
+      .mockResolvedValueOnce({ verifiedOkCount: 2, damagedCount: 0 })
+      .mockResolvedValueOnce('C:\\Users\\Test\\AppData\\Local\\com.sculpt.desktop\\library')
+      .mockResolvedValueOnce({ backupPath: 'D:\\Backups\\Sculpt-library-backup-2026', fileCount: 8, totalBytes: 4096, verifiedOk: true })
+
+    expect((await getLibraryInfo()).libraryPath).toContain('com.sculpt.desktop')
+    expect(invoke).toHaveBeenCalledWith('get_library_info')
+    expect((await verifyLibraryIntegrity()).verifiedOkCount).toBe(2)
+    expect(invoke).toHaveBeenCalledWith('verify_library_integrity')
+    expect(await openLibraryFolder()).toContain('com.sculpt.desktop')
+    expect(invoke).toHaveBeenCalledWith('open_library_folder')
+    expect((await backupLibrary())?.verifiedOk).toBe(true)
+    expect(invoke).toHaveBeenCalledWith('backup_library')
+  })
+})

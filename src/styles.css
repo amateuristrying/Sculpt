@@ -249,3 +249,39 @@
 .export-warnings-heading, .export-unknown-heading { display: flex; align-items: center; gap: 6px; font-weight: 550; font-size: 11px; }
 .export-warnings-box ul, .export-unknown-box ul { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 3px; line-height: 1.4; }
 .export-unknown-box { margin-top: 8px; border: 1px solid #373d3b; border-radius: 6px; background: #161818; padding: 8px 10px; font-size: 10.5px; color: #9ea8a4; display: flex; flex-direction: column; gap: 4px; }
+.library-recovery-banner { display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px; margin: 10px 0 12px; border: 1px solid #6b5537; border-radius: 7px; background: #262017; font-size: 11px; color: #e2be89; }
+.library-recovery-banner svg { flex-shrink: 0; margin-top: 2px; }
+.library-recovery-banner strong { display: block; color: #edd1a4; font-weight: 550; }
+.library-recovery-banner span { display: block; color: #c7b497; margin-top: 2px; line-height: 1.45; }
+.library-heading-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.library-filter-pills { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.library-filter-pills .task-pill { padding: 3px 9px; font-size: 10.5px; }
+.library-job.damaged { border-color: #6b4036; }
+.library-job-title-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.library-version-pill { display: inline-flex; align-items: center; gap: 4px; font: 10px var(--mono); padding: 2px 6px; border-radius: 4px; border: 1px solid #3c4d35; background: #1e261c; color: #b8d0a8; }
+.library-lineage-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-top: 5px; font: 10px var(--mono); color: #8c9c84; }
+.library-inline-link { background: none; border: 0; padding: 0; color: #b9d4a5; font: 10.5px var(--sans, inherit); text-decoration: underline; cursor: pointer; }
+.library-inline-link:hover { color: #dcf0cb; }
+.library-job-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.library-export-btn { padding: 5px 9px; font-size: 11px; gap: 5px; }
+.library-integrity-issues { margin: 6px 0 0; padding-left: 16px; color: #e2b49d; font-size: 10.5px; line-height: 1.4; }
+.library-storage-card { margin-top: 10px; border: 1px solid #2e382e; border-radius: 7px; background: #141815; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 11px; }
+.library-storage-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.library-storage-title { display: flex; align-items: center; gap: 7px; color: #d5dfd0; }
+.library-storage-total { font: 11px var(--mono); color: #b8d0a8; }
+.library-path-row { display: flex; align-items: center; gap: 6px; background: #101311; border: 1px solid #272f28; border-radius: 5px; padding: 5px 8px; }
+.library-path-row code { flex: 1; min-width: 0; overflow-wrap: anywhere; font: 10.5px var(--mono); color: #a7b89e; }
+.library-storage-metrics { display: flex; flex-wrap: wrap; gap: 5px 12px; font-size: 10.5px; color: #8c9a85; }
+.library-storage-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.library-storage-actions .secondary-button { font-size: 11px; padding: 6px 10px; gap: 6px; }
+.library-integrity-summary { border: 1px solid #354731; border-radius: 6px; background: #161e15; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: #c7dab9; }
+.library-integrity-summary.degraded { border-color: #6b5537; background: #221d15; color: #e2be89; }
+.library-integrity-summary.warn { border-color: #77473a; background: #261916; color: #eab2a1; }
+.library-integrity-summary ul { margin: 2px 0 0; padding-left: 16px; font-size: 10.5px; line-height: 1.4; }
+.library-backup-path { font: 10.5px var(--mono); overflow-wrap: anywhere; color: #a8be9a; }
+.library-restore-guide { border-top: 1px solid #262e26; padding-top: 6px; font-size: 10.5px; color: #95a48e; }
+.library-restore-guide summary { cursor: pointer; color: #b7c6ae; user-select: none; }
+.library-restore-guide ul { margin: 6px 0 0; padding-left: 16px; display: flex; flex-direction: column; gap: 4px; line-height: 1.45; }
+.asset-lineage-row dd { text-align: right; }
+.asset-lineage-controls { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.asset-lineage-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }

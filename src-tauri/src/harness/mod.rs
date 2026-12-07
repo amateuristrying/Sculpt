@@ -33,13 +33,16 @@ use tauri::{AppHandle, Emitter, Manager, State};
 pub struct SculptInferenceHarness {
     jobs: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     library: Arc<Mutex<Result<library::Library, String>>>,
+    library_root: Option<std::path::PathBuf>,
 }
 
 impl SculptInferenceHarness {
     pub fn new(root: Result<std::path::PathBuf, String>) -> Self {
+        let library_root = root.as_ref().ok().cloned();
         Self {
             jobs: Arc::new(Mutex::new(HashMap::new())),
             library: Arc::new(Mutex::new(root.and_then(library::Library::open))),
+            library_root,
         }
     }
 
@@ -147,6 +150,117 @@ pub async fn read_asset_manifest(
 ) -> Result<asset_manifest::AssetManifest, String> {
     harness
         .library_work(move |library| library.read_manifest(&asset_id))
+        .await
+}
+
+#[tauri::command]
+pub async fn get_library_info(
+    harness: State<'_, SculptInferenceHarness>,
+) -> Result<library::LibraryInfo, String> {
+    let library = harness.library.clone();
+    let fallback_root = harness.library_root.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = library.lock().map_err(|_| "Local library unavailable")?;
+        match guard.as_ref() {
+            Ok(lib) => Ok(lib.library_info()),
+            Err(err) => {
+                let root =
+                    fallback_root.ok_or_else(|| format!("Local library unavailable: {err}"))?;
+                Ok(library::inspect_unavailable_library_info(&root, err))
+            }
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn verify_library_integrity(
+    harness: State<'_, SculptInferenceHarness>,
+) -> Result<library::LibraryIntegrityReport, String> {
+    harness
+        .library_work(|library| Ok(library.verify_integrity()))
+        .await
+}
+
+#[tauri::command]
+pub async fn open_library_folder(
+    harness: State<'_, SculptInferenceHarness>,
+) -> Result<String, String> {
+    let library = harness.library.clone();
+    let fallback_root = harness.library_root.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = {
+            let guard = library.lock().map_err(|_| "Local library unavailable")?;
+            match guard.as_ref() {
+                Ok(lib) => lib.root().to_path_buf(),
+                Err(_) => fallback_root.ok_or("Local library folder is unavailable")?,
+            }
+        };
+        if !dir.exists() {
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("Could not locate library folder: {e}"))?;
+        }
+        let display_path = paths::strip_extended_prefix_if_safe(&dir);
+        let display_str = display_path.to_string_lossy().into_owned();
+        open_directory_in_file_manager(&display_path)?;
+        Ok(display_str)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn open_directory_in_file_manager(dir: &std::path::Path) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Err(format!(
+            "Library path '{}' is not a directory",
+            dir.display()
+        ));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("Could not open library folder in Explorer: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("Could not open library folder in Finder: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("Could not open library folder in file manager: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn backup_library(
+    app: AppHandle,
+    harness: State<'_, SculptInferenceHarness>,
+) -> Result<Option<library::LibraryBackupResult>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Choose backup folder for Sculpt library")
+            .blocking_pick_folder()
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(folder) = selected else {
+        return Ok(None);
+    };
+    let dest = folder.into_path().map_err(|e| e.to_string())?;
+    harness
+        .library_work(move |library| library.backup_to_directory(&dest).map(Some))
         .await
 }
 

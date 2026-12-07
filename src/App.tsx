@@ -12,14 +12,15 @@ import MaskEditor from './components/MaskEditor';
 import PromptAssistant from './components/PromptAssistant';
 import SourceGuidancePanel from './components/SourceGuidance';
 import Viewport, { type AssetMetadata, type ViewportApi, type ViewportMode } from './components/Viewport';
-import { readMask, listMasks, backendStatus, installRuntime, repairRuntime, uninstallRuntime, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, inspectMeshHealth, inspectExportAsset, previewRefinement, readSource, listGenerationJobs, detectHardware, generate, refine, getEngines, saveGlb, saveGeneratedGlb, saveGeneratedObj, saveGeneratedStl } from './harness';
+import { readMask, listMasks, backendStatus, installRuntime, repairRuntime, uninstallRuntime, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, getLibraryInfo, verifyLibraryIntegrity, openLibraryFolder, backupLibrary, inspectMeshHealth, inspectExportAsset, previewRefinement, readSource, listGenerationJobs, detectHardware, generate, refine, getEngines, saveGlb, saveGeneratedGlb, saveGeneratedObj, saveGeneratedStl } from './harness';
 import { parseGeneratedGlb, type ImportedAsset } from './geometry/importedAsset';
 import { decodeBase64Glb, inspectImportedAssetHealth } from './geometry/meshHealth';
 import { canResumeWorkspace, readPreferredEngine, rememberEngine } from './harness/startup';
 import { engineStatusBadges, formatBytesGb, formatInputModes, formatMaterialSummary, supportedWorkflows, supportsTextPrompt } from './harness/engineCatalog';
+import { buildLibraryLineage, getLineageFamily } from './harness/libraryLineage';
 import { assessBrowserSource } from './harness/sourceGuidance';
 import { composeLocalPrompt, EMPTY_PROMPT_TEMPLATE, formatPromptTemplateSummary, formatWorkflowLabel, hasTemplateSelections, normalizePromptTemplate } from './harness/promptTemplates';
-import type { ExportAssetInspection, MaskPreview, MaskVersion, MeshHealthReport, RefinementPreview, RefinementSettings, GenerationJob, GenerationTask, PromptTemplateSelection, PromptWorkflowMode, SetupProgress, BackendStatus, EngineProfile, GeneratedAsset, GenerationProgress, HardwareProfile, SourceGuidance } from './harness/types';
+import type { ExportAssetInspection, LibraryBackupResult, LibraryInfo, LibraryIntegrityReport, MaskPreview, MaskVersion, MeshHealthReport, RefinementPreview, RefinementSettings, GenerationJob, GenerationTask, PromptTemplateSelection, PromptWorkflowMode, SetupProgress, BackendStatus, EngineProfile, GeneratedAsset, GenerationProgress, HardwareProfile, SourceGuidance } from './harness/types';
 
 type SourceImage = { name: string; url: string; width: number; height: number; size: number; sample: boolean; sourceId?: string; sha256?: string; guidance?: SourceGuidance | null };
 type Quality = 'draft' | 'balanced' | 'high';
@@ -35,6 +36,12 @@ export default function App() {
   const [jobs, setJobs] = useState<GenerationJob[]>([]);
   const [libraryError, setLibraryError] = useState<string | null>(null);
   const [libraryBusy, setLibraryBusy] = useState(false);
+  const [libraryInfo, setLibraryInfo] = useState<LibraryInfo | null>(null);
+  const [libraryIntegrity, setLibraryIntegrity] = useState<LibraryIntegrityReport | null>(null);
+  const [libraryIntegrityBusy, setLibraryIntegrityBusy] = useState(false);
+  const [libraryBackupBusy, setLibraryBackupBusy] = useState(false);
+  const [libraryBackupResult, setLibraryBackupResult] = useState<LibraryBackupResult | null>(null);
+  const [exportTargetJob, setExportTargetJob] = useState<GenerationJob | null>(null);
   const [engineId, setEngineId] = useState('');
   const [task, setTask] = useState<GenerationTask>('image_to_3d');
   const taskRef = useRef<GenerationTask>('image_to_3d');
@@ -130,15 +137,81 @@ export default function App() {
   }, [engineId, promptSupported, engineWorkflowsKey, workflow]);
   const notify = useCallback((message: string) => setToast(message), []);
 
-  const refreshLibrary = useCallback(async () => {
+  const refreshLibrary = useCallback(async (withInfo = false) => {
     setLibraryBusy(true);
     try {
       const history = await listGenerationJobs();
       setJobs(history); setLibraryError(null);
-    } catch (error) { setLibraryError(error instanceof Error ? error.message : String(error)); }
+      if (withInfo) {
+        const info = await getLibraryInfo().catch(() => null);
+        if (info) setLibraryInfo(info);
+      }
+    } catch (error) {
+      setLibraryError(error instanceof Error ? error.message : String(error));
+      if (withInfo) {
+        const info = await getLibraryInfo().catch(() => null);
+        if (info) setLibraryInfo(info);
+      }
+    }
     finally { setLibraryBusy(false); }
   }, []);
   useEffect(() => { void refreshLibrary(); }, [refreshLibrary]);
+
+  const runVerifyLibraryIntegrity = useCallback(async () => {
+    if (libraryIntegrityBusy) return;
+    setLibraryIntegrityBusy(true);
+    try {
+      const report = await verifyLibraryIntegrity();
+      setLibraryIntegrity(report);
+      notify(
+        report.damagedCount > 0
+          ? `Integrity check found ${report.damagedCount} damaged asset(s); files were not deleted.`
+          : `Verified ${report.verifiedOkCount} asset(s) and ${report.sources.filter((s) => s.status === 'ok').length} source(s).`,
+      );
+    } catch (error) {
+      setLibraryError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setLibraryIntegrityBusy(false);
+    }
+  }, [libraryIntegrityBusy, notify]);
+
+  const runBackupLibrary = useCallback(async () => {
+    if (libraryBackupBusy) return;
+    setLibraryBackupBusy(true);
+    try {
+      const res = await backupLibrary();
+      if (res) {
+        setLibraryBackupResult(res);
+        notify(res.verifiedOk ? `Verified library backup saved (${res.fileCount} files).` : 'Library backup saved with integrity warnings.');
+      }
+    } catch (error) {
+      setLibraryError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setLibraryBackupBusy(false);
+    }
+  }, [libraryBackupBusy, notify]);
+
+  const runOpenLibraryFolder = useCallback(async () => {
+    try {
+      const path = await openLibraryFolder();
+      notify(`Opened library folder: ${path}`);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error));
+    }
+  }, [notify]);
+
+  const runCopyLibraryPath = useCallback(async (path: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(path);
+        notify('Library path copied to clipboard.');
+      } else {
+        notify(`Library path: ${path}`);
+      }
+    } catch {
+      notify(`Library path: ${path}`);
+    }
+  }, [notify]);
 
   const loadHardware = useCallback(async (requestedTask: GenerationTask = taskRef.current) => {
     setSetupError(null);
@@ -322,8 +395,12 @@ export default function App() {
     try {
       let sourceError: unknown;
       const saved = job.request.sourceId ? await readSource(job.request.sourceId).catch(error => { sourceError = error; return null; }) : null;
-      if (sourceError && !job.asset) throw sourceError;
-      if (job.asset && !job.asset.simulated) model = await parseGeneratedGlb(await readGeneratedAsset(job.id));
+      const interruptedParent = !job.asset && job.request.parentAssetId
+        ? jobs.find((candidate) => candidate.id === job.request.parentAssetId && candidate.state === 'succeeded' && candidate.asset && !candidate.asset.simulated) ?? null
+        : null;
+      if (sourceError && !job.asset && !interruptedParent?.asset) throw sourceError;
+      const assetToLoad = job.asset ?? interruptedParent?.asset ?? null;
+      if (assetToLoad && !assetToLoad.simulated) model = await parseGeneratedGlb(await readGeneratedAsset(assetToLoad.id));
       let restoredMask: MaskPreview | null = null;
       let restoredMaskVersions: MaskVersion[] = [];
       let maskError: unknown;
@@ -332,9 +409,9 @@ export default function App() {
         restoredMaskVersions = restoredMask?.versions ?? await listMasks(saved.asset.id).catch(() => []);
       }
       if (revision !== sourceRevision.current) { model?.dispose(); return; }
-      let health: MeshHealthReport | null = job.asset?.metrics?.meshHealth ?? null;
-      if (!health && job.asset && !job.asset.simulated) {
-        health = await inspectMeshHealth(job.id).catch(() => (model ? inspectImportedAssetHealth(model, job.asset?.metrics?.coordinateSystem ?? 'glTF Y-up') : null));
+      let health: MeshHealthReport | null = assetToLoad?.metrics?.meshHealth ?? null;
+      if (!health && assetToLoad && !assetToLoad.simulated) {
+        health = await inspectMeshHealth(assetToLoad.id).catch(() => (model ? inspectImportedAssetHealth(model, assetToLoad?.metrics?.coordinateSystem ?? 'glTF Y-up') : null));
       }
       if (revision !== sourceRevision.current) { model?.dispose(); return; }
       setMask(restoredMask);
@@ -351,15 +428,26 @@ export default function App() {
         sample: false,
       } : null);
       setRefinementPreview(null); setPreviewImportedAsset(null); setMeshHealth(health);
-      setAsset(job.asset ?? null); setImportedAsset(model); selectEngine(job.request.engineId);
-      const manifestInputs = job.asset?.manifest?.sourceInputs;
+      setAsset(assetToLoad); setImportedAsset(model); selectEngine(job.request.engineId);
+      const manifestInputs = assetToLoad?.manifest?.sourceInputs;
       setWorkflow(job.request.workflow ?? manifestInputs?.workflow ?? 'image_only');
       setPrompt(job.request.originalPrompt ?? manifestInputs?.originalPrompt ?? '');
       setPromptTemplate(normalizePromptTemplate(job.request.promptTemplate ?? manifestInputs?.promptTemplate));
       setQuality(job.request.geometry); setBackground(job.request.background ?? 'auto');
       setExportName(job.request.imageName.replace(/\.[^.]+$/, '')); setJobError(null); setProgress(null);
+      setExportTargetJob(null);
       setResetKey(key => key + 1); setModal(null);
-      notify(maskError ? 'Asset reopened. The saved mask is unavailable; review the foreground before generating again.' : sourceError ? 'Asset reopened. The original source image is missing or damaged; export is still available.' : job.asset ? 'Saved asset reopened from your local library.' : 'Source restored. You can retry generation.');
+      notify(
+        interruptedParent
+          ? 'Interrupted refinement restored with its parent asset. Adjust refinement settings and apply again.'
+          : maskError
+            ? 'Asset reopened. The saved mask is unavailable; review the foreground before generating again.'
+            : sourceError
+              ? 'Asset reopened. The original source image is missing or damaged; export is still available.'
+              : job.asset
+                ? 'Saved asset reopened from your local library.'
+                : 'Source restored. You can retry generation.',
+      );
     } catch (error) { model?.dispose(); if (revision === sourceRevision.current) setLibraryError(error instanceof Error ? error.message : String(error)); }
     finally { if (revision === sourceRevision.current) { sourceLoadingRef.current = false; setSourceLoading(false); } }
   };
@@ -429,15 +517,17 @@ export default function App() {
 
   const clearSource = () => { ++sourceRevision.current; sourceLoadingRef.current = false; setSourceLoading(false); setSource(null); setMask(null); setMaskVersions([]); setAsset(null); setImportedAsset(null); setMeshHealth(null); setMeshHealthLoading(false); setRefinementPreview(null); setPreviewImportedAsset(null); setJobError(null); setProgress(null); setPrompt(''); setPromptTemplate(EMPTY_PROMPT_TEMPLATE); };
   const resetProject = () => { clearSource(); setMode('material'); setNavigationMode('orbit'); setQuality('balanced'); setBackground('auto'); setMaterialColor(COLORS[0].value); setAutoRotate(false); setGrid(true); setLightIntensity(1); setExportName('Sculpt — Loop study'); setResetKey((key) => key + 1); setModal(null); };
+  const activeExportAsset = exportTargetJob?.asset ?? asset;
+
   useEffect(() => {
-    if (modal !== 'export' || !asset || asset.simulated) {
+    if (modal !== 'export' || !activeExportAsset || activeExportAsset.simulated) {
       setExportInspection(null);
       setExportInspectionLoading(false);
       return;
     }
     let cancelled = false;
     setExportInspectionLoading(true);
-    void inspectExportAsset(asset.id, exportName)
+    void inspectExportAsset(activeExportAsset.id, exportName)
       .then((info) => {
         if (!cancelled) setExportInspection(info);
       })
@@ -448,29 +538,35 @@ export default function App() {
         if (!cancelled) setExportInspectionLoading(false);
       });
     return () => { cancelled = true; };
-  }, [modal, asset, exportName]);
+  }, [modal, activeExportAsset, exportName]);
 
   const exportAsset = async ({ format, heightMm, stlOptions, objOptions }: ExportRequestPayload) => {
-    if (!viewportApi.current || exporting) return;
+    const targetAsset = exportTargetJob?.asset ?? asset;
+    if ((!targetAsset && !viewportApi.current) || exporting) return;
     setExporting(true);
     try {
       const name = exportName.trim().replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').replace(/\.(glb|obj|stl)$/i, '') || 'Sculpt asset';
-      if ((format === 'stl' || format === 'obj') && (!asset || asset.simulated)) {
+      if ((format === 'stl' || format === 'obj') && (!targetAsset || targetAsset.simulated)) {
         throw new Error(`${format.toUpperCase()} export requires a saved desktop asset`);
       }
-      if (format === 'obj' && asset) {
-        const result = await saveGeneratedObj(asset.id, `${name}.obj`, objOptions);
+      if (format === 'obj' && targetAsset) {
+        const result = await saveGeneratedObj(targetAsset.id, `${name}.obj`, objOptions);
         if (result) {
+          setExportTargetJob(null);
           setModal(null);
           notify(`OBJ exported · ${result.objPath} (${result.sidecarFiles.length} sidecars)`);
         }
       } else {
-        const savedPath = format === 'stl' && asset
-          ? await saveGeneratedStl(asset.id, `${name}.stl`, heightMm, stlOptions)
-          : asset && !asset.simulated
-          ? await saveGeneratedGlb(asset.id, `${name}.glb`)
-          : await saveGlb(await viewportApi.current.exportGlb(), `${name}.glb`);
-        if (savedPath) { setModal(null); notify(`${format.toUpperCase()} exported · ${savedPath}`); }
+        const savedPath = format === 'stl' && targetAsset
+          ? await saveGeneratedStl(targetAsset.id, `${name}.stl`, heightMm, stlOptions)
+          : targetAsset && !targetAsset.simulated
+          ? await saveGeneratedGlb(targetAsset.id, `${name}.glb`)
+          : await saveGlb(await viewportApi.current!.exportGlb(), `${name}.glb`);
+        if (savedPath) {
+          setExportTargetJob(null);
+          setModal(null);
+          notify(`${format.toUpperCase()} exported · ${savedPath}`);
+        }
       }
     } catch (error) { notify(error instanceof Error ? error.message : 'Could not export the asset. Please try again.'); }
     finally { setExporting(false); }
@@ -502,7 +598,7 @@ export default function App() {
         <aside className="source-panel"><div className="source-controls">
           <div className="panel-title"><span>PROJECT</span><button className="icon-button" title="New project" aria-label="New project" disabled={generating} onClick={() => source ? setModal('new') : resetProject()}><Plus size={16} /></button></div>
           <div className="project-name"><span className="project-icon"><Box size={18} /></span><div><h2>{source ? source.name.replace(/\.[^.]+$/, '') : 'Untitled project'}</h2><p>{asset ? '1 generated asset' : 'A new dimension awaits'}</p></div></div>
-          <button className="library-button secondary-button" disabled={generating || sourceLoading} onClick={() => { setModal('library'); void refreshLibrary(); }}>Local library <span>{jobs.filter(job => job.state === 'succeeded').length}</span><ChevronRight size={13} /></button>
+          <button className="library-button secondary-button" disabled={generating || sourceLoading} onClick={() => { setExportTargetJob(null); setModal('library'); void refreshLibrary(true); }}>Local library <span>{jobs.filter(job => job.state === 'succeeded').length}</span><ChevronRight size={13} /></button>
           <div className="source-section"><div className="section-label">SOURCE IMAGE <span>01</span></div>
             <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(event) => { void importImage(event.target.files?.[0]); event.target.value = ''; }} />
             <div className={`drop-zone ${source ? 'has-image' : ''} ${dragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); if (!generating) setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); void importImage(event.dataTransfer.files[0]); }}>
@@ -535,12 +631,12 @@ export default function App() {
             <RefinePanel asset={asset} health={meshHealth} preview={refinementPreview} previewBusy={previewBusy} busy={generating || installing || sourceLoading} onPreview={settings => void previewMeshRefinement(settings)} onClearPreview={clearRefinementPreview} onApply={settings => void applyRefinement(settings)} />
           </> : <><div className="stack-intro"><h3>Look a little closer.</h3><p>The structure behind the surface.</p></div><div className="property-section inspector-section"><div className="section-label">DISPLAY</div><label className="field-label" htmlFor="visualization">Visualization</label><select id="visualization" value={mode} onChange={(event) => setMode(event.target.value as ViewportMode)}>{MODE_OPTIONS.map((option) => <option value={option.id} key={option.id}>{option.label} View</option>)}</select><div className="toggle-row"><span>Perspective grid</span><Toggle label="Perspective grid" enabled={grid || mode === 'technical'} disabled={mode === 'technical'} onToggle={() => setGrid(!grid)} /></div><div className="toggle-row"><span>Turntable rotation</span><Toggle label="Turntable rotation" enabled={autoRotate} onToggle={() => setAutoRotate(!autoRotate)} /></div><button className="secondary-button" onClick={() => setResetKey((key) => key + 1)}><RotateCcw size={13} /> Reset camera <kbd>F</kbd></button></div><MeshHealthPanel health={refinementPreview?.after ?? meshHealth} isPreview={!!refinementPreview} loading={meshHealthLoading} /></>}
           <div className="property-section material-section"><div className="section-label">MATERIAL PREVIEW <CircleDot size={12} /></div><div className="swatch-row">{COLORS.map((color) => <button disabled={!!importedAsset} key={color.value} aria-label={color.name} title={color.name} aria-pressed={materialColor === color.value} className={`material-swatch ${materialColor === color.value ? 'selected' : ''}`} style={{ '--swatch': color.value } as React.CSSProperties} onClick={() => setMaterialColor(color.value)}>{materialColor === color.value && <Check size={12} />}</button>)}<span>{importedAsset ? 'Source colors' : COLORS.find((color) => color.value === materialColor)?.name}</span></div><div className="light-label"><span><Sun size={13} /> Studio lighting</span><span>{Math.round(lightIntensity * 100)}%</span></div><input aria-label="Studio lighting" className="light-slider" type="range" min="0.3" max="2" step="0.05" value={lightIntensity} onChange={(event) => setLightIntensity(Number(event.target.value))} /></div>
-          <div className="property-section asset-metadata"><div className="section-label">ASSET DETAILS <span className="tiny-pill">{asset ? asset.simulated ? 'DEMO' : 'RECONSTRUCTED' : 'SAMPLE'}</span></div><dl><div><dt>Faces</dt><dd>{metadata?.faces.toLocaleString() || '—'}</dd></div><div><dt>Vertices</dt><dd>{metadata?.vertices.toLocaleString() || '—'}</dd></div><div><dt>Materials</dt><dd>{metadata?.materials || '—'}</dd></div>{metadata?.materialLabel && <div><dt>Material status</dt><dd>{metadata.materialLabel}</dd></div>}<div><dt>Texture resolution</dt><dd>{metadata?.textureResolution || 'None'}</dd></div><div><dt>Format</dt><dd>{metadata?.format || 'GLB'}</dd></div>{asset?.metrics && <><div><dt>Compute</dt><dd>{asset.metrics.device === 'mps' ? 'Metal GPU' : asset.metrics.device === 'cuda' ? 'CUDA GPU' : asset.metrics.device}</dd></div><div><dt>Generation</dt><dd>{Math.round(asset.metrics.totalSeconds)} s</dd></div>{(meshHealth || asset.metrics.meshQuality) && <><div><dt>Closed surface</dt><dd>{(() => { const wt = (refinementPreview?.after ?? meshHealth)?.watertight ?? asset.metrics.meshQuality?.watertight; return wt === true ? 'Yes' : wt === false ? 'Open edges' : 'Unknown'; })()}</dd></div><div><dt>Mesh parts</dt><dd>{(refinementPreview?.after ?? meshHealth)?.connectedComponents ?? asset.metrics.meshQuality?.components ?? 'Unknown'}</dd></div><div><dt>Normals</dt><dd>{(refinementPreview?.after ?? meshHealth)?.normals.status ?? 'Unknown'}</dd></div></>}<div><dt>Health report</dt><dd><button type="button" className="text-button" onClick={() => setPanelTab('inspector')}>Inspect mesh health</button></dd></div></>}{(() => { const si = asset?.manifest?.sourceInputs; if (!si || (!si.originalPrompt && !si.composedPrompt && !hasTemplateSelections(si.promptTemplate))) return null; const tpl = formatPromptTemplateSummary(si.promptTemplate); return <> {si.workflow && si.workflow !== 'image_only' && <div><dt>Workflow</dt><dd>{formatWorkflowLabel(si.workflow)}</dd></div>}{si.originalPrompt && <div className="asset-prompt-row"><dt>Original prompt</dt><dd>{si.originalPrompt}</dd></div>}{si.composedPrompt && si.composedPrompt !== si.originalPrompt && <div className="asset-prompt-row"><dt>Composed prompt</dt><dd>{si.composedPrompt}</dd></div>}{tpl.length > 0 && <div className="asset-prompt-row"><dt>Templates</dt><dd>{tpl.join(' · ')}</dd></div>}</>; })()}</dl></div></div>
+          <div className="property-section asset-metadata"><div className="section-label">ASSET DETAILS <span className="tiny-pill">{asset ? asset.simulated ? 'DEMO' : 'RECONSTRUCTED' : 'SAMPLE'}</span></div><dl><div><dt>Faces</dt><dd>{metadata?.faces.toLocaleString() || '—'}</dd></div><div><dt>Vertices</dt><dd>{metadata?.vertices.toLocaleString() || '—'}</dd></div><div><dt>Materials</dt><dd>{metadata?.materials || '—'}</dd></div>{metadata?.materialLabel && <div><dt>Material status</dt><dd>{metadata.materialLabel}</dd></div>}<div><dt>Texture resolution</dt><dd>{metadata?.textureResolution || 'None'}</dd></div><div><dt>Format</dt><dd>{metadata?.format || 'GLB'}</dd></div>{asset?.metrics && <><div><dt>Compute</dt><dd>{asset.metrics.device === 'mps' ? 'Metal GPU' : asset.metrics.device === 'cuda' ? 'CUDA GPU' : asset.metrics.device}</dd></div><div><dt>Generation</dt><dd>{Math.round(asset.metrics.totalSeconds)} s</dd></div>{(meshHealth || asset.metrics.meshQuality) && <><div><dt>Closed surface</dt><dd>{(() => { const wt = (refinementPreview?.after ?? meshHealth)?.watertight ?? asset.metrics.meshQuality?.watertight; return wt === true ? 'Yes' : wt === false ? 'Open edges' : 'Unknown'; })()}</dd></div><div><dt>Mesh parts</dt><dd>{(refinementPreview?.after ?? meshHealth)?.connectedComponents ?? asset.metrics.meshQuality?.components ?? 'Unknown'}</dd></div><div><dt>Normals</dt><dd>{(refinementPreview?.after ?? meshHealth)?.normals.status ?? 'Unknown'}</dd></div></>}<div><dt>Health report</dt><dd><button type="button" className="text-button" onClick={() => setPanelTab('inspector')}>Inspect mesh health</button></dd></div></>}{(() => { const si = asset?.manifest?.sourceInputs; if (!si || (!si.originalPrompt && !si.composedPrompt && !hasTemplateSelections(si.promptTemplate))) return null; const tpl = formatPromptTemplateSummary(si.promptTemplate); return <> {si.workflow && si.workflow !== 'image_only' && <div><dt>Workflow</dt><dd>{formatWorkflowLabel(si.workflow)}</dd></div>}{si.originalPrompt && <div className="asset-prompt-row"><dt>Original prompt</dt><dd>{si.originalPrompt}</dd></div>}{si.composedPrompt && si.composedPrompt !== si.originalPrompt && <div className="asset-prompt-row"><dt>Composed prompt</dt><dd>{si.composedPrompt}</dd></div>}{tpl.length > 0 && <div className="asset-prompt-row"><dt>Templates</dt><dd>{tpl.join(' · ')}</dd></div>}</>; })()}{(() => { if (!asset) return null; const family = getLineageFamily(jobs, asset.id); if (family.length <= 1) return null; const map = buildLibraryLineage(jobs); const currentNode = map.get(asset.id); return <div className="asset-lineage-row"><dt>Version lineage</dt><dd><div className="asset-lineage-controls"><span>v{currentNode?.versionNumber ?? 1} of {family.length}</span><div className="asset-lineage-buttons">{currentNode?.parentJob && <button type="button" className="text-button" onClick={() => void openJob(currentNode.parentJob!)}>Open parent v{Math.max(1, (currentNode.versionNumber ?? 1) - 1)}</button>}{currentNode?.childJobs.slice(0, 2).map((child) => <button key={child.id} type="button" className="text-button" onClick={() => void openJob(child)}>Open child v{map.get(child.id)?.versionNumber ?? 2}</button>)}</div></div></dd></div>; })()}</dl></div></div>
         </aside>
       </div><footer className="app-statusbar"><span><SculptMark size={11} /> SCULPT <span className="status-separator">/</span> 0.1 PREVIEW</span><span><span className="live-dot" /> {hardware?.chip} <span>·</span> {hardware?.memoryGb} GB {hardware?.unifiedMemory ? 'unified memory' : 'RAM'} <span>·</span> {hardware?.detectionSource === 'preview' ? 'Preview profile' : 'Hardware detected'}</span><span><LockKeyhole size={10} /> {engineId === 'demo' ? 'Workspace demo' : selectedEngineInstalled ? 'Local AI ready' : 'Runtime setup required'} <span>·</span> {generating ? 'Processing on device' : 'Idle'}</span></footer>
     </>}
-    {modal && modal !== 'mask' && <Dialog wide={modal === 'hardware'} title={modal === 'library' ? 'Your local library.' : modal === 'export' ? 'Ready for the next step.' : modal === 'hardware' ? 'Your local environment.' : modal === 'new' ? 'Start a new project?' : 'Find your way around.'} onClose={() => { if (!exporting) setModal(null); }}>
-      {modal === 'library' ? <Library jobs={jobs} error={libraryError} busy={libraryBusy || sourceLoading} onRefresh={() => void refreshLibrary()} onOpen={job => void openJob(job)} /> : modal === 'export' ? <ExportPanel name={exportName} onName={setExportName} onExport={(payload) => void exportAsset(payload)} busy={exporting} ready={viewportReady} savedAsset={!!asset && !asset.simulated} metadata={metadata} inspection={exportInspection} inspectionLoading={exportInspectionLoading} meshHealth={refinementPreview?.after ?? meshHealth} /> : modal === 'hardware' ? <><span className="dialog-kicker">SCULPT INFERENCE HARNESS</span><p className="dialog-description">The hardware is yours. The possibilities follow.</p><div className="hardware-modal-summary"><Cpu size={26} /><div><strong>{hardware?.chip}</strong><span>{hardware?.memoryGb} GB {hardware?.unifiedMemory ? 'Unified Memory' : 'RAM'} · {hardware?.architecture}</span></div><span className="live-dot" /></div><dl className="hardware-modal-details"><div><dt>Operating system</dt><dd>{hardware?.os} {hardware?.osVersion}</dd></div><div><dt>Graphics</dt><dd>{hardware?.gpu}</dd></div>{hardware?.availableMemoryGb != null && <div><dt>Available RAM</dt><dd>{hardware.availableMemoryGb} GB free of {hardware.memoryGb} GB</dd></div>}{hardware?.freeStorageGb != null && <div><dt>Free storage</dt><dd>{hardware.freeStorageGb} GB free{hardware.storageGb ? ` of ${hardware.storageGb} GB` : ''}</dd></div>}{!!hardware?.npu && <div><dt>NPU</dt><dd>{hardware.npu}</dd></div>}<div><dt>Compute capability</dt><dd>{hardware?.computeBackends.join(', ') || 'Unknown'}</dd></div>{!!hardware?.backendProbes?.length && <div><dt>Backend probes</dt><dd>{hardware.backendProbes.map((probe) => `${probe.backend}: ${probe.available ? 'ok' : probe.status}`).join(' · ')}</dd></div>}<div><dt>Detection</dt><dd>{hardware?.detectionSource === 'native' ? 'Native hardware APIs' : 'M4 development fixture'}</dd></div></dl><label className="field-label" htmlFor="engine-profile">Engine profile</label><select id="engine-profile" value={engineId} disabled={generating} onChange={(event) => selectEngine(event.target.value)}>{engines.map((engine) => <option key={engine.id} value={engine.id} disabled={engine.compatibility === 'unsupported'}>{engine.name} · {!engine.implemented ? 'Unavailable' : engine.compatibility === 'recommended' ? 'Recommended' : engine.compatibilityStatus === 'insufficient_resources' ? 'Insufficient resources' : engine.compatibilityStatus === 'runtime_missing' ? 'Runtime missing' : engine.compatibility === 'unsupported' ? 'Unsupported' : engine.compatibilityStatus === 'experimental' ? 'Experimental' : engine.compatibilityStatus === 'compatible_unverified' ? 'Unverified' : 'Available'}</option>)}</select>{selectedEngine && <div className="engine-modal-badges">{(() => { const badges = engineStatusBadges(selectedEngine, backend); return <><span className={`engine-tag ${badges.primary.tone}`}>{badges.primary.label}</span>{badges.secondary && <span className={`install-pill ${badges.secondary.tone}`}>{badges.secondary.label}</span>}</>; })()}</div>}<div className="dialog-note"><Info size={14} /><span>{selectedEngine?.reason}{selectedEngine?.matchedBackend ? ` (${selectedEngine.matchedBackend}${selectedEngine.matchedAdapter ? ` · ${selectedEngine.matchedAdapter}` : ''})` : ''} {engineId !== 'demo' && backend?.message}</span></div>{selectedEngine && <EngineDetails engine={selectedEngine} backend={backend} defaultOpen />}<RuntimeSetup {...runtimeSetup} /><div className="harness-path"><span>UI</span><ChevronRight size={12} /><strong>Sculpt Harness</strong><ChevronRight size={12} /><span>Runtime</span><ChevronRight size={12} /><span>Engine</span></div><button className="secondary-button full-width" disabled={generating} onClick={() => { setModal(null); setSetupComplete(false); }}><ArrowLeft size={13} /> Return to setup</button></> : modal === 'new' ? <><p className="dialog-description">Start a fresh workspace. Desktop generations remain saved in your local library.</p><div className="dialog-button-row"><button className="secondary-button" onClick={() => setModal('export')}><Download size={14} /> Export first</button><button className="primary-button" onClick={resetProject}>New project <Plus size={14} /></button></div></> : <><span className="dialog-kicker">A LITTLE GUIDANCE</span><p className="dialog-description">Drop in an image, reconstruct your object, then explore the geometry beneath the surface.</p><div className="shortcut-list">{[['Import image', isMac ? '⌘ O' : 'Ctrl + O'], ['Export GLB', isMac ? '⌘ E' : 'Ctrl + E'], ['Frame / reset camera', 'F'], ['Toggle grid', 'G'], ['Material / Wireframe / Points / Technical', '1 – 4'], ['Orbit', 'Drag'], ['Pan', 'Shift + drag'], ['Zoom', 'Scroll']].map(([label, shortcut]) => <div key={label}><span>{label}</span><kbd>{shortcut}</kbd></div>)}</div><div className="dialog-note"><ShieldCheck size={16} /><span>TripoSR reconstructs a single object locally. Use a sharp image with one unobstructed object; transparent backgrounds also work. Back surfaces are inferred and results vary. Refine adjusts extraction, fragments and smoothing. Refine can also bake color textures from the saved scene. Retopology remains planned. Workspace Demo generates a procedural sculpture.</span></div></>}
+    {modal && modal !== 'mask' && <Dialog wide={modal === 'hardware' || modal === 'library'} title={modal === 'library' ? 'Your local library.' : modal === 'export' ? 'Ready for the next step.' : modal === 'hardware' ? 'Your local environment.' : modal === 'new' ? 'Start a new project?' : 'Find your way around.'} onClose={() => { if (!exporting) { setExportTargetJob(null); setModal(null); } }}>
+      {modal === 'library' ? <Library jobs={jobs} error={libraryError} busy={libraryBusy || sourceLoading} libraryInfo={libraryInfo} integrity={libraryIntegrity} integrityBusy={libraryIntegrityBusy} backupBusy={libraryBackupBusy} backupResult={libraryBackupResult} isNativeDesktop={hardware?.detectionSource === 'native'} onRefresh={() => void refreshLibrary(true)} onOpen={job => void openJob(job)} onExport={job => { setExportTargetJob(job); setExportName(job.request.imageName.replace(/\.[^.]+$/, '')); setModal('export'); }} onVerifyIntegrity={() => void runVerifyLibraryIntegrity()} onBackup={() => void runBackupLibrary()} onOpenFolder={() => void runOpenLibraryFolder()} onCopyPath={path => void runCopyLibraryPath(path)} /> : modal === 'export' ? <ExportPanel name={exportName} onName={setExportName} onExport={(payload) => void exportAsset(payload)} busy={exporting} ready={viewportReady || (!!activeExportAsset && !activeExportAsset.simulated)} savedAsset={!!activeExportAsset && !activeExportAsset.simulated} metadata={exportTargetJob ? null : metadata} inspection={exportInspection} inspectionLoading={exportInspectionLoading} meshHealth={exportTargetJob ? (exportTargetJob.asset?.metrics?.meshHealth ?? null) : (refinementPreview?.after ?? meshHealth)} /> : modal === 'hardware' ? <><span className="dialog-kicker">SCULPT INFERENCE HARNESS</span><p className="dialog-description">The hardware is yours. The possibilities follow.</p><div className="hardware-modal-summary"><Cpu size={26} /><div><strong>{hardware?.chip}</strong><span>{hardware?.memoryGb} GB {hardware?.unifiedMemory ? 'Unified Memory' : 'RAM'} · {hardware?.architecture}</span></div><span className="live-dot" /></div><dl className="hardware-modal-details"><div><dt>Operating system</dt><dd>{hardware?.os} {hardware?.osVersion}</dd></div><div><dt>Graphics</dt><dd>{hardware?.gpu}</dd></div>{hardware?.availableMemoryGb != null && <div><dt>Available RAM</dt><dd>{hardware.availableMemoryGb} GB free of {hardware.memoryGb} GB</dd></div>}{hardware?.freeStorageGb != null && <div><dt>Free storage</dt><dd>{hardware.freeStorageGb} GB free{hardware.storageGb ? ` of ${hardware.storageGb} GB` : ''}</dd></div>}{!!hardware?.npu && <div><dt>NPU</dt><dd>{hardware.npu}</dd></div>}<div><dt>Compute capability</dt><dd>{hardware?.computeBackends.join(', ') || 'Unknown'}</dd></div>{!!hardware?.backendProbes?.length && <div><dt>Backend probes</dt><dd>{hardware.backendProbes.map((probe) => `${probe.backend}: ${probe.available ? 'ok' : probe.status}`).join(' · ')}</dd></div>}<div><dt>Detection</dt><dd>{hardware?.detectionSource === 'native' ? 'Native hardware APIs' : 'M4 development fixture'}</dd></div></dl><label className="field-label" htmlFor="engine-profile">Engine profile</label><select id="engine-profile" value={engineId} disabled={generating} onChange={(event) => selectEngine(event.target.value)}>{engines.map((engine) => <option key={engine.id} value={engine.id} disabled={engine.compatibility === 'unsupported'}>{engine.name} · {!engine.implemented ? 'Unavailable' : engine.compatibility === 'recommended' ? 'Recommended' : engine.compatibilityStatus === 'insufficient_resources' ? 'Insufficient resources' : engine.compatibilityStatus === 'runtime_missing' ? 'Runtime missing' : engine.compatibility === 'unsupported' ? 'Unsupported' : engine.compatibilityStatus === 'experimental' ? 'Experimental' : engine.compatibilityStatus === 'compatible_unverified' ? 'Unverified' : 'Available'}</option>)}</select>{selectedEngine && <div className="engine-modal-badges">{(() => { const badges = engineStatusBadges(selectedEngine, backend); return <><span className={`engine-tag ${badges.primary.tone}`}>{badges.primary.label}</span>{badges.secondary && <span className={`install-pill ${badges.secondary.tone}`}>{badges.secondary.label}</span>}</>; })()}</div>}<div className="dialog-note"><Info size={14} /><span>{selectedEngine?.reason}{selectedEngine?.matchedBackend ? ` (${selectedEngine.matchedBackend}${selectedEngine.matchedAdapter ? ` · ${selectedEngine.matchedAdapter}` : ''})` : ''} {engineId !== 'demo' && backend?.message}</span></div>{selectedEngine && <EngineDetails engine={selectedEngine} backend={backend} defaultOpen />}<RuntimeSetup {...runtimeSetup} /><div className="harness-path"><span>UI</span><ChevronRight size={12} /><strong>Sculpt Harness</strong><ChevronRight size={12} /><span>Runtime</span><ChevronRight size={12} /><span>Engine</span></div><button className="secondary-button full-width" disabled={generating} onClick={() => { setModal(null); setSetupComplete(false); }}><ArrowLeft size={13} /> Return to setup</button></> : modal === 'new' ? <><p className="dialog-description">Start a fresh workspace. Desktop generations remain saved in your local library.</p><div className="dialog-button-row"><button className="secondary-button" onClick={() => setModal('export')}><Download size={14} /> Export first</button><button className="primary-button" onClick={resetProject}>New project <Plus size={14} /></button></div></> : <><span className="dialog-kicker">A LITTLE GUIDANCE</span><p className="dialog-description">Drop in an image, reconstruct your object, then explore the geometry beneath the surface.</p><div className="shortcut-list">{[['Import image', isMac ? '⌘ O' : 'Ctrl + O'], ['Export GLB', isMac ? '⌘ E' : 'Ctrl + E'], ['Frame / reset camera', 'F'], ['Toggle grid', 'G'], ['Material / Wireframe / Points / Technical', '1 – 4'], ['Orbit', 'Drag'], ['Pan', 'Shift + drag'], ['Zoom', 'Scroll']].map(([label, shortcut]) => <div key={label}><span>{label}</span><kbd>{shortcut}</kbd></div>)}</div><div className="dialog-note"><ShieldCheck size={16} /><span>TripoSR reconstructs a single object locally. Use a sharp image with one unobstructed object; transparent backgrounds also work. Back surfaces are inferred and results vary. Refine adjusts extraction, fragments and smoothing. Refine can also bake color textures from the saved scene. Retopology remains planned. Workspace Demo generates a procedural sculpture.</span></div></>}
     </Dialog>}
     {toast && <div className="toast" role="status"><Info size={15} /><span>{toast}</span><button className="icon-button" aria-label="Dismiss notification" onClick={() => setToast(null)}><X size={13} /></button></div>}
   </div>;

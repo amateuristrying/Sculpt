@@ -22,9 +22,137 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const MAX_SNAPSHOT_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_RECORDS: usize = 20_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrityState {
+    Ok,
+    Missing,
+    Corrupt,
+    LegacySynthesizable,
+    Invalid,
+    NotApplicable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobOverallIntegrity {
+    Ok,
+    Degraded,
+    Damaged,
+    NotApplicable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceIntegrityItem {
+    pub source_id: String,
+    pub name: String,
+    pub mime_type: String,
+    pub expected_sha256: String,
+    pub byte_length: u64,
+    pub status: IntegrityState,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobIntegrityItem {
+    pub job_id: String,
+    pub image_name: String,
+    pub state: JobState,
+    pub is_simulated: bool,
+    pub parent_asset_id: Option<String>,
+    pub version_number: u32,
+    pub mesh_status: IntegrityState,
+    pub manifest_status: IntegrityState,
+    pub source_status: IntegrityState,
+    pub mask_status: IntegrityState,
+    pub cache_status: IntegrityState,
+    pub overall_status: JobOverallIntegrity,
+    pub issues: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryStorageBreakdown {
+    pub total_bytes: u64,
+    pub sources_bytes: u64,
+    pub masks_bytes: u64,
+    pub jobs_bytes: u64,
+    pub metadata_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryInfo {
+    pub library_path: String,
+    pub schema_version: u32,
+    pub storage: LibraryStorageBreakdown,
+    pub source_count: usize,
+    pub job_count: usize,
+    pub succeeded_count: usize,
+    pub interrupted_count: usize,
+    pub backup_files: Vec<String>,
+    pub restore_guidance: Vec<String>,
+    pub open_error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryIntegrityReport {
+    pub library_path: String,
+    pub schema_version: u32,
+    pub verified_at: String,
+    pub storage: LibraryStorageBreakdown,
+    pub source_count: usize,
+    pub job_count: usize,
+    pub succeeded_count: usize,
+    pub interrupted_count: usize,
+    pub verified_ok_count: usize,
+    pub degraded_count: usize,
+    pub damaged_count: usize,
+    pub backup_files: Vec<String>,
+    pub sources: Vec<SourceIntegrityItem>,
+    pub jobs: Vec<JobIntegrityItem>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupManifestFile {
+    pub relative_path: String,
+    pub byte_length: u64,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupManifest {
+    pub schema_version: u32,
+    pub created_at: String,
+    pub library_schema_version: u32,
+    pub source_count: usize,
+    pub job_count: usize,
+    pub file_count: usize,
+    pub total_bytes: u64,
+    pub library_json_sha256: String,
+    pub files: Vec<BackupManifestFile>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryBackupResult {
+    pub backup_path: String,
+    pub file_count: usize,
+    pub total_bytes: u64,
+    pub verified_ok: bool,
+    pub library_json_sha256: String,
+    pub integrity_warnings: Vec<String>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -171,7 +299,7 @@ impl Library {
         if fs::symlink_metadata(&path).is_ok() {
             reject_symlink(&path)?;
         }
-        let (snapshot, migrated) = if exists {
+        let (snapshot, migrated_from, raw_bytes) = if exists {
             let mut file = open_private(&path, false)?;
             if file.metadata().map_err(storage_error)?.len() > MAX_SNAPSHOT_BYTES {
                 return Err("The Sculpt library exceeds its safe size limit".into());
@@ -184,9 +312,10 @@ impl Library {
             if bytes.len() as u64 > MAX_SNAPSHOT_BYTES {
                 return Err("The Sculpt library exceeds its safe size limit".into());
             }
-            read_snapshot(&bytes)?
+            let (snapshot, migrated_from) = read_snapshot_with_origin(&bytes)?;
+            (snapshot, migrated_from, Some(bytes))
         } else {
-            (Snapshot::default(), false)
+            (Snapshot::default(), None, None)
         };
         validate_snapshot(&snapshot)?;
         let mut library = Self {
@@ -194,8 +323,16 @@ impl Library {
             snapshot,
             _lock: lock,
         };
+        cleanup_stale_snapshot_temps(&library.root);
+        if let (Some(old_ver), Some(orig_bytes)) = (migrated_from, raw_bytes.as_deref()) {
+            let backup_name = format!("library.v{old_ver}.bak.json");
+            let backup_path = library.root.join(backup_name);
+            if fs::symlink_metadata(&backup_path).is_err() {
+                write_atomic_private(&library.root, &backup_path, ".bak", orig_bytes)?;
+            }
+        }
         let mut recovered = library.snapshot.clone();
-        let mut changed = !exists || migrated;
+        let mut changed = !exists || migrated_from.is_some();
         for job in recovered.jobs.values_mut() {
             if job.state == JobState::Running {
                 job.state = JobState::Interrupted;
@@ -210,7 +347,25 @@ impl Library {
         if changed {
             library.commit(recovered)?;
         }
+        if migrated_from.is_some() {
+            library.backfill_legacy_manifests();
+        }
         Ok(library)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn display_path(&self) -> String {
+        super::paths::strip_extended_prefix_if_safe(&self.root)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[allow(dead_code)]
+    pub fn schema_version(&self) -> u32 {
+        self.snapshot.version
     }
 
     pub fn source_directory(&self) -> Result<PathBuf, String> {
@@ -658,6 +813,21 @@ impl Library {
             .unwrap_or_else(|| serde_json::json!({}));
         let mut migrated =
             AssetManifest::from_legacy_metrics(id, &job.created_at, &metrics, artifact)?;
+        if migrated.source_inputs.source_image_id.is_none() {
+            migrated.source_inputs.source_image_id = job.request.source_id.clone();
+        }
+        if migrated.source_inputs.source_image_sha256.is_none() {
+            if let Some(sid) = job.request.source_id.as_deref() {
+                migrated.source_inputs.source_image_sha256 = self
+                    .snapshot
+                    .sources
+                    .get(sid)
+                    .map(|s| s.asset.sha256.clone());
+            }
+        }
+        if migrated.source_inputs.mask_sha256.is_none() {
+            migrated.source_inputs.mask_sha256 = job.request.mask_sha256.clone();
+        }
         if migrated.source_inputs.original_prompt.is_none() {
             migrated.source_inputs.original_prompt = job.request.original_prompt.clone();
         }
@@ -670,8 +840,202 @@ impl Library {
         if migrated.source_inputs.prompt_template.is_none() {
             migrated.source_inputs.prompt_template = job.request.prompt_template.clone();
         }
+        if migrated.lineage.parent_asset_id.is_none() {
+            migrated.lineage.parent_asset_id = job.request.parent_asset_id.clone();
+        }
+        if migrated.lineage.parent_asset_id.is_some() {
+            migrated.lineage.operation = super::asset_manifest::AssetOperation::Refine;
+            let ancestors = ancestor_chain(&self.snapshot, &job.request);
+            migrated.lineage.parent_asset_version = Some(ancestors.len() as u32);
+            migrated.lineage.ancestor_asset_ids = ancestors;
+        }
+        migrated.provenance.engine_id = job.request.engine_id.clone();
         migrated.validate()?;
         Ok(migrated)
+    }
+
+    /// Backfills `manifest.json` on disk for legacy completed jobs that predated
+    /// per-asset manifests, skipping any damaged or missing meshes without deleting records.
+    fn backfill_legacy_manifests(&self) {
+        for (id, job) in &self.snapshot.jobs {
+            if job.state != JobState::Succeeded || !job.asset.as_ref().is_some_and(|a| !a.simulated)
+            {
+                continue;
+            }
+            let Ok(job_dir) = self.job_directory(id) else {
+                continue;
+            };
+            let manifest_path = job_dir.join("manifest.json");
+            if fs::symlink_metadata(&manifest_path).is_ok() {
+                continue;
+            }
+            if self.asset_path(id).is_err() {
+                continue;
+            }
+            if let Ok(manifest) = self.read_manifest(id) {
+                if let Ok(json) = manifest.to_json() {
+                    let _ = write_atomic_private(
+                        &job_dir,
+                        &manifest_path,
+                        ".manifest",
+                        json.as_bytes(),
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn library_info(&self) -> LibraryInfo {
+        let storage = compute_storage_breakdown(&self.root);
+        let backup_files = list_backup_files(&self.root);
+        let succeeded_count = self
+            .snapshot
+            .jobs
+            .values()
+            .filter(|j| j.state == JobState::Succeeded)
+            .count();
+        let interrupted_count = self
+            .snapshot
+            .jobs
+            .values()
+            .filter(|j| j.state == JobState::Interrupted)
+            .count();
+        LibraryInfo {
+            library_path: self.display_path(),
+            schema_version: self.snapshot.version,
+            storage,
+            source_count: self.snapshot.sources.len(),
+            job_count: self.snapshot.jobs.len(),
+            succeeded_count,
+            interrupted_count,
+            backup_files,
+            restore_guidance: default_restore_guidance(),
+            open_error: None,
+        }
+    }
+
+    pub fn verify_integrity(&self) -> LibraryIntegrityReport {
+        verify_root_integrity(&self.root, &self.snapshot)
+    }
+
+    pub fn backup_to_directory(
+        &self,
+        destination_parent: &Path,
+    ) -> Result<LibraryBackupResult, String> {
+        let dest_meta = fs::symlink_metadata(destination_parent)
+            .map_err(|_| "Chosen backup destination folder does not exist.".to_string())?;
+        if dest_meta.file_type().is_symlink() || !dest_meta.is_dir() {
+            return Err("Backup destination must be a regular directory.".into());
+        }
+        let canonical_dest = destination_parent.canonicalize().map_err(storage_error)?;
+        if canonical_dest == self.root || canonical_dest.starts_with(&self.root) {
+            return Err("Choose a backup folder outside the Sculpt library directory.".into());
+        }
+
+        let epoch_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let stamp = super::asset_manifest::format_epoch_secs_to_rfc3339(epoch_secs)
+            .replace(':', "-")
+            .replace('T', "_")
+            .trim_end_matches('Z')
+            .to_string();
+        let mut backup_dir = canonical_dest.join(format!("Sculpt-library-backup-{stamp}"));
+        if backup_dir.exists() {
+            let short = &uuid::Uuid::new_v4().to_string()[..8];
+            backup_dir = canonical_dest.join(format!("Sculpt-library-backup-{stamp}-{short}"));
+        }
+        fs::create_dir_all(&backup_dir).map_err(storage_error)?;
+
+        let mut files = Vec::new();
+        let mut total_bytes = 0u64;
+
+        let library_json_src = self.root.join("library.json");
+        let library_json_sha256 = if library_json_src.is_file() {
+            let (len, sha) = copy_regular_file_hashed(
+                &library_json_src,
+                &backup_dir.join("library.json"),
+                "library.json",
+                &mut files,
+            )?;
+            total_bytes += len;
+            sha
+        } else {
+            return Err("library.json is missing; cannot back up library.".into());
+        };
+
+        for backup_name in list_backup_files(&self.root) {
+            let src = self.root.join(&backup_name);
+            if src.is_file() {
+                let (len, _) = copy_regular_file_hashed(
+                    &src,
+                    &backup_dir.join(&backup_name),
+                    &backup_name,
+                    &mut files,
+                )?;
+                total_bytes += len;
+            }
+        }
+
+        for subdir in ["sources", "masks", "jobs"] {
+            let src_dir = self.root.join(subdir);
+            if fs::symlink_metadata(&src_dir)
+                .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+            {
+                let copied = copy_directory_filtered(
+                    &src_dir,
+                    &backup_dir.join(subdir),
+                    subdir,
+                    &mut files,
+                )?;
+                total_bytes += copied;
+            }
+        }
+
+        let manifest = BackupManifest {
+            schema_version: 1,
+            created_at: super::asset_manifest::format_epoch_secs_to_rfc3339(epoch_secs),
+            library_schema_version: self.snapshot.version,
+            source_count: self.snapshot.sources.len(),
+            job_count: self.snapshot.jobs.len(),
+            file_count: files.len(),
+            total_bytes,
+            library_json_sha256: library_json_sha256.clone(),
+            files,
+        };
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(storage_error)?;
+        write_atomic_private(
+            &backup_dir,
+            &backup_dir.join("backup-manifest.json"),
+            ".backup-manifest",
+            &manifest_bytes,
+        )?;
+
+        let report = verify_backup_directory(&backup_dir)?;
+        let mut integrity_warnings = report.warnings.clone();
+        for job in &report.jobs {
+            if job.overall_status == JobOverallIntegrity::Damaged {
+                integrity_warnings.push(format!(
+                    "{} ({}): {}",
+                    job.image_name,
+                    job.job_id,
+                    job.issues.join("; ")
+                ));
+            }
+        }
+        let verified_ok = report.damaged_count == 0 && report.warnings.is_empty();
+
+        Ok(LibraryBackupResult {
+            backup_path: super::paths::strip_extended_prefix_if_safe(&backup_dir)
+                .to_string_lossy()
+                .into_owned(),
+            file_count: manifest.file_count,
+            total_bytes,
+            verified_ok,
+            library_json_sha256,
+            integrity_warnings,
+        })
     }
 
     fn mesh_path(&self, id: &str) -> Result<PathBuf, String> {
@@ -766,13 +1130,19 @@ struct LegacySnapshot {
     _trial: serde::de::IgnoredAny,
 }
 
-fn read_snapshot(bytes: &[u8]) -> Result<(Snapshot, bool), String> {
+fn read_snapshot_with_origin(bytes: &[u8]) -> Result<(Snapshot, Option<u32>), String> {
     if let Ok(mut snapshot) = serde_json::from_slice::<Snapshot>(bytes) {
-        let migrated = snapshot.version == 1;
-        if migrated {
-            snapshot.version = VERSION;
+        if snapshot.version == VERSION {
+            return Ok((snapshot, None));
         }
-        return Ok((snapshot, migrated));
+        if snapshot.version == 1 || snapshot.version == 2 {
+            let origin = snapshot.version;
+            snapshot.version = VERSION;
+            return Ok((snapshot, Some(origin)));
+        }
+        return Err(
+            "This Sculpt library version is unsupported; update Sculpt before opening it".into(),
+        );
     }
     let legacy: LegacySnapshot = serde_json::from_slice(bytes).map_err(|_| {
         "The Sculpt library is damaged. Restore library.json from a backup; it has not been reset.".to_string()
@@ -788,8 +1158,14 @@ fn read_snapshot(bytes: &[u8]) -> Result<(Snapshot, bool), String> {
             sources: legacy.sources,
             jobs: legacy.jobs,
         },
-        true,
+        Some(1),
     ))
+}
+
+#[cfg(test)]
+fn read_snapshot(bytes: &[u8]) -> Result<(Snapshot, bool), String> {
+    let (snapshot, origin) = read_snapshot_with_origin(bytes)?;
+    Ok((snapshot, origin.is_some()))
 }
 
 fn validate_snapshot(snapshot: &Snapshot) -> Result<(), String> {
@@ -1181,6 +1557,640 @@ fn now() -> String {
 
 fn storage_error(error: impl std::fmt::Display) -> String {
     format!("Could not access the Sculpt library: {error}")
+}
+
+fn cleanup_stale_snapshot_temps(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(".library-") && name.ends_with(".tmp") {
+            if let Ok(meta) = fs::symlink_metadata(&path) {
+                if meta.is_file() && !meta.file_type().is_symlink() {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
+    }
+}
+
+fn default_restore_guidance() -> Vec<String> {
+    vec![
+        "Back up the entire library folder (library.json, sources, masks, and jobs) before major Sculpt upgrades or downgrades.".into(),
+        "To restore a backup: close Sculpt completely, replace the library folder contents with your verified backup (excluding any old .library.lock file), and reopen Sculpt.".into(),
+        "Model weights and Python/native runtimes live in a separate runtime directory; uninstalling or repairing an engine never deletes your saved library.".into(),
+    ]
+}
+
+pub fn inspect_unavailable_library_info(root: &Path, error: &str) -> LibraryInfo {
+    let display = super::paths::strip_extended_prefix_if_safe(root)
+        .to_string_lossy()
+        .into_owned();
+    LibraryInfo {
+        library_path: display,
+        schema_version: VERSION,
+        storage: compute_storage_breakdown(root),
+        source_count: 0,
+        job_count: 0,
+        succeeded_count: 0,
+        interrupted_count: 0,
+        backup_files: list_backup_files(root),
+        restore_guidance: default_restore_guidance(),
+        open_error: Some(error.to_string()),
+    }
+}
+
+fn directory_regular_bytes(dir: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        return 0;
+    };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    if meta.is_file() {
+        return meta.len();
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| directory_regular_bytes(&entry.path()))
+        .sum()
+}
+
+fn list_backup_files(root: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut backups: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("library.v")
+                && name.ends_with(".bak.json")
+                && fs::symlink_metadata(entry.path())
+                    .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+            {
+                return Some(name);
+            }
+            None
+        })
+        .collect();
+    backups.sort();
+    backups
+}
+
+fn compute_storage_breakdown(root: &Path) -> LibraryStorageBreakdown {
+    let sources_bytes = directory_regular_bytes(&root.join("sources"));
+    let masks_bytes = directory_regular_bytes(&root.join("masks"));
+    let jobs_bytes = directory_regular_bytes(&root.join("jobs"));
+    let mut metadata_bytes = fs::symlink_metadata(root.join("library.json"))
+        .ok()
+        .filter(|m| m.is_file() && !m.file_type().is_symlink())
+        .map_or(0, |m| m.len());
+    for bak in list_backup_files(root) {
+        metadata_bytes += fs::symlink_metadata(root.join(bak))
+            .ok()
+            .filter(|m| m.is_file() && !m.file_type().is_symlink())
+            .map_or(0, |m| m.len());
+    }
+    LibraryStorageBreakdown {
+        total_bytes: sources_bytes + masks_bytes + jobs_bytes + metadata_bytes,
+        sources_bytes,
+        masks_bytes,
+        jobs_bytes,
+        metadata_bytes,
+    }
+}
+
+enum FileCheckError {
+    Missing,
+    Invalid(String),
+    Corrupt(String),
+}
+
+fn stream_file_sha256(path: &Path, max_bytes: u64) -> Result<(u64, String), FileCheckError> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(FileCheckError::Missing),
+        Err(e) => return Err(FileCheckError::Invalid(e.to_string())),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(FileCheckError::Invalid(
+            "File is a symbolic link inside the Sculpt library".into(),
+        ));
+    }
+    if !meta.is_file() {
+        return Err(FileCheckError::Invalid("Path is not a regular file".into()));
+    }
+    if meta.len() > max_bytes {
+        return Err(FileCheckError::Corrupt(format!(
+            "File size ({} bytes) exceeds safety limit ({} bytes)",
+            meta.len(),
+            max_bytes
+        )));
+    }
+    let mut file = open_private(path, false).map_err(FileCheckError::Invalid)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let read = file
+            .read(&mut buf)
+            .map_err(|e| FileCheckError::Invalid(e.to_string()))?;
+        if read == 0 {
+            break;
+        }
+        total += read as u64;
+        if total > max_bytes {
+            return Err(FileCheckError::Corrupt(
+                "File grew past safety limit while verifying".into(),
+            ));
+        }
+        hasher.update(&buf[..read]);
+    }
+    Ok((total, format!("{:x}", hasher.finalize())))
+}
+
+fn compute_job_version_number(snapshot: &Snapshot, job_id: &str) -> u32 {
+    let mut depth = 1u32;
+    let mut seen = BTreeSet::new();
+    seen.insert(job_id.to_string());
+    let mut cursor = snapshot
+        .jobs
+        .get(job_id)
+        .and_then(|j| j.request.parent_asset_id.as_deref());
+    while let Some(pid) = cursor {
+        if !seen.insert(pid.to_string()) {
+            break;
+        }
+        depth += 1;
+        cursor = snapshot
+            .jobs
+            .get(pid)
+            .and_then(|j| j.request.parent_asset_id.as_deref());
+    }
+    depth
+}
+
+fn verify_source_integrity(root: &Path, saved: &SavedSource) -> SourceIntegrityItem {
+    let path = root
+        .join("sources")
+        .join(format!("{}.{}", saved.asset.id, saved.extension));
+    let (status, byte_length, detail) =
+        match stream_file_sha256(&path, assets::MAX_IMAGE_BYTES as u64) {
+            Ok((len, sha)) if len > 0 && sha == saved.asset.sha256 => {
+                (IntegrityState::Ok, len, "SHA-256 verified".to_string())
+            }
+            Ok((0, _)) => (
+                IntegrityState::Corrupt,
+                0,
+                "Stored source file is empty".to_string(),
+            ),
+            Ok((len, sha)) => (
+                IntegrityState::Corrupt,
+                len,
+                format!(
+                    "Source SHA-256 mismatch (expected {}…, found {}…)",
+                    &saved.asset.sha256[..12],
+                    &sha[..12]
+                ),
+            ),
+            Err(FileCheckError::Missing) => (
+                IntegrityState::Missing,
+                0,
+                "Source image file is missing from sources/".to_string(),
+            ),
+            Err(FileCheckError::Invalid(reason)) => (IntegrityState::Invalid, 0, reason),
+            Err(FileCheckError::Corrupt(reason)) => (IntegrityState::Corrupt, 0, reason),
+        };
+    SourceIntegrityItem {
+        source_id: saved.asset.id.clone(),
+        name: saved.asset.name.clone(),
+        mime_type: saved.asset.mime_type.clone(),
+        expected_sha256: saved.asset.sha256.clone(),
+        byte_length,
+        status,
+        detail,
+    }
+}
+
+fn verify_job_integrity(
+    root: &Path,
+    snapshot: &Snapshot,
+    job: &JobRecord,
+    source_map: &BTreeMap<String, &SourceIntegrityItem>,
+) -> JobIntegrityItem {
+    let is_simulated = job.asset.as_ref().is_some_and(|a| a.simulated);
+    let version_number = compute_job_version_number(snapshot, &job.id);
+    let mut issues = Vec::new();
+
+    let source_status = match job.request.source_id.as_deref() {
+        Some(sid) => match source_map.get(sid) {
+            Some(item) => {
+                if item.status != IntegrityState::Ok {
+                    issues.push(format!("Source image '{}': {}", item.name, item.detail));
+                }
+                item.status
+            }
+            None => {
+                issues.push("Referenced source record is missing from library.json".into());
+                IntegrityState::Missing
+            }
+        },
+        None => IntegrityState::NotApplicable,
+    };
+
+    let mask_status = match (&job.request.source_id, &job.request.mask_sha256) {
+        (Some(sid), Some(msha)) => {
+            let mask_path = root.join("masks").join(sid).join(format!("{msha}.png"));
+            match stream_file_sha256(&mask_path, 5 * 1024 * 1024) {
+                Ok((_, actual)) if actual == *msha => IntegrityState::Ok,
+                Ok((_, actual)) => {
+                    issues.push(format!(
+                        "Foreground mask SHA-256 mismatch ({}… vs {}…)",
+                        &msha[..12],
+                        &actual[..12]
+                    ));
+                    IntegrityState::Corrupt
+                }
+                Err(FileCheckError::Missing) => {
+                    issues.push("Saved foreground mask PNG is missing".into());
+                    IntegrityState::Missing
+                }
+                Err(FileCheckError::Invalid(reason)) => {
+                    issues.push(format!("Foreground mask invalid: {reason}"));
+                    IntegrityState::Invalid
+                }
+                Err(FileCheckError::Corrupt(reason)) => {
+                    issues.push(format!("Foreground mask damaged: {reason}"));
+                    IntegrityState::Corrupt
+                }
+            }
+        }
+        _ => IntegrityState::NotApplicable,
+    };
+
+    if job.state != JobState::Succeeded || is_simulated {
+        return JobIntegrityItem {
+            job_id: job.id.clone(),
+            image_name: job.request.image_name.clone(),
+            state: job.state,
+            is_simulated,
+            parent_asset_id: job.request.parent_asset_id.clone(),
+            version_number,
+            mesh_status: IntegrityState::NotApplicable,
+            manifest_status: IntegrityState::NotApplicable,
+            source_status,
+            mask_status,
+            cache_status: IntegrityState::NotApplicable,
+            overall_status: JobOverallIntegrity::NotApplicable,
+            issues,
+        };
+    }
+
+    let job_dir = root.join("jobs").join(&job.id);
+    let mesh_path = job_dir.join("mesh.glb");
+    let mesh_status = match stream_file_sha256(&mesh_path, assets::MAX_GLB_BYTES as u64) {
+        Ok((len, sha)) => {
+            let expected_len = job.artifact_byte_length.unwrap_or(0);
+            let expected_sha = job.artifact_sha256.as_deref().unwrap_or("");
+            if len != expected_len || sha != expected_sha {
+                issues.push(
+                    "Saved mesh.glb checksum or byte length does not match library record".into(),
+                );
+                IntegrityState::Corrupt
+            } else if let Err(err) = assets::read_valid_glb(&mesh_path) {
+                issues.push(format!("Saved mesh.glb failed GLB structure check: {err}"));
+                IntegrityState::Corrupt
+            } else {
+                IntegrityState::Ok
+            }
+        }
+        Err(FileCheckError::Missing) => {
+            issues.push("Saved mesh.glb is missing from jobs directory".into());
+            IntegrityState::Missing
+        }
+        Err(FileCheckError::Invalid(reason)) => {
+            issues.push(format!("Saved mesh.glb is invalid: {reason}"));
+            IntegrityState::Invalid
+        }
+        Err(FileCheckError::Corrupt(reason)) => {
+            issues.push(format!("Saved mesh.glb is damaged: {reason}"));
+            IntegrityState::Corrupt
+        }
+    };
+
+    let manifest_path = job_dir.join("manifest.json");
+    let manifest_status = match fs::symlink_metadata(&manifest_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => IntegrityState::LegacySynthesizable,
+        Err(e) => {
+            issues.push(format!("Could not inspect manifest.json: {e}"));
+            IntegrityState::Invalid
+        }
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+            issues.push("manifest.json is a symlink or non-regular file".into());
+            IntegrityState::Invalid
+        }
+        Ok(_) => {
+            match fs::read_to_string(&manifest_path) {
+                Ok(raw) => match AssetManifest::parse(&raw) {
+                    Ok(manifest) => {
+                        let mesh_art = manifest.artifacts.iter().find(|a| a.path == "mesh.glb");
+                        if let Some(art) = mesh_art {
+                            if Some(art.sha256.as_str()) != job.artifact_sha256.as_deref()
+                                || manifest.lineage.parent_asset_id != job.request.parent_asset_id
+                            {
+                                issues.push("manifest.json provenance or mesh hash disagrees with library.json".into());
+                                IntegrityState::Corrupt
+                            } else {
+                                IntegrityState::Ok
+                            }
+                        } else {
+                            issues.push("manifest.json does not reference mesh.glb".into());
+                            IntegrityState::Corrupt
+                        }
+                    }
+                    Err(err) => {
+                        issues.push(format!("manifest.json failed validation: {err}"));
+                        IntegrityState::Corrupt
+                    }
+                },
+                Err(err) => {
+                    issues.push(format!("Could not read manifest.json: {err}"));
+                    IntegrityState::Corrupt
+                }
+            }
+        }
+    };
+
+    let expected_cache_sha = job
+        .asset
+        .as_ref()
+        .and_then(|a| a.metrics.as_ref())
+        .and_then(|m| m.get("sceneCacheSha256"))
+        .and_then(|v| v.as_str());
+    let cache_status = match expected_cache_sha {
+        Some(csha) => {
+            let cache_path = job_dir.join("scene-cache.npz");
+            match stream_file_sha256(&cache_path, 4 * 1024 * 1024) {
+                Ok((_, actual)) if actual == csha => IntegrityState::Ok,
+                Ok(_) => {
+                    issues.push("Cached scene-cache.npz SHA-256 mismatch (mesh can still be reopened/exported)".into());
+                    IntegrityState::Corrupt
+                }
+                Err(FileCheckError::Missing) => {
+                    issues.push(
+                        "Cached scene-cache.npz is missing (mesh can still be reopened/exported)"
+                            .into(),
+                    );
+                    IntegrityState::Missing
+                }
+                Err(FileCheckError::Invalid(reason)) => {
+                    issues.push(format!("scene-cache.npz invalid: {reason}"));
+                    IntegrityState::Invalid
+                }
+                Err(FileCheckError::Corrupt(reason)) => {
+                    issues.push(format!("scene-cache.npz damaged: {reason}"));
+                    IntegrityState::Corrupt
+                }
+            }
+        }
+        None => IntegrityState::NotApplicable,
+    };
+
+    let overall_status = if matches!(
+        mesh_status,
+        IntegrityState::Missing | IntegrityState::Corrupt | IntegrityState::Invalid
+    ) || matches!(
+        manifest_status,
+        IntegrityState::Corrupt | IntegrityState::Invalid
+    ) {
+        JobOverallIntegrity::Damaged
+    } else if matches!(
+        source_status,
+        IntegrityState::Missing | IntegrityState::Corrupt | IntegrityState::Invalid
+    ) || matches!(
+        mask_status,
+        IntegrityState::Missing | IntegrityState::Corrupt | IntegrityState::Invalid
+    ) || matches!(
+        cache_status,
+        IntegrityState::Missing | IntegrityState::Corrupt | IntegrityState::Invalid
+    ) {
+        JobOverallIntegrity::Degraded
+    } else {
+        JobOverallIntegrity::Ok
+    };
+
+    JobIntegrityItem {
+        job_id: job.id.clone(),
+        image_name: job.request.image_name.clone(),
+        state: job.state,
+        is_simulated,
+        parent_asset_id: job.request.parent_asset_id.clone(),
+        version_number,
+        mesh_status,
+        manifest_status,
+        source_status,
+        mask_status,
+        cache_status,
+        overall_status,
+        issues,
+    }
+}
+
+fn verify_root_integrity(root: &Path, snapshot: &Snapshot) -> LibraryIntegrityReport {
+    let storage = compute_storage_breakdown(root);
+    let backup_files = list_backup_files(root);
+    let mut warnings = Vec::new();
+
+    let mut sources: Vec<SourceIntegrityItem> = snapshot
+        .sources
+        .values()
+        .map(|s| verify_source_integrity(root, s))
+        .collect();
+    sources.sort_by(|a, b| {
+        a.name
+            .cmp(&b.name)
+            .then_with(|| a.source_id.cmp(&b.source_id))
+    });
+
+    // Check mask version histories for any corruption without mutating files.
+    for sid in snapshot.sources.keys() {
+        let versions_path = root.join("masks").join(sid).join("versions.json");
+        if let Ok(meta) = fs::symlink_metadata(&versions_path) {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                warnings.push(format!(
+                    "Mask history for source {sid} is not a regular file."
+                ));
+            } else if let Ok(bytes) = fs::read(&versions_path) {
+                if serde_json::from_slice::<Vec<serde_json::Value>>(&bytes).is_err() {
+                    warnings.push(format!(
+                        "Mask version history (versions.json) for source {sid} is damaged."
+                    ));
+                }
+            }
+        }
+    }
+
+    let source_map: BTreeMap<String, &SourceIntegrityItem> = sources
+        .iter()
+        .map(|item| (item.source_id.clone(), item))
+        .collect();
+
+    let mut raw_jobs: Vec<&JobRecord> = snapshot.jobs.values().collect();
+    raw_jobs.sort_by(|a, b| {
+        b.created_at
+            .parse::<u128>()
+            .unwrap_or_default()
+            .cmp(&a.created_at.parse::<u128>().unwrap_or_default())
+            .then_with(|| b.id.cmp(&a.id))
+    });
+
+    let jobs: Vec<JobIntegrityItem> = raw_jobs
+        .iter()
+        .map(|job| verify_job_integrity(root, snapshot, job, &source_map))
+        .collect();
+
+    let succeeded_count = jobs
+        .iter()
+        .filter(|j| j.state == JobState::Succeeded)
+        .count();
+    let interrupted_count = jobs
+        .iter()
+        .filter(|j| j.state == JobState::Interrupted)
+        .count();
+    let verified_ok_count = jobs
+        .iter()
+        .filter(|j| j.overall_status == JobOverallIntegrity::Ok)
+        .count();
+    let degraded_count = jobs
+        .iter()
+        .filter(|j| j.overall_status == JobOverallIntegrity::Degraded)
+        .count();
+    let damaged_count = jobs
+        .iter()
+        .filter(|j| j.overall_status == JobOverallIntegrity::Damaged)
+        .count();
+
+    LibraryIntegrityReport {
+        library_path: super::paths::strip_extended_prefix_if_safe(root)
+            .to_string_lossy()
+            .into_owned(),
+        schema_version: snapshot.version,
+        verified_at: now(),
+        storage,
+        source_count: sources.len(),
+        job_count: jobs.len(),
+        succeeded_count,
+        interrupted_count,
+        verified_ok_count,
+        degraded_count,
+        damaged_count,
+        backup_files,
+        sources,
+        jobs,
+        warnings,
+    }
+}
+
+pub fn verify_backup_directory(backup_dir: &Path) -> Result<LibraryIntegrityReport, String> {
+    let snap_path = backup_dir.join("library.json");
+    let snap_bytes = fs::read(&snap_path)
+        .map_err(|e| format!("Backup is missing library.json or unreadable: {e}"))?;
+    let (snapshot, _) = read_snapshot_with_origin(&snap_bytes)?;
+    validate_snapshot(&snapshot)?;
+
+    let manifest_path = backup_dir.join("backup-manifest.json");
+    if manifest_path.is_file() {
+        let manifest_raw = fs::read(&manifest_path)
+            .map_err(|e| format!("Could not read backup-manifest.json: {e}"))?;
+        let manifest: BackupManifest = serde_json::from_slice(&manifest_raw)
+            .map_err(|e| format!("backup-manifest.json is invalid: {e}"))?;
+        for entry in &manifest.files {
+            super::paths::validate_safe_relative_path(Path::new(&entry.relative_path))?;
+            let target = backup_dir.join(&entry.relative_path);
+            let (len, sha) =
+                stream_file_sha256(&target, assets::MAX_GLB_BYTES as u64).map_err(|_| {
+                    format!(
+                        "Backup file '{}' is missing or unreadable",
+                        entry.relative_path
+                    )
+                })?;
+            if len != entry.byte_length || sha != entry.sha256 {
+                return Err(format!(
+                    "Backup file '{}' failed SHA-256 verification",
+                    entry.relative_path
+                ));
+            }
+        }
+    }
+
+    Ok(verify_root_integrity(backup_dir, &snapshot))
+}
+
+fn copy_regular_file_hashed(
+    src: &Path,
+    dest: &Path,
+    relative_path: &str,
+    files: &mut Vec<BackupManifestFile>,
+) -> Result<(u64, String), String> {
+    let (len, sha) =
+        stream_file_sha256(src, assets::MAX_GLB_BYTES as u64).map_err(|e| match e {
+            FileCheckError::Missing => {
+                format!("File '{}' went missing during backup", src.display())
+            }
+            FileCheckError::Invalid(r) | FileCheckError::Corrupt(r) => {
+                format!("Cannot back up '{}': {r}", src.display())
+            }
+        })?;
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(storage_error)?;
+    }
+    fs::copy(src, dest).map_err(storage_error)?;
+    files.push(BackupManifestFile {
+        relative_path: relative_path.replace('\\', "/"),
+        byte_length: len,
+        sha256: sha.clone(),
+    });
+    Ok((len, sha))
+}
+
+fn copy_directory_filtered(
+    src_dir: &Path,
+    dest_dir: &Path,
+    rel_prefix: &str,
+    files: &mut Vec<BackupManifestFile>,
+) -> Result<u64, String> {
+    fs::create_dir_all(dest_dir).map_err(storage_error)?;
+    let mut total = 0u64;
+    let entries = fs::read_dir(src_dir).map_err(storage_error)?;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".tmp") || name == ".library.lock" {
+            continue;
+        }
+        let src_path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&src_path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let dest_path = dest_dir.join(&name);
+        let rel = format!("{rel_prefix}/{name}");
+        if meta.is_dir() {
+            total += copy_directory_filtered(&src_path, &dest_path, &rel, files)?;
+        } else if meta.is_file() {
+            let (len, _) = copy_regular_file_hashed(&src_path, &dest_path, &rel, files)?;
+            total += len;
+        }
+    }
+    Ok(total)
 }
 
 #[cfg(test)]
@@ -2253,5 +3263,300 @@ mod tests {
 
         drop(library);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn v2_migration_creates_backup_backfills_manifests_and_preserves_damaged_records() {
+        let fixture = Fixture::new();
+        let mut library = fixture.open();
+        let src = source(&mut library);
+        let parent_id = completed_reconstruction(&mut library, &src);
+        let child_id = id();
+        library
+            .begin_job(&child_id, refine_request(&src, &parent_id))
+            .unwrap();
+        write_mesh(&library, &child_id);
+        library
+            .finish_job(&child_id, Ok(asset(&child_id, false)), false)
+            .unwrap();
+
+        // Add a second completed asset whose mesh.glb goes missing before upgrade,
+        // and a running job that must recover to Interrupted across migration.
+        let missing_mesh_id = completed_reconstruction(&mut library, &src);
+        let running_id = id();
+        library.begin_job(&running_id, request(Some(&src))).unwrap();
+        drop(library);
+
+        // Simulate legacy v2 state without manifest.json files on disk and missing mesh on one job.
+        let _ = fs::remove_file(
+            fixture
+                .0
+                .join("jobs")
+                .join(&parent_id)
+                .join("manifest.json"),
+        );
+        let _ = fs::remove_file(fixture.0.join("jobs").join(&child_id).join("manifest.json"));
+        let _ = fs::remove_file(
+            fixture
+                .0
+                .join("jobs")
+                .join(&missing_mesh_id)
+                .join("mesh.glb"),
+        );
+
+        let snap_path = fixture.0.join("library.json");
+        let mut v2_json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&snap_path).unwrap()).unwrap();
+        v2_json["version"] = serde_json::json!(2);
+        // Also remove cached manifest field on child to verify pure legacy backfill.
+        if let Some(asset_obj) = v2_json["jobs"][&child_id]["asset"].as_object_mut() {
+            asset_obj.remove("manifest");
+        }
+        let v2_bytes = serde_json::to_vec(&v2_json).unwrap();
+        fs::write(&snap_path, &v2_bytes).unwrap();
+
+        let migrated_lib = fixture.open();
+        assert_eq!(migrated_lib.schema_version(), VERSION);
+
+        // Pre-migration backup exists with exact original v2 bytes.
+        let bak_path = fixture.0.join("library.v2.bak.json");
+        assert!(bak_path.is_file());
+        assert_eq!(fs::read(&bak_path).unwrap(), v2_bytes);
+
+        // Missing manifests were backfilled with full parent/ancestor lineage.
+        let parent_manifest_path = fixture
+            .0
+            .join("jobs")
+            .join(&parent_id)
+            .join("manifest.json");
+        let child_manifest_path = fixture.0.join("jobs").join(&child_id).join("manifest.json");
+        assert!(parent_manifest_path.is_file());
+        assert!(child_manifest_path.is_file());
+        let child_manifest = migrated_lib.read_manifest(&child_id).unwrap();
+        assert_eq!(
+            child_manifest.lineage.parent_asset_id.as_deref(),
+            Some(parent_id.as_str())
+        );
+        assert_eq!(
+            child_manifest.lineage.ancestor_asset_ids,
+            vec![parent_id.clone()]
+        );
+
+        // Running job became Interrupted, and the job with missing mesh.glb was NOT deleted.
+        assert_eq!(
+            migrated_lib.job(&running_id).unwrap().state,
+            JobState::Interrupted
+        );
+        assert_eq!(
+            migrated_lib.job(&missing_mesh_id).unwrap().state,
+            JobState::Succeeded
+        );
+    }
+
+    #[test]
+    fn integrity_verification_reports_corrupt_missing_degraded_and_ok_without_deleting_data() {
+        let fixture = Fixture::new();
+        let mut library = fixture.open();
+        let src_ok = source(&mut library);
+        let src_missing = source(&mut library);
+
+        // Create an intact mask for src_ok.
+        let mask_dir = library.mask_directory(&src_ok.id).unwrap();
+        let mask_bytes = b"valid-mask-png-bytes";
+        let mask_sha = format!("{:x}", Sha256::digest(mask_bytes));
+        fs::write(mask_dir.join(format!("{mask_sha}.png")), mask_bytes).unwrap();
+
+        // 1. Fully intact job (with mask + scene cache).
+        let ok_id = id();
+        let mut ok_req = request(Some(&src_ok));
+        ok_req.mask_sha256 = Some(mask_sha.clone());
+        library.begin_job(&ok_id, ok_req).unwrap();
+        let ok_dir = library.job_directory(&ok_id).unwrap();
+        fs::create_dir_all(&ok_dir).unwrap();
+        fs::write(ok_dir.join("mesh.glb"), assets::test_triangle_glb()).unwrap();
+        let cache_bytes = b"npz-cache-fixture";
+        let cache_sha = format!("{:x}", Sha256::digest(cache_bytes));
+        fs::write(ok_dir.join("scene-cache.npz"), cache_bytes).unwrap();
+        let mut ok_asset = asset(&ok_id, false);
+        ok_asset.metrics = Some(serde_json::json!({
+            "device": "cpu",
+            "sceneCacheSha256": cache_sha,
+        }));
+        library.finish_job(&ok_id, Ok(ok_asset), false).unwrap();
+
+        // 2. Degraded job: mesh.glb is intact, source image is missing.
+        let degraded_id = completed_reconstruction(&mut library, &src_missing);
+        let src_missing_path = library.source(&src_missing.id).unwrap().path;
+        fs::remove_file(&src_missing_path).unwrap();
+
+        // 3. Damaged job: mesh.glb is corrupted on disk, manifest.json also corrupted.
+        let damaged_id = completed_reconstruction(&mut library, &src_ok);
+        let damaged_dir = library.job_directory(&damaged_id).unwrap();
+        let corrupt_mesh_bytes = b"corrupted-glb-payload";
+        fs::write(damaged_dir.join("mesh.glb"), corrupt_mesh_bytes).unwrap();
+        let corrupt_manifest_bytes = b"{broken-manifest";
+        fs::write(damaged_dir.join("manifest.json"), corrupt_manifest_bytes).unwrap();
+
+        let report = library.verify_integrity();
+        assert_eq!(report.schema_version, VERSION);
+        assert_eq!(report.verified_ok_count, 1);
+        assert_eq!(report.degraded_count, 1);
+        assert_eq!(report.damaged_count, 1);
+
+        let ok_item = report.jobs.iter().find(|j| j.job_id == ok_id).unwrap();
+        assert_eq!(ok_item.overall_status, JobOverallIntegrity::Ok);
+        assert_eq!(ok_item.mesh_status, IntegrityState::Ok);
+        assert_eq!(ok_item.manifest_status, IntegrityState::Ok);
+        assert_eq!(ok_item.mask_status, IntegrityState::Ok);
+        assert_eq!(ok_item.cache_status, IntegrityState::Ok);
+
+        let degraded_item = report
+            .jobs
+            .iter()
+            .find(|j| j.job_id == degraded_id)
+            .unwrap();
+        assert_eq!(degraded_item.overall_status, JobOverallIntegrity::Degraded);
+        assert_eq!(degraded_item.mesh_status, IntegrityState::Ok);
+        assert_eq!(degraded_item.source_status, IntegrityState::Missing);
+        // Mesh remains openable/exportable even though source is missing.
+        assert!(library.asset_path(&degraded_id).is_ok());
+
+        let damaged_item = report.jobs.iter().find(|j| j.job_id == damaged_id).unwrap();
+        assert_eq!(damaged_item.overall_status, JobOverallIntegrity::Damaged);
+        assert_eq!(damaged_item.mesh_status, IntegrityState::Corrupt);
+        assert_eq!(damaged_item.manifest_status, IntegrityState::Corrupt);
+        assert!(!damaged_item.issues.is_empty());
+
+        // Integrity check must never delete or alter user data on disk.
+        assert_eq!(
+            fs::read(damaged_dir.join("mesh.glb")).unwrap(),
+            corrupt_mesh_bytes
+        );
+        assert_eq!(
+            fs::read(damaged_dir.join("manifest.json")).unwrap(),
+            corrupt_manifest_bytes
+        );
+    }
+
+    #[test]
+    fn library_backup_copies_verifies_and_restores_without_runtime() {
+        let fixture = Fixture::new();
+        let backup_dest =
+            std::env::temp_dir().join(format!("sculpt-backup-dest-{}", uuid::Uuid::new_v4()));
+        let restore_root =
+            std::env::temp_dir().join(format!("sculpt-restore-root-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&backup_dest).unwrap();
+
+        let mut library = fixture.open();
+        let src = source(&mut library);
+        let parent_id = completed_reconstruction(&mut library, &src);
+        let child_id = id();
+        library
+            .begin_job(&child_id, refine_request(&src, &parent_id))
+            .unwrap();
+        write_mesh(&library, &child_id);
+        library
+            .finish_job(&child_id, Ok(asset(&child_id, false)), false)
+            .unwrap();
+
+        // Backing up inside the library itself must be rejected.
+        assert!(library.backup_to_directory(&fixture.0).is_err());
+
+        // Place a leftover .tmp file in jobs to confirm backup filters transient temp files.
+        let tmp_file = library
+            .job_directory(&parent_id)
+            .unwrap()
+            .join(".stale.tmp");
+        fs::write(&tmp_file, b"transient").unwrap();
+
+        let backup = library.backup_to_directory(&backup_dest).unwrap();
+        assert!(backup.verified_ok, "{:?}", backup.integrity_warnings);
+        assert!(backup.file_count >= 5);
+        let backup_path = PathBuf::from(&backup.backup_path);
+        assert!(backup_path.join("library.json").is_file());
+        assert!(backup_path.join("backup-manifest.json").is_file());
+        assert!(!backup_path.join(".library.lock").exists());
+        assert!(!backup_path
+            .join("jobs")
+            .join(&parent_id)
+            .join(".stale.tmp")
+            .exists());
+
+        // Standalone backup verification passes.
+        let verified = verify_backup_directory(&backup_path).unwrap();
+        assert_eq!(verified.damaged_count, 0);
+        assert_eq!(verified.verified_ok_count, 2);
+
+        // Restore backup into a fresh directory (no runtime dir anywhere) and reopen/export.
+        drop(library);
+        fs::create_dir_all(&restore_root).unwrap();
+        let mut dummy = Vec::new();
+        copy_directory_filtered(&backup_path, &restore_root, "", &mut dummy).unwrap();
+        let restored = Library::open(restore_root.clone()).unwrap();
+        assert_eq!(restored.job(&child_id).unwrap().state, JobState::Succeeded);
+        let child_glb_path = restored.asset_path(&child_id).unwrap();
+        let child_glb_bytes = fs::read(&child_glb_path).unwrap();
+        let obj_dir = restore_root.join("exported-obj");
+        let obj_pkg = super::super::exports::build_obj_package(
+            &child_glb_bytes,
+            "restored_child",
+            "glTF Y-up",
+            &super::super::exports::ObjExportOptions::default(),
+        )
+        .unwrap();
+        let obj_res =
+            super::super::exports::write_obj_package(&obj_dir.join("restored_child.obj"), &obj_pkg)
+                .unwrap();
+        assert!(PathBuf::from(&obj_res.obj_path).is_file());
+        let stl_bytes = super::super::exports::binary_stl_with_options(
+            &child_glb_bytes,
+            &super::super::exports::StlExportOptions {
+                height: 100.0,
+                unit: super::super::exports::StlScaleUnit::Mm,
+                up_axis: super::super::exports::StlUpAxisMode::Auto,
+                source_coordinate_system: Some("glTF Y-up".into()),
+            },
+        )
+        .unwrap();
+        assert!(super::super::exports::validate_binary_stl(&stl_bytes).is_ok());
+
+        drop(restored);
+        let _ = fs::remove_dir_all(backup_dest);
+        let _ = fs::remove_dir_all(restore_root);
+    }
+
+    #[test]
+    fn interrupted_refinement_and_stale_tmp_files_recover_cleanly_on_restart() {
+        let fixture = Fixture::new();
+        let mut library = fixture.open();
+        let src = source(&mut library);
+        let parent_id = completed_reconstruction(&mut library, &src);
+        let interrupted_refine = id();
+        library
+            .begin_job(&interrupted_refine, refine_request(&src, &parent_id))
+            .unwrap();
+        let stale_tmp = fixture.0.join(format!(".library-{}.tmp", id()));
+        fs::write(&stale_tmp, b"partial-write-before-crash").unwrap();
+        drop(library);
+
+        let mut recovered = Library::open(fixture.0.clone()).unwrap();
+        assert!(!stale_tmp.exists());
+        let rec = recovered.job(&interrupted_refine).unwrap();
+        assert_eq!(rec.state, JobState::Interrupted);
+        assert_eq!(
+            rec.request.parent_asset_id.as_deref(),
+            Some(parent_id.as_str())
+        );
+
+        // Retrying refinement on the intact parent after crash recovery succeeds cleanly.
+        let retry_id = id();
+        recovered
+            .begin_job(&retry_id, refine_request(&src, &parent_id))
+            .unwrap();
+        write_mesh(&recovered, &retry_id);
+        let committed = recovered
+            .finish_job(&retry_id, Ok(asset(&retry_id, false)), false)
+            .unwrap();
+        assert_eq!(committed.state, JobState::Succeeded);
     }
 }
