@@ -682,7 +682,7 @@ export async function previewDiagnosticBundle(partial?: Partial<DiagnosticBundle
   const now = Date.now()
   const rawFiles: [string, string][] = []
   if (opts.includeAppInfo) {
-    rawFiles.push(['app-environment.json', `${JSON.stringify({ app: 'Sculpt', version: '0.1.0', mode: 'browser-preview' }, null, 2)}\n`])
+    rawFiles.push(['app-environment.json', `${JSON.stringify({ app: 'Sculpt', version: '1.0.0', mode: 'browser-preview' }, null, 2)}\n`])
   }
   if (opts.includeHardware) {
     const hw = await detectHardware()
