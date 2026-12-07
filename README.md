@@ -78,11 +78,13 @@ See [Mac preview installation and first generation](docs/mac-preview.md) for the
 - Draft, balanced, and high geometry detail, an asset processing stack, and live geometry metadata.
 - Real cached-scene refinement: extraction resolution 96–256, surface density, small-fragment removal, and Taubin smoothing. Each refinement saves a separate version and reuses the original image inference.
 - Persistent local library (schema v3) with version lineage navigation, source/mask/manifest/mesh/cache SHA-256 integrity verification, interrupted-job recovery, reopening after relaunch, direct GLB/OBJ/STL export from the library, and verified folder backups. See [library, recovery, and backup guide](docs/library-and-backup.md).
-- Free local generation, refinement, and export in both development and packaged builds, with no activation or generation quota. Sculpt code is [MIT licensed](LICENSE); model weights and dependencies retain their own licenses.
+- Free local generation, refinement, and export in both development and packaged builds, with no activation or generation quota. Sculpt code is [MIT licensed](LICENSE); model weights and dependencies retain their own licenses (see [third-party notices](THIRD_PARTY_NOTICES.md) and [security and licensing notes](docs/security-and-licensing.md)).
+- Privacy-safe, user-initiated [diagnostics and support](docs/diagnostics-and-support.md): previewable, redactable `.zip` diagnostic bundle excluding source images, masks, prompts, 3D geometry, and secrets by default, with a manual GitHub Issues link and zero telemetry.
 - Binary glTF (`.glb`) export through the native macOS save dialog. Reconstructed assets contain geometry, normals, linear vertex colors, and an explicit nonmetallic material. Refine can optionally pack UVs with MIT xatlas, reduce faces with MIT fast-simplification, and embed a 1K or 2K color texture in the GLB. Viewport grids, lights, and technical overlays are excluded.
 - Native Wavefront OBJ + MTL + PNG texture sidecar export (`save_generated_obj`) with relative sidecar paths, GLB material channel splitting (`roughness` / `metallic` / `normal` / `baseColor`), UV orientation alignment (`1 - v`), and sRGB `v x y z r g b` support for vertex-color-only assets.
 - Native binary STL export for saved desktop assets, with explicit height/unit selection (`mm`, `cm`, `in`, written in millimetres), asset-aware up-axis handling (`Auto`, `Y-up → Z-up`, `Keep Z-up`), XY bed centering, `Z = 0` base placement, and explicit geometry-only / unverified slicer warnings.
 - See [export format and validation notes](docs/export-formats.md) and [STL export notes](docs/stl-export.md).
+- See [system requirements, release-candidate matrix, and known issues](docs/system-requirements-and-known-issues.md) and [evaluation corpus and cross-engine benchmarks](docs/evaluation-and-benchmarks.md).
 
 ## Local runtime setup
 

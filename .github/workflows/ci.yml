@@ -46,9 +46,17 @@ jobs:
           python-version: '3.11'
       - name: Python syntax and protocol contract checks (no ML dependencies)
         run: |
-          python -B -c "import pathlib, py_compile, tempfile; td = tempfile.TemporaryDirectory(); [py_compile.compile(str(p), cfile=str(pathlib.Path(td.name) / (p.name + 'c')), doraise=True) for p in [pathlib.Path('backend/setup_runtime.py'), pathlib.Path('backend/download_models.py'), pathlib.Path('backend/worker.py'), *pathlib.Path('backend/sculpt_backend').glob('*.py')]]"
+          python -B -c "import pathlib, py_compile, tempfile; td = tempfile.TemporaryDirectory(); [py_compile.compile(str(p), cfile=str(pathlib.Path(td.name) / (p.name + 'c')), doraise=True) for p in [pathlib.Path('backend/setup_runtime.py'), pathlib.Path('backend/download_models.py'), pathlib.Path('backend/worker.py'), pathlib.Path('backend/evaluate.py'), pathlib.Path('backend/benchmarks/prepare_edge_cases.py'), *pathlib.Path('backend/sculpt_backend').glob('*.py'), *pathlib.Path('backend/sculpt_eval').glob('*.py')]]"
           python -m pip install pytest
           python -m pytest backend/tests/test_protocol.py -q
+      - name: Generate offline CycloneDX SBOM candidate artifact
+        run: npm run sbom:generate -- --output dist/sculpt-sbom.cdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sculpt-SBOM
+          path: dist/sculpt-sbom.cdx.json
+          retention-days: 14
+          if-no-files-found: error
 
   windows-x64:
     name: Windows x64 (NSIS shell)

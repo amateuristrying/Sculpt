@@ -390,4 +390,32 @@ describe('Minimal package matrix verifiers (Windows NSIS & macOS Apple Silicon D
     expect(armCpu.validated).toBe(false)
     expect(armCpu.minimumRamGb).toBe(32)
   })
+
+  it('enforces release-candidate requirements, known issues, licensing notices, and diagnostic privacy truth gates', () => {
+    const rcDoc = readFileSync(join(REPO_ROOT, 'docs/system-requirements-and-known-issues.md'), 'utf8')
+    expect(rcDoc).toContain('Experimental / unverified')
+    expect(rcDoc).toContain('Unsupported / unverified')
+    expect(rcDoc).toContain('External 3D-print slicer inspection pending')
+    expect(rcDoc).toContain('No Automatic CI Publishing')
+    expect(rcDoc).toContain('THIRD_PARTY_NOTICES.md')
+    expect(rcDoc).not.toContain(PRIVATE_PLANNING_DIR)
+
+    const notices = readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8')
+    expect(notices).toContain('MIT License')
+    expect(notices).toContain('triposr')
+    expect(notices).toContain('trellis-2')
+    expect(notices).toContain('trellis-cpp')
+    expect(notices).toContain('NVIDIA Source Code License')
+    expect(notices).not.toContain(PRIVATE_PLANNING_DIR)
+
+    const diagDoc = readFileSync(join(REPO_ROOT, 'docs/diagnostics-and-support.md'), 'utf8')
+    expect(diagDoc).toContain('https://github.com/amateuristrying/Sculpt/issues/new')
+    expect(diagDoc).toContain('Excluded by default')
+    expect(diagDoc).not.toContain(PRIVATE_PLANNING_DIR)
+
+    const evalDoc = readFileSync(join(REPO_ROOT, 'docs/evaluation-and-benchmarks.md'), 'utf8')
+    expect(evalDoc).toContain('sculpt-real-photos-v1')
+    expect(evalDoc).toContain('Pending target hardware')
+    expect(evalDoc).not.toContain(PRIVATE_PLANNING_DIR)
+  })
 })
