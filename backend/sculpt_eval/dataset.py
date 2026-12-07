@@ -53,7 +53,7 @@ def fetch_photos(manifest_path):
         if not url.startswith('https://'):
             raise ValueError('Photo download URLs must use HTTPS')
         destination.parent.mkdir(parents=True, exist_ok=True)
-        request = urllib.request.Request(url, headers={'User-Agent': 'SculptEvaluation/0.1 (github.com/amateuristrying/Sculpt)'})
+        request = urllib.request.Request(url, headers={'User-Agent': 'SculptEvaluation/1.0 (github.com/amateuristrying/Sculpt)'})
         for attempt in range(5):
             try:
                 with urllib.request.urlopen(request, timeout=90) as response:

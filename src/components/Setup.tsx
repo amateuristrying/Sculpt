@@ -12,6 +12,7 @@ import {
 } from '../harness/engineCatalog';
 import { formatTaskLabel, taskDescription } from '../harness/promptTemplates';
 import { Brand, SculptMark } from './Brand';
+import { APP_VERSION } from '../harness/version';
 import EngineDetails from './EngineDetails';
 import RuntimeSetup, { type RuntimeSetupProps } from './RuntimeSetup';
 
@@ -106,7 +107,7 @@ export default function Setup({ hardware, engines, selectedEngine, task = 'image
     (engine) => engine.compatibility !== 'unsupported' && supportsTask(engine, task),
   );
   return <main className="setup-screen">
-    <header className="setup-header"><Brand /><span className="eyebrow">YOUR LOCAL 3D STUDIO</span><span className="version-tag">EARLY ACCESS <span>0.1</span></span></header>
+    <header className="setup-header"><Brand /><span className="eyebrow">YOUR LOCAL 3D STUDIO</span><span className="version-tag">VERSION <span>{APP_VERSION}</span></span></header>
     <div className="setup-content">
       <div className="setup-intro"><span className="section-kicker"><span className="live-dot" /> ALL CREATIVITY. ALL LOCAL.</span><h1>Your next dimension.<br /><span>Powered by your {isMac ? 'Mac' : 'hardware'}.</span></h1><p>Preparing your local 3D environment.<br />A little setup. A whole new way to create.</p></div>
       <div className="setup-columns">

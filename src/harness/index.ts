@@ -4,7 +4,9 @@ import triposrDescriptor from '../../backend/engines/triposr.json'
 import trellis2Descriptor from '../../backend/engines/trellis2.json'
 import trellisCppDescriptor from '../../backend/engines/trellis-cpp.json'
 import type { AssetManifest, DiagnosticBundleFile, DiagnosticBundleOptions, DiagnosticBundlePreview, DiagnosticExportResult, ExportAssetInspection, LibraryBackupResult, LibraryInfo, LibraryIntegrityReport, MaskPreview, MaskVersion, MeshHealthReport, ObjExportOptions, ObjExportResult, RefinementPreview, RefinementSettings, StlExportOptions, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, GenerationTask, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus, ModelInstallStatus, PromptCapabilities } from './types'
+import { APP_VERSION } from './version'
 
+export { APP_VERSION }
 export type * from './types'
 
 /** Design-preview fixture only. Native builds always query Rust for actual hardware. */
@@ -682,7 +684,7 @@ export async function previewDiagnosticBundle(partial?: Partial<DiagnosticBundle
   const now = Date.now()
   const rawFiles: [string, string][] = []
   if (opts.includeAppInfo) {
-    rawFiles.push(['app-environment.json', `${JSON.stringify({ app: 'Sculpt', version: '1.0.0', mode: 'browser-preview' }, null, 2)}\n`])
+    rawFiles.push(['app-environment.json', `${JSON.stringify({ app: 'Sculpt', version: APP_VERSION, mode: 'browser-preview' }, null, 2)}\n`])
   }
   if (opts.includeHardware) {
     const hw = await detectHardware()

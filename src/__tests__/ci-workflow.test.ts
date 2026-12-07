@@ -87,7 +87,7 @@ describe('CI workflow, privacy hygiene, and candidate artifact checks', () => {
     const baseline = readFileSync(join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8')
 
     expect(() =>
-      validateCiWorkflow(`${baseline}\n      - run: gh release create v0.1.0\n`),
+      validateCiWorkflow(`${baseline}\n      - run: gh release create v1.0.0\n`),
     ).toThrow(/gh release/)
 
     expect(() =>
@@ -148,7 +148,7 @@ describe('CI workflow, privacy hygiene, and candidate artifact checks', () => {
       mkdirSync(cargoDeps, { recursive: true })
 
       const installerBytes = Buffer.from('NSIS candidate payload')
-      const installerPath = join(nsisDir, 'Sculpt_0.1.0_x64-setup.exe')
+      const installerPath = join(nsisDir, 'Sculpt_1.0.0_x64-setup.exe')
       writeFileSync(installerPath, installerBytes)
       writeFileSync(join(backendDir, 'protocol.py'), 'PROTOCOL = 1\n')
       writeFileSync(join(cargoDeps, 'ignored.pyc'), 'cargo build internals ignored')
@@ -163,7 +163,7 @@ describe('CI workflow, privacy hygiene, and candidate artifact checks', () => {
       expect(result.matchedArtifacts).toHaveLength(1)
       const expectedSha = createHash('sha256').update(installerBytes).digest('hex')
       expect(result.matchedArtifacts[0].sha256).toBe(expectedSha)
-      expect(readFileSync(checksumPath, 'utf8')).toBe(`${expectedSha}  Sculpt_0.1.0_x64-setup.exe\n`)
+      expect(readFileSync(checksumPath, 'utf8')).toBe(`${expectedSha}  Sculpt_1.0.0_x64-setup.exe\n`)
 
       // Forbidden entries inside the candidate output must fail loudly.
       expect(isForbiddenArtifactEntry('.env.example')).toBeNull()
@@ -197,6 +197,10 @@ describe('CI workflow, privacy hygiene, and candidate artifact checks', () => {
     expect(sbom.bomFormat).toBe('CycloneDX')
     expect(sbom.specVersion).toBe('1.5')
     expect(sbom.engines.map((e: { id: string }) => e.id)).toEqual(['trellis-cpp', 'trellis-2', 'triposr'])
+
+    const workflow = readFileSync(join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8')
+    expect(workflow).toContain('name: Sculpt-SBOM')
+    expect(workflow).toContain('npm run sbom:generate -- --output dist/sculpt-sbom.cdx.json')
 
     expect(() => parsePythonLock('requests==2.32.3\n', { requireHashes: true })).toThrow(/missing SHA-256 hashes/)
   })

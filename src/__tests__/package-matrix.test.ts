@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto'
 import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { APP_VERSION } from '../harness/version'
 import {
   expectedArchFromTarget as expectedWinArch,
   expectedResourceFiles,
@@ -105,9 +107,9 @@ describe('Minimal package matrix verifiers (Windows NSIS & macOS Apple Silicon D
     expect(() => parseLipoArchs('x86_64\n')).toThrow(/arm64 only/)
     expect(() => parseLipoArchs('x86_64 arm64\n')).toThrow(/arm64 only/)
 
-    expect(isExpectedAppleSiliconDmgName('Sculpt_0.1.0_aarch64.dmg', 'Sculpt', '0.1.0')).toBe(true)
-    expect(isExpectedAppleSiliconDmgName('Sculpt_0.1.0_x86_64.dmg', 'Sculpt', '0.1.0')).toBe(false)
-    expect(isExpectedAppleSiliconDmgName('Sculpt_0.1.0_universal.dmg', 'Sculpt', '0.1.0')).toBe(false)
+    expect(isExpectedAppleSiliconDmgName('Sculpt_1.0.0_aarch64.dmg', 'Sculpt', '1.0.0')).toBe(true)
+    expect(isExpectedAppleSiliconDmgName('Sculpt_1.0.0_x86_64.dmg', 'Sculpt', '1.0.0')).toBe(false)
+    expect(isExpectedAppleSiliconDmgName('Sculpt_1.0.0_universal.dmg', 'Sculpt', '1.0.0')).toBe(false)
 
     const tempDir = mkdtempSync(join(tmpdir(), 'sculpt-mac-bundle-'))
     try {
@@ -116,18 +118,18 @@ describe('Minimal package matrix verifiers (Windows NSIS & macOS Apple Silicon D
       const dmgDir = join(bundleDir, 'dmg')
       mkdirSync(appDir, { recursive: true })
       mkdirSync(dmgDir, { recursive: true })
-      writeFileSync(join(dmgDir, 'Sculpt_0.1.0_aarch64.dmg'), Buffer.from('DMG payload'))
+      writeFileSync(join(dmgDir, 'Sculpt_1.0.0_aarch64.dmg'), Buffer.from('DMG payload'))
 
-      const layout = verifyMacosBundleLayout(bundleDir, 'Sculpt', '0.1.0')
+      const layout = verifyMacosBundleLayout(bundleDir, 'Sculpt', '1.0.0')
       expect(layout.appPath).toBe(appDir)
-      expect(layout.dmgPath).toBe(join(dmgDir, 'Sculpt_0.1.0_aarch64.dmg'))
+      expect(layout.dmgPath).toBe(join(dmgDir, 'Sculpt_1.0.0_aarch64.dmg'))
 
       writeFileSync(join(bundleDir, 'Sculpt-macOS-arm64.zip'), Buffer.from('zip'))
-      expect(() => verifyMacosBundleLayout(bundleDir, 'Sculpt', '0.1.0')).toThrow(/only \.app and \.dmg/)
+      expect(() => verifyMacosBundleLayout(bundleDir, 'Sculpt', '1.0.0')).toThrow(/only \.app and \.dmg/)
       rmSync(join(bundleDir, 'Sculpt-macOS-arm64.zip'))
 
       mkdirSync(join(bundleDir, 'pkg'), { recursive: true })
-      expect(() => verifyMacosBundleLayout(bundleDir, 'Sculpt', '0.1.0')).toThrow(/\.pkg/)
+      expect(() => verifyMacosBundleLayout(bundleDir, 'Sculpt', '1.0.0')).toThrow(/\.pkg/)
     } finally {
       rmSync(tempDir, { recursive: true, force: true })
     }
@@ -417,5 +419,58 @@ describe('Minimal package matrix verifiers (Windows NSIS & macOS Apple Silicon D
     expect(evalDoc).toContain('sculpt-real-photos-v1')
     expect(evalDoc).toContain('Pending target hardware')
     expect(evalDoc).not.toContain(PRIVATE_PLANNING_DIR)
+  })
+
+  it('enforces v1.0 public documentation freeze and release notes truthfulness without private leaks', () => {
+    const readme = readFileSync(join(REPO_ROOT, 'README.md'), 'utf8')
+    expect(readme).toContain('Install & uninstall')
+    expect(readme).toContain('Local processing & privacy promise')
+    expect(readme).toContain('docs/release-notes.md')
+    expect(readme).toContain('https://github.com/amateuristrying/Sculpt/issues/new')
+    expect(readme).not.toContain('native macOS save dialog')
+    expect(readme).not.toContain('native installer currently targets Apple Silicon Macs')
+    expect(readme).not.toContain(PRIVATE_PLANNING_DIR)
+
+    const macDoc = readFileSync(join(REPO_ROOT, 'docs/mac-preview.md'), 'utf8')
+    expect(macDoc).toContain('OBJ + MTL + PNG sidecars')
+    expect(macDoc).not.toContain('OBJ/PLY/3MF')
+    expect(macDoc).not.toContain(PRIVATE_PLANNING_DIR)
+
+    const releaseNotes = readFileSync(join(REPO_ROOT, 'docs/release-notes.md'), 'utf8')
+    expect(releaseNotes).toContain('Sculpt `1.0.0` — Release Notes')
+    expect(releaseNotes).toContain('Sculpt_1.0.0_x64-setup.exe')
+    expect(releaseNotes).toContain('Sculpt_1.0.0_arm64-setup.exe')
+    expect(releaseNotes).toContain('Sculpt_1.0.0_amd64.deb')
+    expect(releaseNotes).toContain('Sculpt_1.0.0_aarch64.dmg')
+    const pkgJson = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'))
+    const pkgLock = JSON.parse(readFileSync(join(REPO_ROOT, 'package-lock.json'), 'utf8'))
+    const tauriConf = JSON.parse(readFileSync(join(REPO_ROOT, 'src-tauri/tauri.conf.json'), 'utf8'))
+    const cargoToml = readFileSync(join(REPO_ROOT, 'src-tauri/Cargo.toml'), 'utf8')
+    const setupTsx = readFileSync(join(REPO_ROOT, 'src/components/Setup.tsx'), 'utf8')
+    const appTsx = readFileSync(join(REPO_ROOT, 'src/App.tsx'), 'utf8')
+    expect(APP_VERSION).toBe('1.0.0')
+    expect(pkgJson.version).toBe('1.0.0')
+    expect(pkgLock.version).toBe('1.0.0')
+    expect(pkgLock.packages?.['']?.version).toBe('1.0.0')
+    expect(tauriConf.version).toBe('1.0.0')
+    expect(cargoToml).toMatch(/^version\s*=\s*"1\.0\.0"/m)
+    expect(setupTsx).toContain('APP_VERSION')
+    expect(setupTsx).not.toContain('EARLY ACCESS')
+    expect(appTsx).toContain('APP_VERSION')
+    expect(appTsx).not.toContain('0.1 PREVIEW')
+    expect(releaseNotes).toContain('Desktop App Shell')
+    expect(releaseNotes).toContain('Local AI Inference')
+    expect(releaseNotes).toContain('Experimental / unverified')
+    expect(releaseNotes).toContain('Unsupported / unverified')
+    expect(releaseNotes).toContain('SHA256SUMS.txt')
+    expect(releaseNotes).toContain('THIRD_PARTY_NOTICES.md')
+    expect(releaseNotes).toContain('https://github.com/amateuristrying/Sculpt/issues/new')
+    expect(releaseNotes).not.toMatch(/\|\s*\*?\*?Supported\*?\*?\s*\|/i)
+    expect(releaseNotes).not.toContain(PRIVATE_PLANNING_DIR)
+
+    const license = readFileSync(join(REPO_ROOT, 'LICENSE'), 'utf8')
+    expect(createHash('sha256').update(license).digest('hex')).toBe(
+      'e03f459746583a949f4c5b10f38fef2b8979d96f921aa1ffa657668cbc1435cc',
+    )
   })
 })
