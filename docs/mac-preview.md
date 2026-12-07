@@ -31,9 +31,9 @@ deferred/unsupported.
    Review its foreground mask and paint corrections before generating.
 5. Generate and inspect all sides. Missing backs, thin parts and noisy surfaces
    are limitations of single-image reconstruction. Use Refine for extraction,
-   fragment removal, smoothing and optional 1K/2K color textures.
-6. Export GLB for geometry with material/texture, or STL with an explicit height
-   in millimetres. STL has geometry only. Check the result in your target tool;
+   fragment removal, smoothing, decimation, orientation/normals checks, and optional 1K/2K color textures.
+6. Export GLB (geometry with material/colour texture), OBJ + MTL + PNG sidecars,
+   or STL with an explicit height in millimetres. STL has geometry only. Check the result in your target tool;
    STL conversion does not repair the reconstructed surface.
 
 Generation runs offline after setup. Closing and reopening the app preserves
@@ -60,12 +60,13 @@ for version lineage, integrity checks, and verified backup/restore steps.
 
 ## What this preview does not finish
 
-The next substantial quality work is a stronger engine with measured results,
-followed by validated CUDA/platform support. OBJ/PLY/3MF, retopology, library
-thumbnails/rename/delete, damaged-record recovery, notarization, automatic
-updates and wider hardware testing remain unfinished. Blender/slicer import
-checks remain unverified. A marketing/download website can document the app;
-the browser UI is currently a procedural demo, not web AI reconstruction.
+The next substantial quality work is validated CUDA/Ubuntu/physical-GPU inference
+and benchmark comparison across engines. PLY/3MF export, quad retopology, library
+thumbnails/rename/delete, damaged-record quarantine, Apple Developer ID notarization,
+automatic updates, external 3D-print slicer validation, and wider hardware testing
+remain unfinished (GLB, OBJ+MTL+textures, STL, schema v3 integrity verification, and
+Blender headless export checks are implemented). A marketing/download website can
+document the app; the browser UI is currently a procedural demo, not web AI reconstruction.
 
 ## Developer build
 

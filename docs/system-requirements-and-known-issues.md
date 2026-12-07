@@ -1,6 +1,6 @@
 # System Requirements, Release Candidate Matrix & Known Issues
 
-This document records the release-candidate readiness freeze for Sculpt (`0.1.0`), covering target requirements, minimal package formats, verification status, signing/notarization state, known issues, rollback guidance, and support channels.
+This document records the release-candidate readiness freeze for Sculpt (`1.0.0`), covering target requirements, minimal package formats, verification status, signing/notarization state, known issues, rollback guidance, and support channels.
 
 ## 1. Platform & Package Support Matrix
 
@@ -31,8 +31,12 @@ Sculpt separates **Desktop App Shell** validation from **Local AI Inference** va
 4. **External 3D-print slicer inspection pending:** GLB, OBJ+MTL+PNG sidecars, and binary STL have been validated headlessly in Blender 5.2.0 LTS, whereas dedicated external slicer testing (PrusaSlicer/OrcaSlicer/Cura/Bambu Studio) remains pending. STL carries geometry only and does not guarantee watertightness or printability.
 5. **Model & material scope:** TripoSR reconstructs a single isolated object and infers unseen back surfaces; cluttered scenes, thin structures, occlusion, and transparent/reflective surfaces can degrade geometry. Outputs are vertex-color or baked color-texture (`claimsPbr: false`), not full PBR unless an engine generates valid diffuse + normal + roughness + metallic channels.
 
-## 4. Rollback & Upgrade Safety
+## 4. Install, Uninstall, Rollback & Upgrade Safety
 
+- **Per-target installation & uninstall:**
+  - **Windows (x64 & ARM64 Beta):** Run `Sculpt_<version>_x64-setup.exe` or `Sculpt_<version>_arm64-setup.exe` (per-user NSIS installer under `%LOCALAPPDATA%\Sculpt`, no admin elevation required). Uninstall via Windows **Settings → Apps** or `uninstall.exe`.
+  - **Ubuntu 22.04 LTS x64 (Beta):** `sudo apt-get update && sudo apt-get install -y ./Sculpt_<version>_amd64.deb`; uninstall via `sudo apt-get remove -y sculpt`.
+  - **macOS Apple Silicon (Beta):** Open `Sculpt_<version>_aarch64.dmg` and drag `Sculpt.app` to Applications; move `Sculpt.app` to Trash to uninstall.
 - **User data separation:** Uninstalling the NSIS or `.deb` package removes application binaries while preserving `%LOCALAPPDATA%\com.sculpt.desktop\` (Windows) or `~/.local/share/com.sculpt.desktop/` (Linux).
 - **Library schema v3 migrations:** Upgrading from schema v1 or v2 automatically writes a pre-migration backup (`library.v1.bak.json` / `library.v2.bak.json`). Before downgrading to an older Sculpt build, create a verified backup via **Local library → Back up library** (see [Library, recovery, and backup guide](library-and-backup.md)).
 - **Independent rollback:** Application binaries, `.sculpt-runtime/` environments, and saved libraries are stored independently so runtime repair/removal never deletes saved user assets.
@@ -40,4 +44,4 @@ Sculpt separates **Desktop App Shell** validation from **Local AI Inference** va
 ## 5. Support & Diagnostic Bundles
 
 - **Channel:** [GitHub Issues](https://github.com/amateuristrying/Sculpt/issues/new)
-- **Privacy-safe diagnostics:** Use **Diagnostics & support** inside Sculpt to preview, customize redactions, and export a local `.zip` containing environment, hardware, engine catalogue, aggregate library counts, and sanitized logs (excluding images, masks, prompts, 3D geometry, and secrets by default). Nothing is ever uploaded automatically. See [Diagnostics & Support](diagnostics-and-support.md).
+- **Privacy-safe diagnostics:** Use **Diagnostics & support** inside Sculpt to preview, customize redactions, and export a local `.zip` containing environment, hardware, engine catalogue, aggregate library counts, and sanitized logs (excluding images, masks, prompts, 3D geometry, and secrets by default). Nothing is ever uploaded automatically. See [Diagnostics & Support](diagnostics-and-support.md) and [Release notes (`1.0.0`)](release-notes.md).

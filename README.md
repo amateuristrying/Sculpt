@@ -80,15 +80,25 @@ See [Mac preview installation and first generation](docs/mac-preview.md) for the
 - Persistent local library (schema v3) with version lineage navigation, source/mask/manifest/mesh/cache SHA-256 integrity verification, interrupted-job recovery, reopening after relaunch, direct GLB/OBJ/STL export from the library, and verified folder backups. See [library, recovery, and backup guide](docs/library-and-backup.md).
 - Free local generation, refinement, and export in both development and packaged builds, with no activation or generation quota. Sculpt code is [MIT licensed](LICENSE); model weights and dependencies retain their own licenses (see [third-party notices](THIRD_PARTY_NOTICES.md) and [security and licensing notes](docs/security-and-licensing.md)).
 - Privacy-safe, user-initiated [diagnostics and support](docs/diagnostics-and-support.md): previewable, redactable `.zip` diagnostic bundle excluding source images, masks, prompts, 3D geometry, and secrets by default, with a manual GitHub Issues link and zero telemetry.
-- Binary glTF (`.glb`) export through the native macOS save dialog. Reconstructed assets contain geometry, normals, linear vertex colors, and an explicit nonmetallic material. Refine can optionally pack UVs with MIT xatlas, reduce faces with MIT fast-simplification, and embed a 1K or 2K color texture in the GLB. Viewport grids, lights, and technical overlays are excluded.
+- Binary glTF (`.glb`) export through the native save dialog (Windows, Ubuntu, and macOS). Reconstructed assets contain geometry, normals, linear vertex colors, and an explicit nonmetallic material. Refine can optionally pack UVs with MIT xatlas, reduce faces with MIT fast-simplification, and embed a 1K or 2K color texture in the GLB. Viewport grids, lights, and technical overlays are excluded.
 - Native Wavefront OBJ + MTL + PNG texture sidecar export (`save_generated_obj`) with relative sidecar paths, GLB material channel splitting (`roughness` / `metallic` / `normal` / `baseColor`), UV orientation alignment (`1 - v`), and sRGB `v x y z r g b` support for vertex-color-only assets.
 - Native binary STL export for saved desktop assets, with explicit height/unit selection (`mm`, `cm`, `in`, written in millimetres), asset-aware up-axis handling (`Auto`, `Y-up → Z-up`, `Keep Z-up`), XY bed centering, `Z = 0` base placement, and explicit geometry-only / unverified slicer warnings.
 - See [export format and validation notes](docs/export-formats.md) and [STL export notes](docs/stl-export.md).
-- See [system requirements, release-candidate matrix, and known issues](docs/system-requirements-and-known-issues.md) and [evaluation corpus and cross-engine benchmarks](docs/evaluation-and-benchmarks.md).
+- See [system requirements, release-candidate matrix, and known issues](docs/system-requirements-and-known-issues.md), [release notes (`1.0.0`)](docs/release-notes.md), and [evaluation corpus and cross-engine benchmarks](docs/evaluation-and-benchmarks.md).
+
+## Install, uninstall, privacy, and support
+
+- **Install & uninstall:**
+  - **Windows (x64 & ARM64 Beta):** Run the per-user NSIS installer (`Sculpt_<version>_x64-setup.exe` or `Sculpt_<version>_arm64-setup.exe`, installs under `%LOCALAPPDATA%\Sculpt` with no administrator elevation required). Uninstall via Windows **Settings → Apps** or `uninstall.exe`.
+  - **Ubuntu 22.04 LTS x64 (Beta):** Install via `sudo apt-get update && sudo apt-get install -y ./Sculpt_<version>_amd64.deb`; remove via `sudo apt-get remove -y sculpt`.
+  - **macOS Apple Silicon (Beta):** Open `Sculpt_<version>_aarch64.dmg` and drag `Sculpt.app` to Applications (builds currently use ad-hoc signing; see [Mac preview instructions](docs/mac-preview.md)); move `Sculpt.app` to Trash to uninstall.
+  - **User data preservation:** Uninstalling or upgrading Sculpt removes only application binaries and never deletes your local asset library (`library/`) or logs.
+- **Local processing & privacy promise:** Source images, foreground masks, prompts, generated meshes, refinements, and library manifests stay on your device. There are no accounts, credits, cloud inference, cloud LLMs, telemetry, analytics, or automatic crash uploads. Network activity is restricted to visible, user-initiated downloads of pinned upstream runtimes and model weights (verify checksums via `SHA256SUMS.txt` and `npm run sbom:generate`).
+- **Support:** Report bugs or feature requests on [GitHub Issues](https://github.com/amateuristrying/Sculpt/issues/new). Use **Diagnostics & support** inside Sculpt to preview, customize redactions, and export a privacy-safe `.zip` bundle for manual attachment.
 
 ## Local runtime setup
 
-Open Sculpt and choose **Install local engine** on the hardware setup screen. The installer prepares its own Python 3.11 environment, the pinned TripoSR engine, PyTorch dependencies, and the reconstruction/background-removal models. A bundled app does not require a separately installed Python, Git, or uv. Allow 5 GB free space and an internet connection for initial setup. The native installer currently targets Apple Silicon Macs with at least 16 GB memory.
+Open Sculpt and choose **Install local engine** on the hardware setup screen. The installer prepares an isolated Python 3.11 environment (`uv`), the pinned TripoSR engine, PyTorch dependencies, and the reconstruction/background-removal models. A bundled app does not require a separately installed Python, Git, or uv. Allow 5 GB free space and an internet connection for initial setup. Baseline TripoSR targets **Apple Silicon Macs (16 GB+ memory, Metal/MPS Beta)** and **opt-in Experimental CUDA 12.6 on Windows x64 / Ubuntu 22.04 x64** (`6 GB+` VRAM NVIDIA GPU, `16 GB+` RAM); Windows ARM64 remains an app-only Beta shell without local AI inference. Optional engines (`trellis-2`, `trellis-cpp`) remain uninstalled unless explicitly selected and opt-in from the engine catalogue.
 
 After opening the native workspace once, subsequent launches skip setup when the remembered reconstruction engine is still compatible and the runtime is ready. A missing or damaged runtime returns to setup. The browser preview and procedural demo do not bypass setup. Hardware settings remain available from the workspace; saved assets can still be opened and exported when the model runtime needs repair.
 
@@ -97,7 +107,10 @@ Progress represents installation stages, not byte-accurate download percentages.
 Runtime storage:
 
 - Development (`npm run desktop`): `.sculpt-runtime/` inside the checkout.
-- Packaged app: `~/Library/Application Support/com.sculpt.desktop/runtime/`.
+- Packaged app:
+  - Windows: `%LOCALAPPDATA%\com.sculpt.desktop\runtime\`
+  - Ubuntu / Linux: `${XDG_DATA_HOME:-~/.local/share}/com.sculpt.desktop/runtime/`
+  - macOS: `~/Library/Application Support/com.sculpt.desktop/runtime/`
 - `SCULPT_RUNTIME_DIR` can explicitly override the runtime location for development/testing.
 - Sources and jobs live in `~/Library/Application Support/com.sculpt.desktop/library-development/` for development or `library/` for packaged builds (on Windows `%LOCALAPPDATA%\com.sculpt.desktop\`, on Linux `~/.local/share/com.sculpt.desktop/`). Each contains a versioned `library.json` (schema v3), `sources/`, `masks/`, and `jobs/` folders. Development and packaged builds use separate libraries. Version 1 and version 2 libraries migrate automatically to version 3 (saving `library.v1.bak.json` / `library.v2.bak.json` pre-migration backups), preserving sources, assets, and refinement history, backfilling missing per-asset `manifest.json` files, and stripping obsolete activation/trial records. Older Sculpt builds cannot read version 3 libraries; back up the library from **Local library → Back up library** before downgrading. See [library, recovery, and backup guide](docs/library-and-backup.md).
 - Older outputs created before the persistent library remain on disk but are not automatically indexed. Assets without a scene cache need a new generation before Refine is available.
@@ -152,7 +165,7 @@ PythonRuntime → TripoSR (PyTorch / Metal); MockRuntime → explicit demo
 
 - `src/harness/types.ts` is the frontend contract: hardware and engine profiles, runtime/model states, generation requests, progress, cancellation, and asset results.
 - `src/harness/index.ts` routes native calls through Tauri and supplies the browser-only design preview.
-- `src-tauri/src/harness/hardware.rs` reads macOS `system_profiler`, `sysctl`, `sw_vers`, and `diskutil` results. Missing fields remain unknown. Detected Metal describes a hardware API, not an installed ML runtime; Rosetta does not hide Apple Silicon detection.
+- `src-tauri/src/harness/hardware/` inspects Windows (`windows.rs`: registry/WMI/CUDA/DirectML/WinML/Vulkan/QNN probes), Linux (`linux.rs`: `/proc`/`nvidia-smi`/`drm`/Vulkan), and macOS (`macos.rs`: `system_profiler`/`sysctl`/`sw_vers`/`diskutil`). Missing fields remain unknown, and detected GPU APIs never imply an installed or validated ML runtime.
 - `src-tauri/src/harness/engines.rs` validates checked-in engine descriptors and plans compatible adapters/devices; `catalog.rs` presents those recommendations. See [adapter boundaries](docs/engine-architecture.md).
 - `src-tauri/src/harness/mod.rs` owns job lifetime, compatibility, events, cancellation, and runtime selection. `library.rs` commits asset history atomically and migrates libraries from the old trial schema. There is no paid entitlement check.
 - `src-tauri/src/harness/python.rs` supervises one isolated Python worker per job, enforces a timeout, validates protocol messages and GLB output, and records metrics. `runtime.rs` remains the replaceable adapter contract.
