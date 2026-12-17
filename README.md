@@ -84,7 +84,7 @@ See [Mac preview installation and first generation](docs/mac-preview.md) for the
 - Native Wavefront OBJ + MTL + PNG texture sidecar export (`save_generated_obj`) with relative sidecar paths, GLB material channel splitting (`roughness` / `metallic` / `normal` / `baseColor`), UV orientation alignment (`1 - v`), and sRGB `v x y z r g b` support for vertex-color-only assets.
 - Native binary STL export for saved desktop assets, with explicit height/unit selection (`mm`, `cm`, `in`, written in millimetres), asset-aware up-axis handling (`Auto`, `Y-up → Z-up`, `Keep Z-up`), XY bed centering, `Z = 0` base placement, and explicit geometry-only / unverified slicer warnings.
 - See [export format and validation notes](docs/export-formats.md) and [STL export notes](docs/stl-export.md).
-- See [system requirements, release-candidate matrix, and known issues](docs/system-requirements-and-known-issues.md), [release notes (`1.0.4`)](docs/release-notes.md), and [evaluation corpus and cross-engine benchmarks](docs/evaluation-and-benchmarks.md).
+- See [system requirements, release-candidate matrix, and known issues](docs/system-requirements-and-known-issues.md), [release notes (`1.0.5`)](docs/release-notes.md), and [evaluation corpus and cross-engine benchmarks](docs/evaluation-and-benchmarks.md).
 
 ## Install, uninstall, privacy, and support
 

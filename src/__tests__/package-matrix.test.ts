@@ -108,9 +108,9 @@ describe('Minimal package matrix verifiers (Windows NSIS & macOS Apple Silicon D
     expect(() => parseLipoArchs('x86_64\n')).toThrow(/arm64 only/)
     expect(() => parseLipoArchs('x86_64 arm64\n')).toThrow(/arm64 only/)
 
-    expect(isExpectedAppleSiliconDmgName('Sculpt_1.0.4_aarch64.dmg', 'Sculpt', '1.0.4')).toBe(true)
-    expect(isExpectedAppleSiliconDmgName('Sculpt_1.0.4_x86_64.dmg', 'Sculpt', '1.0.4')).toBe(false)
-    expect(isExpectedAppleSiliconDmgName('Sculpt_1.0.4_universal.dmg', 'Sculpt', '1.0.4')).toBe(false)
+    expect(isExpectedAppleSiliconDmgName('Sculpt_1.0.5_aarch64.dmg', 'Sculpt', '1.0.5')).toBe(true)
+    expect(isExpectedAppleSiliconDmgName('Sculpt_1.0.5_x86_64.dmg', 'Sculpt', '1.0.5')).toBe(false)
+    expect(isExpectedAppleSiliconDmgName('Sculpt_1.0.5_universal.dmg', 'Sculpt', '1.0.5')).toBe(false)
 
     const tempDir = mkdtempSync(join(tmpdir(), 'sculpt-mac-bundle-'))
     try {
@@ -119,18 +119,18 @@ describe('Minimal package matrix verifiers (Windows NSIS & macOS Apple Silicon D
       const dmgDir = join(bundleDir, 'dmg')
       mkdirSync(appDir, { recursive: true })
       mkdirSync(dmgDir, { recursive: true })
-      writeFileSync(join(dmgDir, 'Sculpt_1.0.4_aarch64.dmg'), Buffer.from('DMG payload'))
+      writeFileSync(join(dmgDir, 'Sculpt_1.0.5_aarch64.dmg'), Buffer.from('DMG payload'))
 
-      const layout = verifyMacosBundleLayout(bundleDir, 'Sculpt', '1.0.4')
+      const layout = verifyMacosBundleLayout(bundleDir, 'Sculpt', '1.0.5')
       expect(layout.appPath).toBe(appDir)
-      expect(layout.dmgPath).toBe(join(dmgDir, 'Sculpt_1.0.4_aarch64.dmg'))
+      expect(layout.dmgPath).toBe(join(dmgDir, 'Sculpt_1.0.5_aarch64.dmg'))
 
       writeFileSync(join(bundleDir, 'Sculpt-macOS-arm64.zip'), Buffer.from('zip'))
-      expect(() => verifyMacosBundleLayout(bundleDir, 'Sculpt', '1.0.4')).toThrow(/only \.app and \.dmg/)
+      expect(() => verifyMacosBundleLayout(bundleDir, 'Sculpt', '1.0.5')).toThrow(/only \.app and \.dmg/)
       rmSync(join(bundleDir, 'Sculpt-macOS-arm64.zip'))
 
       mkdirSync(join(bundleDir, 'pkg'), { recursive: true })
-      expect(() => verifyMacosBundleLayout(bundleDir, 'Sculpt', '1.0.4')).toThrow(/\.pkg/)
+      expect(() => verifyMacosBundleLayout(bundleDir, 'Sculpt', '1.0.5')).toThrow(/\.pkg/)
     } finally {
       rmSync(tempDir, { recursive: true, force: true })
     }
