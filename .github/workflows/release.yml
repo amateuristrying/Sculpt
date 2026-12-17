@@ -92,9 +92,10 @@ jobs:
       - name: Build, verify, and audit Windows x64 installer
         shell: pwsh
         run: |
-          npm run desktop:build -- --target x86_64-pc-windows-msvc --bundles nsis; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run desktop:verify:windows-x64; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/x86_64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path src-tauri/target/x86_64-pc-windows-msvc/release/bundle) { Remove-Item -Recurse -Force src-tauri/target/x86_64-pc-windows-msvc/release/bundle }
+          node scripts/run-ci-step.mjs "release win-x64 build" npm run desktop:build -- --target x86_64-pc-windows-msvc --bundles nsis; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/run-ci-step.mjs "release win-x64 verify" npm run desktop:verify:windows-x64; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/run-ci-step.mjs "release win-x64 hygiene" node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/x86_64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v7
         with:
           name: Sculpt-Windows-x64-shell
@@ -133,9 +134,10 @@ jobs:
       - name: Build, verify, and audit Windows ARM64 installer
         shell: pwsh
         run: |
-          npm run desktop:build -- --target aarch64-pc-windows-msvc --bundles nsis; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run desktop:verify:windows-arm64; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/aarch64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path src-tauri/target/aarch64-pc-windows-msvc/release/bundle) { Remove-Item -Recurse -Force src-tauri/target/aarch64-pc-windows-msvc/release/bundle }
+          node scripts/run-ci-step.mjs "release win-arm64 build" npm run desktop:build -- --target aarch64-pc-windows-msvc --bundles nsis; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/run-ci-step.mjs "release win-arm64 verify" npm run desktop:verify:windows-arm64; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/run-ci-step.mjs "release win-arm64 hygiene" node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/aarch64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v7
         with:
           name: Sculpt-Windows-arm64-shell
@@ -186,9 +188,10 @@ jobs:
           restore-keys: ubuntu-22.04-x64-cargo-
       - name: Build, verify, and audit Ubuntu 22.04 x64 .deb
         run: |
-          npm run desktop:build -- --target x86_64-unknown-linux-gnu --bundles deb
-          npm run desktop:verify:linux-x64
-          node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/x86_64-unknown-linux-gnu/release --artifact-glob "bundle/deb/*.deb" --write-checksums src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/SHA256SUMS.txt
+          rm -rf src-tauri/target/x86_64-unknown-linux-gnu/release/bundle
+          node scripts/run-ci-step.mjs "release ubuntu deb build" npm run desktop:build -- --target x86_64-unknown-linux-gnu --bundles deb
+          node scripts/run-ci-step.mjs "release ubuntu deb verify" npm run desktop:verify:linux-x64
+          node scripts/run-ci-step.mjs "release ubuntu deb hygiene" node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/x86_64-unknown-linux-gnu/release --artifact-glob "bundle/deb/*.deb" --write-checksums src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/SHA256SUMS.txt
       - uses: actions/upload-artifact@v7
         with:
           name: Sculpt-Ubuntu-22.04-x64-shell

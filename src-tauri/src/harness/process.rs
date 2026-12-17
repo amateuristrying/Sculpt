@@ -317,6 +317,14 @@ pub fn run(
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    fn windows_python_command() -> Command {
+        let exe = super::super::setup::find_executable("python")
+            .or_else(|| super::super::setup::find_executable("python3"))
+            .unwrap_or_else(|| std::path::PathBuf::from("python"));
+        Command::new(exe)
+    }
+
     #[test]
     fn closed_stdout_cannot_bypass_timeout() {
         let started = Instant::now();
@@ -328,7 +336,7 @@ mod tests {
         };
         #[cfg(windows)]
         let mut cmd = {
-            let mut c = Command::new("python");
+            let mut c = windows_python_command();
             c.args(["-c", "import os, time; os.close(1); time.sleep(10)"]);
             c
         };
@@ -480,7 +488,7 @@ mod tests {
         let cases = [
             (
                 {
-                    let mut c = Command::new("python");
+                    let mut c = windows_python_command();
                     c.args([
                         "-c",
                         "import sys, time; sys.stdout.buffer.write(b'\\xff\\n'); sys.stdout.buffer.flush(); time.sleep(10)",
@@ -491,7 +499,7 @@ mod tests {
             ),
             (
                 {
-                    let mut c = Command::new("python");
+                    let mut c = windows_python_command();
                     c.args([
                         "-c",
                         "import sys, time; sys.stdout.buffer.write(b'A'*65537); sys.stdout.buffer.flush(); time.sleep(10)",
@@ -535,7 +543,7 @@ proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"])
 print(f"CHILD_PID:{proc.pid}", flush=True)
 time.sleep(15)
 "#;
-        let mut cmd = Command::new("python");
+        let mut cmd = windows_python_command();
         cmd.args(["-c", script]);
 
         let error = run(&mut cmd, &cancelled, Duration::from_secs(5), move |line| {
@@ -592,7 +600,7 @@ proc = subprocess.Popen([sys.executable, "-c", child_code])
 print(f"CHILD_PID:{proc.pid}", flush=True)
 time.sleep(20)
 "#;
-        let mut cmd = Command::new("python");
+        let mut cmd = windows_python_command();
         cmd.args(["-c", script]);
 
         let error = run(

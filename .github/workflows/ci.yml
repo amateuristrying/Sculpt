@@ -96,10 +96,10 @@ jobs:
         working-directory: src-tauri
         shell: pwsh
         run: |
-          cargo +stable fmt --check; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable clippy --locked --target x86_64-pc-windows-msvc --no-deps; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable check --locked --target x86_64-pc-windows-msvc; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable test --locked --target x86_64-pc-windows-msvc; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node ../scripts/run-ci-step.mjs "win-x64 fmt" cargo +stable fmt --check; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node ../scripts/run-ci-step.mjs "win-x64 clippy" cargo +stable clippy --locked --target x86_64-pc-windows-msvc --no-deps; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node ../scripts/run-ci-step.mjs "win-x64 check" cargo +stable check --locked --target x86_64-pc-windows-msvc; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node ../scripts/run-ci-step.mjs "win-x64 cargo test" cargo +stable test --locked --target x86_64-pc-windows-msvc; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install UI test browser
         run: npx playwright install chrome
       - name: Workspace UI tests
@@ -113,9 +113,10 @@ jobs:
       - name: Build, verify, and audit Windows x64 candidate installer
         shell: pwsh
         run: |
-          npm run desktop:build -- --target x86_64-pc-windows-msvc --bundles nsis; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run desktop:verify:windows-x64; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/x86_64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path src-tauri/target/x86_64-pc-windows-msvc/release/bundle) { Remove-Item -Recurse -Force src-tauri/target/x86_64-pc-windows-msvc/release/bundle }
+          node scripts/run-ci-step.mjs "win-x64 build" npm run desktop:build -- --target x86_64-pc-windows-msvc --bundles nsis; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/run-ci-step.mjs "win-x64 verify" npm run desktop:verify:windows-x64; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/run-ci-step.mjs "win-x64 hygiene" node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/x86_64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify clean per-user NSIS install and uninstall on Windows x64
         shell: pwsh
         run: |
@@ -188,10 +189,10 @@ jobs:
         working-directory: src-tauri
         shell: pwsh
         run: |
-          cargo +stable fmt --check; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable clippy --locked --target aarch64-pc-windows-msvc --no-deps; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable check --locked --target aarch64-pc-windows-msvc; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable test --locked --target aarch64-pc-windows-msvc; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node ../scripts/run-ci-step.mjs "win-arm64 fmt" cargo +stable fmt --check; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node ../scripts/run-ci-step.mjs "win-arm64 clippy" cargo +stable clippy --locked --target aarch64-pc-windows-msvc --no-deps; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node ../scripts/run-ci-step.mjs "win-arm64 check" cargo +stable check --locked --target aarch64-pc-windows-msvc; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node ../scripts/run-ci-step.mjs "win-arm64 cargo test" cargo +stable test --locked --target aarch64-pc-windows-msvc; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Python syntax and protocol contract tests (no ML dependencies or weights)
         shell: pwsh
         run: |
@@ -201,9 +202,10 @@ jobs:
       - name: Build, verify, and audit Windows ARM64 candidate installer
         shell: pwsh
         run: |
-          npm run desktop:build -- --target aarch64-pc-windows-msvc --bundles nsis; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run desktop:verify:windows-arm64; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/aarch64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path src-tauri/target/aarch64-pc-windows-msvc/release/bundle) { Remove-Item -Recurse -Force src-tauri/target/aarch64-pc-windows-msvc/release/bundle }
+          node scripts/run-ci-step.mjs "win-arm64 build" npm run desktop:build -- --target aarch64-pc-windows-msvc --bundles nsis; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/run-ci-step.mjs "win-arm64 verify" npm run desktop:verify:windows-arm64; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/run-ci-step.mjs "win-arm64 hygiene" node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/aarch64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify clean per-user NSIS install and uninstall on Windows ARM64
         shell: pwsh
         run: |
@@ -297,9 +299,10 @@ jobs:
           python -m pytest backend/tests/test_protocol.py backend/tests/test_linux_runtime.py backend/tests/test_worker.py backend/tests/test_trellis2_worker.py backend/tests/test_health.py backend/tests/test_files.py backend/tests/test_memory.py -q
       - name: Build, verify, and audit Ubuntu 22.04 x64 candidate .deb
         run: |
-          npm run desktop:build -- --target x86_64-unknown-linux-gnu --bundles deb
-          npm run desktop:verify:linux-x64
-          node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/x86_64-unknown-linux-gnu/release --artifact-glob "bundle/deb/*.deb" --write-checksums src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/SHA256SUMS.txt
+          rm -rf src-tauri/target/x86_64-unknown-linux-gnu/release/bundle
+          node scripts/run-ci-step.mjs "ubuntu deb build" npm run desktop:build -- --target x86_64-unknown-linux-gnu --bundles deb
+          node scripts/run-ci-step.mjs "ubuntu deb verify" npm run desktop:verify:linux-x64
+          node scripts/run-ci-step.mjs "ubuntu deb hygiene" node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/x86_64-unknown-linux-gnu/release --artifact-glob "bundle/deb/*.deb" --write-checksums src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/SHA256SUMS.txt
       - name: Verify clean .deb install, launch, and uninstall on Ubuntu 22.04
         run: |
           DEB_PATH=$(find src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb -maxdepth 1 -name '*.deb' | head -n 1)
@@ -359,10 +362,10 @@ jobs:
       - name: Native format, lint, compile, and unit tests
         working-directory: src-tauri
         run: |
-          cargo +stable fmt --check
-          cargo +stable clippy --locked --target aarch64-apple-darwin --no-deps
-          cargo +stable check --locked --target aarch64-apple-darwin
-          cargo +stable test --locked --target aarch64-apple-darwin
+          node ../scripts/run-ci-step.mjs "macos fmt" cargo +stable fmt --check
+          node ../scripts/run-ci-step.mjs "macos clippy" cargo +stable clippy --locked --target aarch64-apple-darwin --no-deps
+          node ../scripts/run-ci-step.mjs "macos check" cargo +stable check --locked --target aarch64-apple-darwin
+          node ../scripts/run-ci-step.mjs "macos cargo test" cargo +stable test --locked --target aarch64-apple-darwin
       - name: Install UI test browser
         run: npx playwright install chrome
       - name: Workspace UI tests
