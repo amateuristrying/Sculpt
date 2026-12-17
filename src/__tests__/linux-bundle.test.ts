@@ -58,7 +58,7 @@ describe('Linux .deb bundle verifier helpers', () => {
   it('validates dpkg-deb control metadata with WebKitGTK 4.1 and rejects legacy 4.0', () => {
     const control = [
       'Package: sculpt',
-      'Version: 1.0.0',
+      'Version: 1.0.3',
       'Architecture: amd64',
       'Section: graphics',
       'Priority: optional',
@@ -67,7 +67,7 @@ describe('Linux .deb bundle verifier helpers', () => {
 
     const meta = parseDebControlMetadata(control)
     const verified = verifyDebControlMetadata(meta, {
-      expectedVersion: '1.0.0',
+      expectedVersion: '1.0.3',
       expectedDebArchitecture: 'amd64',
     })
     expect(verified.package).toBe('sculpt')
@@ -80,7 +80,7 @@ describe('Linux .deb bundle verifier helpers', () => {
     const wrongSection = control.replace('Section: graphics', 'Section: utils')
     expect(() =>
       verifyDebControlMetadata(parseDebControlMetadata(wrongSection), {
-        expectedVersion: '1.0.0',
+        expectedVersion: '1.0.3',
         expectedDebArchitecture: 'amd64',
       }),
     ).toThrow(/Section "graphics"/)
@@ -88,7 +88,7 @@ describe('Linux .deb bundle verifier helpers', () => {
     const legacyControl = control.replace('libwebkit2gtk-4.1-0 (>= 2.38)', 'libwebkit2gtk-4.0-37')
     expect(() =>
       verifyDebControlMetadata(parseDebControlMetadata(legacyControl), {
-        expectedVersion: '1.0.0',
+        expectedVersion: '1.0.3',
         expectedDebArchitecture: 'amd64',
       }),
     ).toThrow(/libwebkit2gtk-4\.1-0/)
@@ -96,7 +96,7 @@ describe('Linux .deb bundle verifier helpers', () => {
     const wrongArch = control.replace('Architecture: amd64', 'Architecture: arm64')
     expect(() =>
       verifyDebControlMetadata(parseDebControlMetadata(wrongArch), {
-        expectedVersion: '1.0.0',
+        expectedVersion: '1.0.3',
         expectedDebArchitecture: 'amd64',
       }),
     ).toThrow(/Architecture amd64, found arm64/)

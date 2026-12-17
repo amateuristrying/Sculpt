@@ -856,7 +856,7 @@ mod tests {
         .unwrap();
 
         let inputs = DiagnosticInputs {
-            app_version: "1.0.0".into(),
+            app_version: "1.0.3".into(),
             build_mode: "test".into(),
             hardware: None,
             engines: Vec::new(),
@@ -912,7 +912,7 @@ mod tests {
     #[test]
     fn diagnostic_bundle_respects_section_toggles_and_url_userinfo_redaction() {
         let inputs = DiagnosticInputs {
-            app_version: "1.0.0".into(),
+            app_version: "1.0.3".into(),
             build_mode: "test".into(),
             hardware: None,
             engines: Vec::new(),

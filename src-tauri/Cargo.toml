@@ -1,6 +1,6 @@
 [package]
 name = "sculpt"
-version = "1.0.0"
+version = "1.0.3"
 description = "Sculpt — your hardware, your files, your inference."
 authors = ["Sculpt"]
 edition = "2021"
