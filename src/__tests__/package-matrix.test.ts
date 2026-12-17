@@ -9,6 +9,7 @@ import {
   expectedResourceFiles,
   inspectPeBuffer,
   parseArgs as parseWinArgs,
+  verifyExtractedNsisBinary,
   verifyWindowsBundle,
   verifyWindowsBundleConfig,
 } from '../../scripts/verify-windows-bundle.mjs'
@@ -317,6 +318,25 @@ describe('Minimal package matrix verifiers (Windows NSIS & macOS Apple Silicon D
       expect(() => verifyWindowsBundle(['--target', 'x86_64-pc-windows-msvc'], tempRoot)).toThrow(
         /Unexpected MSI bundle/,
       )
+
+      // NSIS generates an x86 uninstall.exe stub at the archive root, which is allowed
+      // for both x64 and arm64 installers, while foreign-arch stubs or non-uninstaller
+      // x86 binaries must still fail loudly.
+      expect(verifyExtractedNsisBinary('uninstall.exe', inspectPeBuffer(makePeHeader(0x14c)), 'x64')).toBe(
+        'nsis-uninstaller-stub',
+      )
+      expect(verifyExtractedNsisBinary('uninstall.exe', inspectPeBuffer(makePeHeader(0x14c)), 'arm64')).toBe(
+        'nsis-uninstaller-stub',
+      )
+      expect(() =>
+        verifyExtractedNsisBinary('uninstall.exe', inspectPeBuffer(makePeHeader(0xaa64)), 'x64'),
+      ).toThrow(/unexpected architecture/)
+      expect(() =>
+        verifyExtractedNsisBinary('helper.dll', inspectPeBuffer(makePeHeader(0x14c)), 'x64'),
+      ).toThrow(/foreign-architecture binary/)
+      expect(() =>
+        verifyExtractedNsisBinary('nested/uninstall.exe', inspectPeBuffer(makePeHeader(0x14c)), 'arm64'),
+      ).toThrow(/foreign-architecture binary/)
     } finally {
       rmSync(tempRoot, { recursive: true, force: true })
     }

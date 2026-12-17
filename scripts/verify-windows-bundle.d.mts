@@ -36,6 +36,12 @@ export function inspectPeBinary(filePath: string): {
 
 export function collectPackagedBinaries(baseDir: string): string[]
 
+export function verifyExtractedNsisBinary(
+  relativePath: string,
+  binaryInfo: { architecture: string },
+  expectedArch: string,
+): 'nsis-uninstaller-stub' | 'payload-binary'
+
 export function expectedResourceFiles(rootDir?: string): string[]
 
 export function verifyWindowsBundleConfig(windowsConfig: Record<string, unknown>): {

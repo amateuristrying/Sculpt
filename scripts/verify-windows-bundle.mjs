@@ -152,6 +152,23 @@ function collectExtractedBinaries(rootDir) {
   return found.sort()
 }
 
+export function verifyExtractedNsisBinary(relativePath, binaryInfo, expectedArch) {
+  const normalizedPath = relativePath.replaceAll('\\', '/')
+  if (normalizedPath.toLowerCase() === 'uninstall.exe') {
+    assert.ok(
+      binaryInfo.architecture === expectedArch || binaryInfo.architecture === 'x86',
+      `NSIS uninstaller stub has unexpected architecture: ${normalizedPath} (${binaryInfo.architecture})`,
+    )
+    return 'nsis-uninstaller-stub'
+  }
+  assert.equal(
+    binaryInfo.architecture,
+    expectedArch,
+    `NSIS installer payload contains foreign-architecture binary: ${normalizedPath} (${binaryInfo.architecture})`,
+  )
+  return 'payload-binary'
+}
+
 function find7zExecutable() {
   const candidates = [
     '7z',
@@ -302,6 +319,7 @@ export function verifyWindowsBundle(argv = process.argv.slice(2), rootDir = root
 
   const sevenZip = installerStat.size > 4096 ? find7zExecutable() : null
   let resourceSource = 'staged-release-dir'
+  let uninstallerStub = null
   if (sevenZip) {
     const extractDir = mkdtempSync(join(tmpdir(), 'sculpt-nsis-verify-'))
     try {
@@ -317,11 +335,17 @@ export function verifyWindowsBundle(argv = process.argv.slice(2), rootDir = root
       assert.ok(packagedExeInfo.bytes > 0, `NSIS installer sculpt.exe is empty: ${packagedExe}`)
       for (const binPath of collectExtractedBinaries(extractDir)) {
         const info = inspectPeBinary(binPath)
-        assert.equal(
-          info.architecture,
-          exeInfo.architecture,
-          `NSIS installer payload contains foreign-architecture binary: ${relative(extractDir, binPath)} (${info.architecture})`,
-        )
+        const rel = relative(extractDir, binPath)
+        const kind = verifyExtractedNsisBinary(rel, info, exeInfo.architecture)
+        if (kind === 'nsis-uninstaller-stub') {
+          uninstallerStub = {
+            relativePath: rel.replaceAll('\\', '/'),
+            architecture: info.architecture,
+            machineHex: info.machineHex,
+            bytes: info.bytes,
+            sha256: info.sha256,
+          }
+        }
       }
       for (const name of files) {
         const packaged = join(extractDir, name)
@@ -365,6 +389,7 @@ export function verifyWindowsBundle(argv = process.argv.slice(2), rootDir = root
       installerPe.architecture === 'x86'
         ? `NSIS uses an x86 (${installerPe.machineHex}) setup stub wrapper that extracts the ${exeInfo.architecture} (${exeInfo.machineHex}) application payload.`
         : undefined,
+    uninstallerStub,
     installerSha256: installerPe.sha256,
     webview2Loader: hasExternalWebView2Loader ? 'bundled-dll' : 'statically-linked',
     packagedBinaries,
