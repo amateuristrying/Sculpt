@@ -408,6 +408,59 @@ fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     }
 }
 
+/// Removes `.` components while preserving prefixes/roots/normal segments.
+fn strip_cur_dir_components(path: &Path) -> PathBuf {
+    let mut clean = PathBuf::new();
+    for comp in path.components() {
+        if !matches!(comp, Component::CurDir) {
+            clean.push(comp);
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        clean
+    }
+}
+
+/// Canonicalizes `path` if it exists, or canonicalizes its deepest existing ancestor
+/// and appends any non-existing trailing path components.
+///
+/// This keeps comparisons consistent across symlinked system directories (e.g. macOS
+/// `/var` -> `/private/var`) and Windows 8.3 short paths (`RUNNER~1` -> `runneradmin`)
+/// even when the target output file or subdirectory has not been created yet.
+fn canonicalize_with_missing_suffix(path: &Path) -> Result<PathBuf, PathSafetyError> {
+    let cleaned = strip_cur_dir_components(path);
+    let mut existing = cleaned.as_path();
+    let mut suffix = Vec::new();
+
+    while !existing.exists() {
+        let Some(file_name) = existing.file_name() else {
+            return Ok(strip_verbatim_prefix(&cleaned));
+        };
+        suffix.push(file_name.to_os_string());
+        let Some(parent) = existing.parent() else {
+            return Ok(strip_verbatim_prefix(&cleaned));
+        };
+        existing = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+    }
+
+    let mut resolved = strip_verbatim_prefix(&existing.canonicalize().map_err(|e| {
+        PathSafetyError::InvalidPath(format!(
+            "Failed to canonicalize path '{}': {e}",
+            existing.display()
+        ))
+    })?);
+    for component in suffix.into_iter().rev() {
+        resolved.push(component);
+    }
+    Ok(resolved)
+}
+
 /// Strictly validates that an output artifact candidate path resides within `workspace_dir`.
 /// Rejects path traversal (e.g. `..`), absolute paths outside workspace, and symlinks pointing outside.
 pub fn validate_output_path(
@@ -421,74 +474,35 @@ pub fn validate_output_path(
         }
     }
 
-    // 2. Canonicalize workspace if it exists
-    let canonical_workspace = if workspace_dir.exists() {
-        strip_verbatim_prefix(&workspace_dir.canonicalize().map_err(|e| {
-            PathSafetyError::InvalidPath(format!("Failed to canonicalize workspace: {e}"))
-        })?)
-    } else {
-        strip_verbatim_prefix(workspace_dir)
-    };
+    // 2. Canonicalize workspace (or deepest existing ancestor)
+    let canonical_workspace = canonicalize_with_missing_suffix(workspace_dir)?;
 
     // 3. Resolve target path
     let target = if candidate.is_absolute() {
-        candidate.to_path_buf()
+        strip_cur_dir_components(candidate)
     } else {
-        workspace_dir.join(candidate)
+        strip_cur_dir_components(&workspace_dir.join(candidate))
     };
 
-    // 4. Verify containment
+    // 4. Verify containment, resolving any symlinks or short-path aliases on existing prefixes
     let normalized_target = strip_verbatim_prefix(&target);
+    let canonical_target = canonicalize_with_missing_suffix(&target)?;
 
-    // If target exists on disk, canonicalize resolves symlinks
-    if target.exists() {
-        let canonical_target = strip_verbatim_prefix(&target.canonicalize().map_err(|e| {
-            PathSafetyError::InvalidPath(format!("Failed to canonicalize target path: {e}"))
-        })?);
-
-        if !canonical_target.starts_with(&canonical_workspace) {
-            if normalized_target.starts_with(&canonical_workspace) {
-                return Err(PathSafetyError::SymlinkEscape {
-                    path: candidate.to_path_buf(),
-                    target: canonical_target,
-                    workspace: canonical_workspace,
-                });
-            } else {
-                return Err(PathSafetyError::OutsideWorkspace {
-                    path: candidate.to_path_buf(),
-                    workspace: canonical_workspace,
-                });
-            }
+    if !canonical_target.starts_with(&canonical_workspace) {
+        if target.exists() && normalized_target.starts_with(&canonical_workspace) {
+            return Err(PathSafetyError::SymlinkEscape {
+                path: candidate.to_path_buf(),
+                target: canonical_target,
+                workspace: canonical_workspace,
+            });
         }
-        return Ok(canonical_target);
-    }
-
-    // Target does not yet exist: inspect ancestors to verify no symlink breakout in existing prefix
-    let mut curr = target.as_path();
-    while let Some(parent) = curr.parent() {
-        if parent.exists() {
-            let canonical_parent = strip_verbatim_prefix(&parent.canonicalize().map_err(|e| {
-                PathSafetyError::InvalidPath(format!("Failed to canonicalize parent: {e}"))
-            })?);
-            if !canonical_parent.starts_with(&canonical_workspace) {
-                return Err(PathSafetyError::OutsideWorkspace {
-                    path: candidate.to_path_buf(),
-                    workspace: canonical_workspace,
-                });
-            }
-            break;
-        }
-        curr = parent;
-    }
-
-    if !normalized_target.starts_with(&canonical_workspace) {
         return Err(PathSafetyError::OutsideWorkspace {
             path: candidate.to_path_buf(),
             workspace: canonical_workspace,
         });
     }
 
-    Ok(normalized_target)
+    Ok(canonical_target)
 }
 
 /// Errors raised during worker protocol deserialization and validation.
@@ -832,5 +846,40 @@ mod tests {
         // Cleanup
         let _ = fs::remove_dir_all(&temp_dir);
         let _ = fs::remove_dir_all(&outside_dir);
+    }
+
+    #[test]
+    fn path_safety_handles_nonexistent_nested_paths_and_workspace_aliases() {
+        let root_dir =
+            std::env::temp_dir().join(format!("sculpt-test-alias-{}", uuid::Uuid::new_v4()));
+        let real_ws = root_dir.join("real-workspace");
+        fs::create_dir_all(&real_ws).unwrap();
+
+        // Non-existent nested relative path inside workspace should canonicalize existing prefix
+        let nested_rel = Path::new("./nested/new-dir/output.glb");
+        let validated_nested = validate_output_path(nested_rel, &real_ws)
+            .expect("nested non-existent path inside workspace should succeed");
+        assert!(
+            validated_nested.starts_with(strip_verbatim_prefix(&real_ws.canonicalize().unwrap()))
+        );
+        assert!(validated_nested.ends_with(Path::new("nested").join("new-dir").join("output.glb")));
+
+        // Absolute non-existent path outside workspace must fail
+        let outside_nonexistent = root_dir.join("outside-dir").join("missing.glb");
+        assert!(matches!(
+            validate_output_path(&outside_nonexistent, &real_ws),
+            Err(PathSafetyError::OutsideWorkspace { .. })
+        ));
+
+        #[cfg(unix)]
+        {
+            let link_ws = root_dir.join("alias-workspace");
+            std::os::unix::fs::symlink(&real_ws, &link_ws).unwrap();
+            let validated_alias = validate_output_path(Path::new("mesh.glb"), &link_ws)
+                .expect("symlinked workspace alias (like /var -> /private/var) should succeed");
+            assert!(validated_alias.starts_with(&real_ws.canonicalize().unwrap()));
+        }
+
+        let _ = fs::remove_dir_all(&root_dir);
     }
 }
