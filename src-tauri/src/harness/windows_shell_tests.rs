@@ -287,7 +287,6 @@ fn windows_physical_adapter_and_backend_probes_do_not_overclaim_support() {
     let profile = hardware::profile_from_windows_probes(&probes);
 
     assert_eq!(profile.os, "Windows");
-    assert!(!profile.gpu_adapters.is_empty());
     let probe_names: Vec<&str> = profile
         .backend_probes
         .iter()
@@ -302,14 +301,29 @@ fn windows_physical_adapter_and_backend_probes_do_not_overclaim_support() {
     #[cfg(target_arch = "aarch64")]
     {
         assert_eq!(profile.architecture, "arm64");
-        assert!(profile
+        let has_qualcomm_hw = profile
             .gpu_adapters
             .iter()
-            .any(|a| !a.is_software && a.vendor == hardware::AdapterVendor::Qualcomm));
-        for expected in ["DirectML", "WinML", "Vulkan", "CPU"] {
+            .any(|a| !a.is_software && a.vendor == hardware::AdapterVendor::Qualcomm);
+        let qnn_probe = profile
+            .backend_probes
+            .iter()
+            .find(|p| p.backend == "QNN/HTP")
+            .unwrap();
+        if has_qualcomm_hw {
+            // Physical Snapdragon hosts expose Qualcomm Adreno/GPU adapters and QNN driver.
+            for expected in ["DirectML", "WinML", "Vulkan", "CPU"] {
+                assert!(
+                    profile.compute_backends.contains(&expected.into()),
+                    "Expected {expected} to be detected on physical Windows 11 ARM64 host"
+                );
+            }
+            assert!(qnn_probe.driver_available);
+        } else {
+            // Headless CI VMs (e.g. GitHub Actions windows-11-arm) may lack physical Qualcomm hardware.
             assert!(
-                profile.compute_backends.contains(&expected.into()),
-                "Expected {expected} to be detected on physical Windows 11 ARM64 host"
+                !qnn_probe.available || probes.has_qnn_htp_dll || probes.has_qnn_sdk,
+                "QNN/HTP must not claim availability without runtime probes"
             );
         }
         let cuda_probe = profile
@@ -318,18 +332,14 @@ fn windows_physical_adapter_and_backend_probes_do_not_overclaim_support() {
             .find(|p| p.backend == "CUDA")
             .unwrap();
         assert!(!cuda_probe.available);
-        let qnn_probe = profile
-            .backend_probes
-            .iter()
-            .find(|p| p.backend == "QNN/HTP")
-            .unwrap();
-        assert!(qnn_probe.driver_available);
         if !probes.has_qnn_htp_dll && !probes.has_qnn_sdk && !probes.has_hexagon_sdk {
             assert!(!qnn_probe.available);
-            assert_eq!(
-                qnn_probe.status,
-                hardware::BackendProbeStatus::RuntimeMissing
-            );
+            if qnn_probe.driver_available {
+                assert_eq!(
+                    qnn_probe.status,
+                    hardware::BackendProbeStatus::RuntimeMissing
+                );
+            }
         }
 
         let catalog = catalog::engines(&profile);

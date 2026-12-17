@@ -74,9 +74,10 @@ jobs:
       - name: Verify CI workflow, ignore rules, and privacy hygiene
         run: npm run ci:hygiene
       - name: Frontend tests and build
+        shell: pwsh
         run: |
-          npm test
-          npm run build
+          npm test; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install Rust toolchain
         shell: pwsh
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --target x86_64-pc-windows-msvc
@@ -88,33 +89,33 @@ jobs:
             src-tauri/target
           key: ${{ runner.os }}-x64-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-x64-cargo-
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - name: Native format, lint, compile, and unit tests
         working-directory: src-tauri
         shell: pwsh
         run: |
-          cargo +stable fmt --check
-          cargo +stable clippy --locked --target x86_64-pc-windows-msvc --no-deps
-          cargo +stable check --locked --target x86_64-pc-windows-msvc
-          cargo +stable test --locked --target x86_64-pc-windows-msvc
+          cargo +stable fmt --check; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable clippy --locked --target x86_64-pc-windows-msvc --no-deps; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable check --locked --target x86_64-pc-windows-msvc; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable test --locked --target x86_64-pc-windows-msvc; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install UI test browser
         run: npx playwright install chrome
       - name: Workspace UI tests
         run: npm run test:ui
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
       - name: Python syntax and protocol contract tests (no ML dependencies or weights)
         shell: pwsh
         run: |
-          python -B -c "import pathlib, py_compile, tempfile; td = tempfile.TemporaryDirectory(); [py_compile.compile(str(p), cfile=str(pathlib.Path(td.name) / (p.name + 'c')), doraise=True) for p in [pathlib.Path('backend/setup_runtime.py'), pathlib.Path('backend/download_models.py'), pathlib.Path('backend/worker.py'), *pathlib.Path('backend/sculpt_backend').glob('*.py')]]"
-          python -m pip install pytest
-          python -m pytest backend/tests/test_protocol.py -q
+          python -B -c "import pathlib, py_compile, tempfile; td = tempfile.TemporaryDirectory(); [py_compile.compile(str(p), cfile=str(pathlib.Path(td.name) / (p.name + 'c')), doraise=True) for p in [pathlib.Path('backend/setup_runtime.py'), pathlib.Path('backend/download_models.py'), pathlib.Path('backend/worker.py'), pathlib.Path('backend/trellis2_worker.py'), *pathlib.Path('backend/sculpt_backend').glob('*.py')]]"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install pytest; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest backend/tests/test_protocol.py -q; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build, verify, and audit Windows x64 candidate installer
         shell: pwsh
         run: |
-          npm run desktop:build -- --target x86_64-pc-windows-msvc --bundles nsis
-          npm run desktop:verify:windows-x64
-          node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/x86_64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt
+          npm run desktop:build -- --target x86_64-pc-windows-msvc --bundles nsis; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run desktop:verify:windows-x64; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/x86_64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify clean per-user NSIS install and uninstall on Windows x64
         shell: pwsh
         run: |
@@ -165,9 +166,10 @@ jobs:
       - name: Verify CI workflow, ignore rules, and privacy hygiene
         run: npm run ci:hygiene
       - name: Frontend tests and build
+        shell: pwsh
         run: |
-          npm test
-          npm run build
+          npm test; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install Rust toolchain
         shell: pwsh
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --target aarch64-pc-windows-msvc
@@ -179,29 +181,29 @@ jobs:
             src-tauri/target
           key: ${{ runner.os }}-arm64-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-arm64-cargo-
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - name: Native format, lint, compile, and unit tests
         working-directory: src-tauri
         shell: pwsh
         run: |
-          cargo +stable fmt --check
-          cargo +stable clippy --locked --target aarch64-pc-windows-msvc --no-deps
-          cargo +stable check --locked --target aarch64-pc-windows-msvc
-          cargo +stable test --locked --target aarch64-pc-windows-msvc
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
+          cargo +stable fmt --check; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable clippy --locked --target aarch64-pc-windows-msvc --no-deps; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable check --locked --target aarch64-pc-windows-msvc; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable test --locked --target aarch64-pc-windows-msvc; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Python syntax and protocol contract tests (no ML dependencies or weights)
         shell: pwsh
         run: |
-          python -B -c "import pathlib, py_compile, tempfile; td = tempfile.TemporaryDirectory(); [py_compile.compile(str(p), cfile=str(pathlib.Path(td.name) / (p.name + 'c')), doraise=True) for p in [pathlib.Path('backend/setup_runtime.py'), pathlib.Path('backend/download_models.py'), pathlib.Path('backend/worker.py'), *pathlib.Path('backend/sculpt_backend').glob('*.py')]]"
-          python -m pip install pytest
-          python -m pytest backend/tests/test_protocol.py -q
+          python -B -c "import pathlib, py_compile, tempfile; td = tempfile.TemporaryDirectory(); [py_compile.compile(str(p), cfile=str(pathlib.Path(td.name) / (p.name + 'c')), doraise=True) for p in [pathlib.Path('backend/setup_runtime.py'), pathlib.Path('backend/download_models.py'), pathlib.Path('backend/worker.py'), pathlib.Path('backend/trellis2_worker.py'), *pathlib.Path('backend/sculpt_backend').glob('*.py')]]"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install pytest; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest backend/tests/test_protocol.py -q; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build, verify, and audit Windows ARM64 candidate installer
         shell: pwsh
         run: |
-          npm run desktop:build -- --target aarch64-pc-windows-msvc --bundles nsis
-          npm run desktop:verify:windows-arm64
-          node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/aarch64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt
+          npm run desktop:build -- --target aarch64-pc-windows-msvc --bundles nsis; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run desktop:verify:windows-arm64; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/aarch64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify clean per-user NSIS install and uninstall on Windows ARM64
         shell: pwsh
         run: |
@@ -272,6 +274,9 @@ jobs:
             src-tauri/target
           key: ubuntu-22.04-x64-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: ubuntu-22.04-x64-cargo-
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - name: Native format, lint, compile, and unit tests
         working-directory: src-tauri
         run: |
@@ -285,9 +290,6 @@ jobs:
           npx playwright install chrome --with-deps
       - name: Workspace UI tests
         run: npm run test:ui
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
       - name: Python syntax and protocol/runtime contract tests (no ML dependencies or weights)
         run: |
           python -B -c "import pathlib, py_compile, tempfile; td = tempfile.TemporaryDirectory(); [py_compile.compile(str(p), cfile=str(pathlib.Path(td.name) / (p.name + 'c')), doraise=True) for p in [pathlib.Path('backend/setup_runtime.py'), pathlib.Path('backend/download_models.py'), pathlib.Path('backend/worker.py'), pathlib.Path('backend/trellis2_worker.py'), *pathlib.Path('backend/sculpt_backend').glob('*.py')]]"
@@ -349,6 +351,11 @@ jobs:
             src-tauri/target
           key: ${{ runner.os }}-arm64-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-arm64-cargo-
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements.lock
       - name: Native format, lint, compile, and unit tests
         working-directory: src-tauri
         run: |
@@ -360,11 +367,6 @@ jobs:
         run: npx playwright install chrome
       - name: Workspace UI tests
         run: npm run test:ui
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          cache: pip
-          cache-dependency-path: backend/requirements.lock
       - name: Python syntax and locked worker unit tests (CPU only, no weights)
         run: |
           python -B -c "import pathlib, py_compile, tempfile; td = tempfile.TemporaryDirectory(); [py_compile.compile(str(p), cfile=str(pathlib.Path(td.name) / (p.name + 'c')), doraise=True) for p in [pathlib.Path('backend/setup_runtime.py'), pathlib.Path('backend/download_models.py'), pathlib.Path('backend/worker.py'), *pathlib.Path('backend/sculpt_backend').glob('*.py')]]"

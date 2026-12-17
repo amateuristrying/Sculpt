@@ -188,13 +188,35 @@ def test_trellis2_worker_probe_and_missing_request_emit_valid_protocol(tmp_path:
 
 def test_trellis2_generate_wires_local_pipeline_mask_ovoxel_and_metrics(tmp_path: Path):
     from types import SimpleNamespace
-    from PIL import Image
 
     src_path = tmp_path / "input.png"
-    Image.new("RGB", (64, 64), (200, 120, 40)).save(src_path)
+    src_path.write_bytes(_minimal_png(64, 64))
     mask_path = tmp_path / "mask.png"
-    Image.new("L", (64, 64), 255).save(mask_path)
+    mask_path.write_bytes(_minimal_png(64, 64))
     out_path = tmp_path / "out" / "mesh.glb"
+
+    class FakeImageObject:
+        def __init__(self, mode: str = "RGB", size: tuple[int, int] = (64, 64)):
+            self.mode = mode
+            self.size = size
+
+        def convert(self, mode: str):
+            return FakeImageObject(mode=mode, size=self.size)
+
+        def resize(self, size: tuple[int, int], _resample=None):
+            return FakeImageObject(mode=self.mode, size=size)
+
+        def putalpha(self, alpha):
+            assert alpha.mode == "L"
+            self.mode = "RGBA"
+
+    fake_image_module = SimpleNamespace(
+        open=lambda p: FakeImageObject(mode="RGB", size=(64, 64))
+        if Path(p).is_file()
+        else (_ for _ in ()).throw(FileNotFoundError(p)),
+        Resampling=SimpleNamespace(BILINEAR=2),
+    )
+    fake_pil = SimpleNamespace(Image=fake_image_module)
 
     base_png = _minimal_png(2048, 2048)
     mr_png = _minimal_png(2048, 2048)
@@ -281,6 +303,8 @@ def test_trellis2_generate_wires_local_pipeline_mask_ovoxel_and_metrics(tmp_path
     with mock.patch("sculpt_backend.trellis2.check_trellis2_environment", return_value=fake_env), mock.patch.dict(
         sys.modules,
         {
+            "PIL": fake_pil,
+            "PIL.Image": fake_image_module,
             "torch": fake_torch,
             "trellis2": SimpleNamespace(),
             "trellis2.pipelines": fake_pipelines,

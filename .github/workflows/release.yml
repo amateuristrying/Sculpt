@@ -22,7 +22,7 @@ on:
         description: 'Publish as a Beta pre-release'
         required: false
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
@@ -92,9 +92,9 @@ jobs:
       - name: Build, verify, and audit Windows x64 installer
         shell: pwsh
         run: |
-          npm run desktop:build -- --target x86_64-pc-windows-msvc --bundles nsis
-          npm run desktop:verify:windows-x64
-          node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/x86_64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt
+          npm run desktop:build -- --target x86_64-pc-windows-msvc --bundles nsis; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run desktop:verify:windows-x64; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/x86_64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: Sculpt-Windows-x64-shell
@@ -133,9 +133,9 @@ jobs:
       - name: Build, verify, and audit Windows ARM64 installer
         shell: pwsh
         run: |
-          npm run desktop:build -- --target aarch64-pc-windows-msvc --bundles nsis
-          npm run desktop:verify:windows-arm64
-          node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/aarch64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt
+          npm run desktop:build -- --target aarch64-pc-windows-msvc --bundles nsis; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run desktop:verify:windows-arm64; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/aarch64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: Sculpt-Windows-arm64-shell
@@ -334,7 +334,7 @@ jobs:
             echo ""
             echo "Windows installers are unsigned and macOS builds are ad-hoc signed unless the release owner signs or notarizes before upload. The Desktop App Shell versus Local AI Inference labels in the notes above are unchanged."
           } >> release-body.md
-      - name: Create or update Beta GitHub release
+      - name: Create or update GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ steps.release-tag.outputs.tag }}
@@ -342,13 +342,20 @@ jobs:
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
           prerelease="$INPUT_PRERELEASE"
-          if [ "$EVENT_NAME" = "push" ]; then prerelease="true"; fi
-          if [ -z "$prerelease" ]; then prerelease="true"; fi
+          if [ "$EVENT_NAME" = "push" ]; then
+            case "$RELEASE_TAG" in
+              *-*) prerelease="true" ;;
+              *) prerelease="false" ;;
+            esac
+          fi
+          if [ -z "$prerelease" ]; then prerelease="false"; fi
           title="Sculpt $RELEASE_TAG"
           args=()
           if [ "$prerelease" = "true" ]; then
             title="$title (Beta)"
             args+=(--prerelease)
+          else
+            args+=(--latest)
           fi
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             echo "Release $RELEASE_TAG already exists; uploading assets with --clobber and refreshing notes."

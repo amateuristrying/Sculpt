@@ -266,10 +266,39 @@ pub fn sync_directory(dir: &Path) -> Result<(), String> {
 
     #[cfg(unix)]
     {
+        use std::os::unix::io::AsRawFd;
+
         let file = fs::File::open(dir)
             .map_err(|e| format!("Could not open directory '{}' for sync: {e}", dir.display()))?;
-        file.sync_all()
-            .map_err(|e| format!("Could not sync directory '{}': {e}", dir.display()))?;
+        if let Err(err) = file.sync_all() {
+            // macOS implements `File::sync_all` via `fcntl(F_FULLFSYNC)`, which can
+            // return ENOTTY/EINVAL/ENOTSUP on directory descriptors or virtualized filesystems.
+            let raw = err.raw_os_error();
+            let fallback_supported = matches!(
+                raw,
+                Some(libc::ENOTTY) | Some(libc::EINVAL) | Some(libc::ENOTSUP)
+            );
+            if fallback_supported {
+                let rc = unsafe { libc::fsync(file.as_raw_fd()) };
+                if rc != 0 {
+                    let fsync_err = std::io::Error::last_os_error();
+                    if !matches!(
+                        fsync_err.raw_os_error(),
+                        Some(libc::ENOTTY) | Some(libc::EINVAL) | Some(libc::ENOTSUP)
+                    ) {
+                        return Err(format!(
+                            "Could not sync directory '{}': {fsync_err}",
+                            dir.display()
+                        ));
+                    }
+                }
+            } else {
+                return Err(format!(
+                    "Could not sync directory '{}': {err}",
+                    dir.display()
+                ));
+            }
+        }
     }
 
     Ok(())

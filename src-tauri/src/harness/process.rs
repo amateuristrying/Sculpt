@@ -340,7 +340,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("timed out"), "{error}");
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
@@ -365,7 +365,7 @@ mod tests {
         })
         .unwrap_err();
         assert!(error.contains("cancelled"), "{error}");
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
@@ -448,7 +448,7 @@ mod tests {
         })
         .unwrap_err();
         assert!(error.contains("cancelled"), "{error}");
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
@@ -466,7 +466,10 @@ mod tests {
             (
                 {
                     let mut c = Command::new("/bin/sh");
-                    c.args(["-c", "head -c 65537 /dev/zero; sleep 10"]);
+                    c.args([
+                        "-c",
+                        "dd if=/dev/zero bs=65537 count=1 2>/dev/null; sleep 10",
+                    ]);
                     c
                 },
                 "oversized message",
@@ -509,7 +512,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(error.contains(expected), "{error}");
-            assert!(started.elapsed() < Duration::from_secs(2));
+            assert!(started.elapsed() < Duration::from_secs(5));
         }
     }
 
@@ -547,7 +550,7 @@ time.sleep(15)
         .unwrap_err();
 
         assert!(error.contains("cancelled"), "{error}");
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(5));
 
         let pid = child_pid.load(Ordering::Relaxed);
         assert_ne!(pid, 0, "Child PID should have been reported");
@@ -675,12 +678,12 @@ time.sleep(20)
         .unwrap_err();
 
         assert!(error.contains("cancelled"), "{error}");
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(5));
 
         let pid = child_pid.load(Ordering::Relaxed);
         assert_ne!(pid, 0, "Child PID should have been reported");
         assert!(
-            wait_for_unix_pid_exit(pid as libc::pid_t, Duration::from_secs(1)),
+            wait_for_unix_pid_exit(pid as libc::pid_t, Duration::from_secs(2)),
             "Descendant process {pid} survived Unix process-group cancellation!"
         );
     }

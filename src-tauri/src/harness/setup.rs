@@ -132,6 +132,12 @@ pub fn find_executable(name: &str) -> Option<PathBuf> {
         for dir in std::env::split_paths(&paths) {
             #[cfg(windows)]
             {
+                // Skip Microsoft Store App Execution Alias stubs (e.g. python.exe in WindowsApps)
+                // which exist as zero-byte reparse points and exit 9009 when spawned.
+                let dir_lower = dir.to_string_lossy().to_ascii_lowercase();
+                if dir_lower.contains("microsoft\\windowsapps") {
+                    continue;
+                }
                 let exe = dir.join(format!("{}.exe", name));
                 if exe.is_file() {
                     return Some(exe);
