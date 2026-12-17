@@ -1,0 +1,31 @@
+name: Feature Request
+description: Propose a new capability, export format, UI improvement, or hardware backend for Sculpt
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Workflow Need
+      description: Describe the workflow gap or friction you are running into.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe what you want Sculpt to do and which platforms or engines it affects.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Optional workarounds or alternative designs you considered.
+  - type: checkboxes
+    id: local_first
+    attributes:
+      label: Local-First Alignment
+      options:
+        - label: This keeps Sculpt local-first (no mandatory cloud inference, telemetry, or automatic uploads).
+          required: false

@@ -1,0 +1,62 @@
+name: Bug Report
+description: Report a bug in Sculpt (desktop shell, inference harness, import/masking, mesh export, or packaging)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue with Sculpt.
+        Remember: Sculpt runs locally and never uploads images, meshes, or logs automatically. If you export a privacy-safe diagnostic `.zip` from **Diagnostics & support**, please review its preview before attaching it publicly.
+  - type: input
+    id: version
+    attributes:
+      label: Sculpt Version
+      description: Version shown in the bottom status bar or Setup screen (for example `1.0.3`).
+      placeholder: "1.0.3"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Operating System & Architecture
+      options:
+        - Windows 11/10 x64 (NSIS)
+        - Windows 11 ARM64 (NSIS)
+        - Ubuntu 22.04 LTS x64 (.deb)
+        - macOS Apple Silicon (.dmg / .app)
+        - Other / Building from source
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: GPU / Compute Backend & RAM
+      description: e.g. NVIDIA RTX 4070 (12 GB VRAM, CUDA), Apple M3 (16 GB unified), Snapdragon X Elite, or CPU-only.
+      placeholder: "NVIDIA RTX 4070 / 32 GB RAM"
+    validations:
+      required: false
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: How can maintainers reproduce the issue?
+      placeholder: |
+        1. Open Sculpt...
+        2. Import image / select engine...
+        3. Click Generate / Export...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log or diagnostic excerpt
+      description: Optional sanitized snippet from the Diagnostics & support preview (do not paste personal paths or credentials).
+      render: text

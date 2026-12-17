@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Release Notes & Platform Support Matrix
+    url: https://github.com/amateuristrying/Sculpt/blob/main/docs/release-notes.md
+    about: Check supported platforms, desktop shell vs. local AI inference validation status, and known issues.
+  - name: Diagnostics & Support Guide
+    url: https://github.com/amateuristrying/Sculpt/blob/main/docs/diagnostics-and-support.md
+    about: Learn how to preview and export privacy-safe diagnostic bundles locally.
