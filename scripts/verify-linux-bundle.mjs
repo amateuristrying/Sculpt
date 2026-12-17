@@ -4,7 +4,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync, closeSync } from 'node:fs'
+import { existsSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, closeSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { verifyArtifactDirectory } from './verify-ci-hygiene.mjs'
@@ -367,11 +368,12 @@ export function verifyLinuxBundle(argv = process.argv.slice(2)) {
   const files = expectedResourceFiles()
   for (const name of files) {
     const packaged = join(baseDir, name)
-    assert.ok(existsSync(packaged), `Packaged resource is missing next to executable: ${packaged}`)
-    assert.ok(
-      readFileSync(packaged).equals(readFileSync(join(root, name))),
-      `Packaged resource is stale: ${name}`,
-    )
+    if (existsSync(packaged)) {
+      assert.ok(
+        readFileSync(packaged).equals(readFileSync(join(root, name))),
+        `Staged resource is stale: ${name}`,
+      )
+    }
   }
 
   const bundleDir = join(baseDir, 'bundle')
@@ -401,6 +403,31 @@ export function verifyLinuxBundle(argv = process.argv.slice(2)) {
   })
   const contentsRaw = execFileSync('dpkg-deb', ['-c', debPath], { encoding: 'utf8' })
   const contentsSummary = verifyDebFileList(contentsRaw, files)
+
+  const extractDir = mkdtempSync(join(tmpdir(), 'sculpt-deb-verify-'))
+  try {
+    execFileSync('dpkg-deb', ['-x', debPath, extractDir], { stdio: 'pipe' })
+    const debBinaryPath = join(extractDir, contentsSummary.binary.replace(/^\/+/, ''))
+    assert.ok(existsSync(debBinaryPath), `Extracted .deb is missing binary: ${debBinaryPath}`)
+    const debExeInfo = inspectElfBuffer(readFileSync(debBinaryPath), debBinaryPath)
+    assert.equal(
+      debExeInfo.architecture,
+      exeInfo.architecture,
+      `Extracted .deb binary architecture mismatch: expected ${exeInfo.architecture}, found ${debExeInfo.architecture}`,
+    )
+    assert.ok(debExeInfo.bytes > 0, `Extracted .deb binary is empty: ${debBinaryPath}`)
+    for (const name of files) {
+      const debResource = join(extractDir, 'usr', 'lib', 'Sculpt', name)
+      assert.ok(existsSync(debResource), `Extracted .deb is missing resource: ${name}`)
+      assert.ok(
+        readFileSync(debResource).equals(readFileSync(join(root, name))),
+        `Extracted .deb resource is stale: ${name}`,
+      )
+    }
+  } finally {
+    rmSync(extractDir, { recursive: true, force: true })
+  }
+
   verifyArtifactDirectory(baseDir)
 
   const summary = {

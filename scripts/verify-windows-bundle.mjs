@@ -3,8 +3,10 @@
 // emulation and x86 (0x14c) installer wrapper stubs, and rejects deferred MSI/ZIP bundles.
 // No model downloads or inference claims.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { extname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { verifyArtifactDirectory } from './verify-ci-hygiene.mjs'
@@ -131,6 +133,43 @@ export function collectPackagedBinaries(baseDir) {
   return found.sort()
 }
 
+function collectExtractedBinaries(rootDir) {
+  const found = []
+  function walk(dir, isRoot) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (isRoot && entry.isDirectory() && entry.name.toUpperCase() === '$PLUGINSDIR') {
+        continue
+      }
+      const fullPath = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        walk(fullPath, false)
+      } else if (entry.isFile() && PE_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
+        found.push(fullPath)
+      }
+    }
+  }
+  walk(rootDir, true)
+  return found.sort()
+}
+
+function find7zExecutable() {
+  const candidates = [
+    '7z',
+    'C:\\Program Files\\7-Zip\\7z.exe',
+    'C:\\Program Files (x86)\\7-Zip\\7z.exe',
+  ]
+  for (const candidate of candidates) {
+    if (candidate !== '7z' && !existsSync(candidate)) continue
+    try {
+      execFileSync(candidate, ['i'], { stdio: 'pipe' })
+      return candidate
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null
+}
+
 export function expectedResourceFiles(rootDir = root) {
   return [
     'LICENSE',
@@ -253,11 +292,58 @@ export function verifyWindowsBundle(argv = process.argv.slice(2), rootDir = root
   const files = expectedResourceFiles(rootDir)
   for (const name of files) {
     const packaged = join(baseDir, name)
-    assert.ok(existsSync(packaged), `Packaged resource is missing next to executable: ${packaged}`)
-    assert.ok(
-      readFileSync(packaged).equals(readFileSync(join(rootDir, name))),
-      `Packaged resource is stale: ${name}`,
-    )
+    if (existsSync(packaged)) {
+      assert.ok(
+        readFileSync(packaged).equals(readFileSync(join(rootDir, name))),
+        `Staged resource is stale: ${name}`,
+      )
+    }
+  }
+
+  const sevenZip = installerStat.size > 4096 ? find7zExecutable() : null
+  let resourceSource = 'staged-release-dir'
+  if (sevenZip) {
+    const extractDir = mkdtempSync(join(tmpdir(), 'sculpt-nsis-verify-'))
+    try {
+      execFileSync(sevenZip, ['x', '-y', `-o${extractDir}`, expectedInstaller], { stdio: 'pipe' })
+      const packagedExe = join(extractDir, 'sculpt.exe')
+      assert.ok(existsSync(packagedExe), `NSIS installer payload is missing sculpt.exe: ${expectedInstaller}`)
+      const packagedExeInfo = inspectPeBinary(packagedExe)
+      assert.equal(
+        packagedExeInfo.architecture,
+        exeInfo.architecture,
+        `NSIS installer sculpt.exe architecture mismatch: expected ${exeInfo.architecture}, found ${packagedExeInfo.architecture}`,
+      )
+      assert.ok(packagedExeInfo.bytes > 0, `NSIS installer sculpt.exe is empty: ${packagedExe}`)
+      for (const binPath of collectExtractedBinaries(extractDir)) {
+        const info = inspectPeBinary(binPath)
+        assert.equal(
+          info.architecture,
+          exeInfo.architecture,
+          `NSIS installer payload contains foreign-architecture binary: ${relative(extractDir, binPath)} (${info.architecture})`,
+        )
+      }
+      for (const name of files) {
+        const packaged = join(extractDir, name)
+        assert.ok(existsSync(packaged), `NSIS installer payload is missing resource: ${name}`)
+        assert.ok(
+          readFileSync(packaged).equals(readFileSync(join(rootDir, name))),
+          `NSIS installer payload resource is stale: ${name}`,
+        )
+      }
+      resourceSource = 'nsis-installer'
+    } finally {
+      rmSync(extractDir, { recursive: true, force: true })
+    }
+  } else {
+    for (const name of files) {
+      const packaged = join(baseDir, name)
+      assert.ok(existsSync(packaged), `Packaged resource is missing next to executable: ${packaged}`)
+      assert.ok(
+        readFileSync(packaged).equals(readFileSync(join(rootDir, name))),
+        `Packaged resource is stale: ${name}`,
+      )
+    }
   }
 
   verifyArtifactDirectory(baseDir)
@@ -284,6 +370,7 @@ export function verifyWindowsBundle(argv = process.argv.slice(2), rootDir = root
     packagedBinaries,
     foreignArchHelpers,
     verifiedResources: files.length,
+    verifiedResourceSource: resourceSource,
     signing: 'Unsigned local/candidate build',
   }
 
