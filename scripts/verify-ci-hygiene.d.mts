@@ -16,6 +16,10 @@ export function validateCiWorkflow(workflowText: string): {
   jobs: Record<string, { runsOn: string; timeoutMinutes: number; artifactName: string | null }>
   uploadStepCount: number
 }
+export function validateReleaseWorkflow(workflowText: string): {
+  jobs: Record<string, { runsOn: string; timeoutMinutes: number; artifactName: string | null }>
+  uploadStepCount: number
+}
 export function validateTauriBundleConfigs(rootDir?: string): {
   resourceCount: number
   windowsTargets: string[]

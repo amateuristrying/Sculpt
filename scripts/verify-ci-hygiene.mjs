@@ -1,6 +1,8 @@
 // Verify CI workflow safety, repository privacy hygiene, ignore rules, Tauri bundle
 // resource exclusions, and candidate build artifact hygiene (no model weights, user data,
-// or private planning material). No network calls or release publishing.
+// or private planning material). No network calls. Release publication is confined to
+// the Beta release workflow's publish job and is validated here, never performed by
+// this script; ci.yml itself must stay release-free (see validateCiWorkflow).
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
@@ -346,6 +348,149 @@ export function validateCiWorkflow(workflowText) {
   }
 }
 
+// The Beta release workflow is the single sanctioned exception to the
+// no-publishing rule above, and only in its publish job: top-level
+// permissions stay read-only, exactly one job may request contents: write,
+// publication uses the gh CLI as a pre-release, and the four package lanes
+// plus SBOM keep the same matrix/verification/artifact rules as ci.yml.
+// Test suites intentionally do not gate this workflow (owner decision,
+// 2026-12-17), so unlike validateCiWorkflow no test steps are required here.
+const RELEASE_FORBIDDEN_WORKFLOW_PATTERNS = FORBIDDEN_WORKFLOW_PATTERNS.filter(
+  ({ label }) => label !== 'gh release command',
+)
+
+const RELEASE_EXPECTED_JOBS = {
+  sbom: { runsOn: 'ubuntu-22.04', artifactName: 'Sculpt-SBOM' },
+  'windows-x64': EXPECTED_JOBS['windows-x64'],
+  'windows-arm64': EXPECTED_JOBS['windows-arm64'],
+  'ubuntu-x64': EXPECTED_JOBS['ubuntu-x64'],
+  'macos-arm64': EXPECTED_JOBS['macos-arm64'],
+  publish: { runsOn: 'ubuntu-22.04', artifactName: null },
+}
+
+export function validateReleaseWorkflow(workflowText) {
+  assert.ok(!PRIVATE_DIR_REGEX.test(workflowText), 'Workflow must never reference private planning directory')
+
+  for (const forbidden of RELEASE_FORBIDDEN_WORKFLOW_PATTERNS) {
+    assert.ok(
+      !forbidden.regex.test(workflowText),
+      `Release workflow contains forbidden publish/deploy pattern (${forbidden.label})`,
+    )
+  }
+
+  assert.ok(
+    !/^\s*(packages|id-token|actions|deployments)\s*:\s*write\b/m.test(workflowText) &&
+      !/^\s*permissions\s*:\s*write-all\b/m.test(workflowText),
+    'Release workflow must not request write permissions beyond the publish job contents grant',
+  )
+  const contentsWriteMatches = workflowText.match(/^\s*contents:\s*write\s*$/gm) ?? []
+  assert.equal(
+    contentsWriteMatches.length,
+    1,
+    'Release workflow must request contents: write exactly once (publish job only)',
+  )
+
+  assert.ok(workflowText.includes("tags: ['v*.*.*']"), 'Release workflow must trigger on v*.*.* tags')
+  assert.ok(workflowText.includes('workflow_dispatch:'), 'Release workflow must support manual dispatch')
+
+  const { topLevel, jobs } = parseWorkflowJobs(workflowText)
+
+  assert.match(topLevel, /^permissions:\s*\n\s+contents:\s*read\s*$/m, 'Release workflow must declare top-level permissions: contents: read')
+  assert.match(topLevel, /^concurrency:\s*$/m, 'Release workflow must declare top-level concurrency')
+  assert.match(topLevel, /^\s+group:\s*\S+/m, 'Release workflow concurrency must specify group')
+  assert.match(topLevel, /^\s+cancel-in-progress:\s*\S+/m, 'Release workflow concurrency must specify cancel-in-progress')
+  assert.match(topLevel, /^\s+HF_HUB_OFFLINE:\s*['"]?1['"]?\s*$/m, 'Release workflow env must set HF_HUB_OFFLINE: 1')
+  assert.match(topLevel, /^\s+TRANSFORMERS_OFFLINE:\s*['"]?1['"]?\s*$/m, 'Release workflow env must set TRANSFORMERS_OFFLINE: 1')
+
+  assert.deepEqual(
+    Object.keys(jobs).sort(),
+    Object.keys(RELEASE_EXPECTED_JOBS).sort(),
+    `Release workflow jobs must be exactly: ${Object.keys(RELEASE_EXPECTED_JOBS).join(', ')}`,
+  )
+
+  const uploadBlocks = workflowText.match(/- uses:\s*actions\/upload-artifact@v4[\s\S]*?(?=\n\s+- |\n  [a-zA-Z0-9_-]+:|\s*$)/g) ?? []
+  assert.ok(uploadBlocks.length >= 5, 'Expected release artifact upload steps for all four platform lanes plus SBOM')
+  for (const block of uploadBlocks) {
+    const retentionMatch = block.match(/retention-days:\s*(\d+)/)
+    assert.ok(retentionMatch, `upload-artifact step missing retention-days:\n${block}`)
+    const days = Number(retentionMatch[1])
+    assert.ok(days >= 1 && days <= 30, `Artifact retention-days must be between 1 and 30, got ${days}`)
+    assert.match(block, /if-no-files-found:\s*(error|ignore)/, `upload-artifact step missing if-no-files-found:\n${block}`)
+    for (const forbiddenSegment of FORBIDDEN_ARTIFACT_SEGMENTS) {
+      assert.ok(
+        !block.includes(forbiddenSegment),
+        `upload-artifact step references forbidden path (${forbiddenSegment})`,
+      )
+    }
+  }
+
+  const jobSummaries = {}
+  for (const [jobId, spec] of Object.entries(RELEASE_EXPECTED_JOBS)) {
+    const body = jobs[jobId]
+    assert.ok(body, `Missing expected release job: ${jobId}`)
+
+    const runsOnMatch = body.match(/^\s+runs-on:\s*([^\s#]+)/m)
+    assert.ok(runsOnMatch, `Job ${jobId} missing runs-on`)
+    assert.equal(runsOnMatch[1], spec.runsOn, `Job ${jobId} expected runs-on ${spec.runsOn}, got ${runsOnMatch[1]}`)
+
+    const timeoutMatch = body.match(/^\s+timeout-minutes:\s*(\d+)/m)
+    assert.ok(timeoutMatch, `Job ${jobId} missing timeout-minutes`)
+    const timeout = Number(timeoutMatch[1])
+    assert.ok(timeout > 0 && timeout <= 60, `Job ${jobId} timeout-minutes must be 1..60, got ${timeout}`)
+
+    if (jobId === 'publish') {
+      assert.ok(/^\s+permissions:\s*\n\s+contents:\s*write\s*$/m.test(body), 'Publish job must be the sole job requesting contents: write')
+      assert.ok(body.includes('if: always()'), 'Publish job must run with if: always() so a failed platform job does not block the Beta release')
+      for (const neededJobId of ['sbom', 'windows-x64', 'windows-arm64', 'ubuntu-x64', 'macos-arm64']) {
+        assert.ok(body.includes(neededJobId), `Publish job must declare needs on ${neededJobId}`)
+      }
+      assert.ok(body.includes('gh release create'), 'Publish job must create the release with the gh CLI')
+      assert.ok(body.includes('gh release upload'), 'Publish job must support re-runs by uploading assets with the gh CLI')
+      assert.ok(body.includes('--prerelease'), 'Publish job must mark the release as a Beta pre-release (--prerelease)')
+      assert.ok(body.includes('sha256sum') && body.includes('SHA256SUMS.txt'), 'Publish job must generate a consolidated SHA256SUMS.txt')
+      for (const assetPattern of ['*-setup.exe', '*.deb', '*.dmg', 'sculpt-sbom.cdx.json']) {
+        assert.ok(body.includes(assetPattern), `Publish job must collect ${assetPattern} release assets`)
+      }
+    } else {
+      assert.ok(!/^\s+permissions:/m.test(body), `Job ${jobId} must not override top-level read-only permissions (only publish may)`)
+    }
+
+    if (jobId === 'sbom') {
+      assert.ok(body.includes('npm run sbom:generate -- --output dist/sculpt-sbom.cdx.json'), 'Job sbom must generate dist/sculpt-sbom.cdx.json')
+      assert.ok(body.includes('name: Sculpt-SBOM'), 'Job sbom must upload artifact Sculpt-SBOM')
+    }
+
+    if (spec.isBuildLane) {
+      assert.ok(body.includes('npm ci'), `Job ${jobId} must install frontend dependencies with npm ci`)
+      assert.ok(body.includes('npm run desktop:build'), `Job ${jobId} must run npm run desktop:build`)
+      assert.ok(body.includes(spec.verifyCommand), `Job ${jobId} must run ${spec.verifyCommand}`)
+      for (const flag of spec.requiredBuildFlags ?? []) {
+        assert.ok(body.includes(flag), `Job ${jobId} must include package matrix flag "${flag}"`)
+      }
+      for (const forbiddenPattern of spec.forbiddenPatterns ?? []) {
+        assert.ok(
+          !forbiddenPattern.test(body),
+          `Job ${jobId} includes deferred/forbidden package target (${forbiddenPattern})`,
+        )
+      }
+      assert.ok(body.includes('--check-artifact'), `Job ${jobId} must run artifact hygiene check before upload`)
+      assert.ok(body.includes(`name: ${spec.artifactName}`), `Job ${jobId} must upload artifact ${spec.artifactName}`)
+      assert.ok(body.includes('SHA256SUMS.txt'), `Job ${jobId} must generate and upload SHA256SUMS.txt`)
+    }
+
+    jobSummaries[jobId] = {
+      runsOn: runsOnMatch[1],
+      timeoutMinutes: timeout,
+      artifactName: spec.artifactName ?? null,
+    }
+  }
+
+  return {
+    jobs: jobSummaries,
+    uploadStepCount: uploadBlocks.length,
+  }
+}
+
 export function validateTauriBundleConfigs(rootDir = root) {
   const baseConfig = JSON.parse(readFileSync(join(rootDir, 'src-tauri/tauri.conf.json'), 'utf8'))
   const windowsConfig = JSON.parse(readFileSync(join(rootDir, 'src-tauri/tauri.windows.conf.json'), 'utf8'))
@@ -554,10 +699,14 @@ export function runCiHygiene(argv = process.argv.slice(2), rootDir = root) {
     )
 
     const workflowDir = join(rootDir, '.github/workflows')
-    const workflowFiles = readdirSync(workflowDir).filter(name => name.endsWith('.yml') || name.endsWith('.yaml'))
-    assert.deepEqual(workflowFiles, ['ci.yml'], `Unexpected workflow files: ${workflowFiles.join(', ')}`)
+    const workflowFiles = readdirSync(workflowDir)
+      .filter(name => name.endsWith('.yml') || name.endsWith('.yaml'))
+      .sort()
+    assert.deepEqual(workflowFiles, ['ci.yml', 'release.yml'], `Unexpected workflow files: ${workflowFiles.join(', ')}`)
     const workflowText = readFileSync(join(workflowDir, 'ci.yml'), 'utf8')
     const workflowSummary = validateCiWorkflow(workflowText)
+    const releaseWorkflowText = readFileSync(join(workflowDir, 'release.yml'), 'utf8')
+    const releaseWorkflowSummary = validateReleaseWorkflow(releaseWorkflowText)
     const tauriSummary = validateTauriBundleConfigs(rootDir)
     const securitySummary = validateSecurityAndSupplyChain(rootDir)
 
@@ -565,6 +714,7 @@ export function runCiHygiene(argv = process.argv.slice(2), rootDir = root) {
       requiredIgnores,
       publicLeaks: leaks.length,
       workflow: workflowSummary,
+      releaseWorkflow: releaseWorkflowSummary,
       tauriBundles: tauriSummary,
       securitySupplyChain: securitySummary,
     }

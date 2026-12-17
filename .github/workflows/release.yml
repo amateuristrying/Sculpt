@@ -1,0 +1,337 @@
+name: Sculpt release (Beta)
+
+# Owner-requested Beta release workflow (2026-12-17): building and uploading
+# the four package lanes plus the SBOM is not gated on the test suites in
+# ci.yml, so a red test run does not block this Beta pre-release. Packaging
+# verification still gates each platform artifact individually. Publishing
+# happens only in the publish job below, which is the single job allowed to
+# create the GitHub release (as a Beta pre-release by default). Test and
+# quality gating for normal development remains in ci.yml.
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to publish, for example v1.0.0 (leave empty to use the dispatched ref name)'
+        required: false
+        type: string
+        default: ''
+      prerelease:
+        description: 'Publish as a Beta pre-release'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CI: 'true'
+  HF_HUB_OFFLINE: '1'
+  TRANSFORMERS_OFFLINE: '1'
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  sbom:
+    name: SBOM (CycloneDX)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Repository hygiene (non-blocking for Beta release)
+        continue-on-error: true
+        run: npm run ci:hygiene
+      - name: Generate offline CycloneDX SBOM
+        run: npm run sbom:generate -- --output dist/sculpt-sbom.cdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sculpt-SBOM
+          path: dist/sculpt-sbom.cdx.json
+          retention-days: 14
+          if-no-files-found: error
+
+  windows-x64:
+    name: Windows x64 (NSIS shell)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Repository hygiene (non-blocking for Beta release)
+        continue-on-error: true
+        run: npm run ci:hygiene
+      - name: Install Rust toolchain
+        shell: pwsh
+        run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: ${{ runner.os }}-x64-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-x64-cargo-
+      - name: Build, verify, and audit Windows x64 installer
+        shell: pwsh
+        run: |
+          npm run desktop:build -- --target x86_64-pc-windows-msvc --bundles nsis
+          npm run desktop:verify:windows-x64
+          node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/x86_64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sculpt-Windows-x64-shell
+          path: |
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt
+          retention-days: 14
+          if-no-files-found: error
+
+  windows-arm64:
+    name: Windows ARM64 (Beta NSIS shell)
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Repository hygiene (non-blocking for Beta release)
+        continue-on-error: true
+        run: npm run ci:hygiene
+      - name: Install Rust toolchain
+        shell: pwsh
+        run: rustup toolchain install stable --profile minimal --target aarch64-pc-windows-msvc
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: ${{ runner.os }}-arm64-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-arm64-cargo-
+      - name: Build, verify, and audit Windows ARM64 installer
+        shell: pwsh
+        run: |
+          npm run desktop:build -- --target aarch64-pc-windows-msvc --bundles nsis
+          npm run desktop:verify:windows-arm64
+          node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/aarch64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sculpt-Windows-arm64-shell
+          path: |
+            src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+            src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt
+          retention-days: 14
+          if-no-files-found: error
+
+  ubuntu-x64:
+    name: Ubuntu 22.04 x64 (Beta .deb shell)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ubuntu 22.04 Tauri and WebKitGTK prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Repository hygiene (non-blocking for Beta release)
+        continue-on-error: true
+        run: npm run ci:hygiene
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-gnu
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: ubuntu-22.04-x64-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: ubuntu-22.04-x64-cargo-
+      - name: Build, verify, and audit Ubuntu 22.04 x64 .deb
+        run: |
+          npm run desktop:build -- --target x86_64-unknown-linux-gnu --bundles deb
+          npm run desktop:verify:linux-x64
+          node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/x86_64-unknown-linux-gnu/release --artifact-glob "bundle/deb/*.deb" --write-checksums src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sculpt-Ubuntu-22.04-x64-shell
+          path: |
+            src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb
+            src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/SHA256SUMS.txt
+          retention-days: 14
+          if-no-files-found: error
+
+  macos-arm64:
+    name: macOS ARM64 (Beta .app / .dmg shell)
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Repository hygiene (non-blocking for Beta release)
+        continue-on-error: true
+        run: npm run ci:hygiene
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: ${{ runner.os }}-arm64-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-arm64-cargo-
+      - name: Build, verify, and audit macOS ARM64 Beta .app and .dmg
+        run: |
+          npm run desktop:build -- --target aarch64-apple-darwin --bundles app,dmg
+          npm run desktop:verify:macos-arm64
+          node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/aarch64-apple-darwin/release --artifact-glob "bundle/dmg/*.dmg" --write-checksums src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sculpt-macOS-arm64-preview
+          path: |
+            src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+            src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/SHA256SUMS.txt
+          retention-days: 14
+          if-no-files-found: error
+
+  publish:
+    name: Publish Beta GitHub Release
+    needs: [sbom, windows-x64, windows-arm64, ubuntu-x64, macos-arm64]
+    if: always()
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Determine release tag
+        id: release-tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          tag="$INPUT_TAG"
+          if [ -z "$tag" ]; then tag="$REF_NAME"; fi
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "::error::Release tag must look like v1.0.0 (got '$tag'). Push a v*.*.* tag or dispatch this workflow with a tag input."
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Release tag: $tag"
+      - uses: actions/checkout@v4
+      - name: Download release artifacts
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: Sculpt-*
+          path: release-assets
+      - name: Collect packages and write consolidated SHA256SUMS.txt
+        run: |
+          mkdir -p release-upload
+          if [ -d release-assets ]; then
+            find release-assets -type f \( -name '*-setup.exe' -o -name '*.deb' -o -name '*.dmg' -o -name 'sculpt-sbom.cdx.json' \) -exec cp -v {} release-upload/ \;
+          fi
+          have_package=0
+          for f in release-upload/*-setup.exe release-upload/*.deb release-upload/*.dmg; do
+            if [ -e "$f" ]; then have_package=1; fi
+          done
+          if [ "$have_package" != "1" ]; then
+            echo "::error::No release packages were produced by any platform job; nothing to publish."
+            exit 1
+          fi
+          cd release-upload
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+          echo "Consolidated checksums:"
+          cat SHA256SUMS.txt
+          ls -la
+      - name: Prepare release notes
+        env:
+          WINDOWS_X64_RESULT: ${{ needs.windows-x64.result }}
+          WINDOWS_ARM64_RESULT: ${{ needs.windows-arm64.result }}
+          UBUNTU_X64_RESULT: ${{ needs.ubuntu-x64.result }}
+          MACOS_ARM64_RESULT: ${{ needs.macos-arm64.result }}
+          SBOM_RESULT: ${{ needs.sbom.result }}
+        run: |
+          cp docs/release-notes.md release-body.md
+          {
+            echo ""
+            echo "---"
+            echo "## Beta release automation"
+            echo ""
+            echo "Produced by the Beta release workflow as a pre-release. The ci.yml test suites are intentionally non-gating for this Beta release; packaging verification gates each platform artifact individually, so a platform whose job did not succeed may be missing from the assets below."
+            echo ""
+            echo "- Windows x64: $WINDOWS_X64_RESULT"
+            echo "- Windows ARM64: $WINDOWS_ARM64_RESULT"
+            echo "- Ubuntu 22.04 x64: $UBUNTU_X64_RESULT"
+            echo "- macOS Apple Silicon: $MACOS_ARM64_RESULT"
+            echo "- SBOM: $SBOM_RESULT"
+            echo ""
+            echo "Windows installers are unsigned and macOS builds are ad-hoc signed unless the release owner signs or notarizes before upload. The Desktop App Shell versus Local AI Inference labels in the notes above are unchanged."
+          } >> release-body.md
+      - name: Create or update Beta GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.release-tag.outputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          prerelease="$INPUT_PRERELEASE"
+          if [ "$EVENT_NAME" = "push" ]; then prerelease="true"; fi
+          if [ -z "$prerelease" ]; then prerelease="true"; fi
+          title="Sculpt $RELEASE_TAG"
+          args=()
+          if [ "$prerelease" = "true" ]; then
+            title="$title (Beta)"
+            args+=(--prerelease)
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists; uploading assets with --clobber and refreshing notes."
+            gh release upload "$RELEASE_TAG" release-upload/* --clobber
+            gh release edit "$RELEASE_TAG" --title "$title" --notes-file release-body.md "${args[@]}"
+          else
+            gh release create "$RELEASE_TAG" release-upload/* --title "$title" --notes-file release-body.md --target "$GITHUB_SHA" "${args[@]}"
+          fi
+          echo "Published assets:"
+          gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name'

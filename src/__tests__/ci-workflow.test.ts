@@ -9,6 +9,7 @@ import {
   scanPublicFilesForLeaks,
   validateCiWorkflow,
   validateGitignore,
+  validateReleaseWorkflow,
   validateSecurityAndSupplyChain,
   validateTauriBundleConfigs,
   verifyArtifactDirectory,
@@ -128,6 +129,60 @@ describe('CI workflow, privacy hygiene, and candidate artifact checks', () => {
 
     expect(() =>
       validateCiWorkflow(baseline.replace('--bundles app,dmg', '--bundles pkg')),
+    ).toThrow(/package matrix flag/)
+  })
+
+  it('validates the live Beta release.yml and rejects weakening its safeguards', () => {
+    const releaseWorkflow = readFileSync(join(REPO_ROOT, '.github/workflows/release.yml'), 'utf8')
+
+    const summary = validateReleaseWorkflow(releaseWorkflow)
+    expect(summary.jobs['windows-x64']).toEqual({
+      runsOn: 'windows-latest',
+      timeoutMinutes: 40,
+      artifactName: 'Sculpt-Windows-x64-shell',
+    })
+    expect(summary.jobs['windows-arm64']?.artifactName).toBe('Sculpt-Windows-arm64-shell')
+    expect(summary.jobs['ubuntu-x64']?.artifactName).toBe('Sculpt-Ubuntu-22.04-x64-shell')
+    expect(summary.jobs['macos-arm64']?.artifactName).toBe('Sculpt-macOS-arm64-preview')
+    expect(summary.jobs.sbom?.artifactName).toBe('Sculpt-SBOM')
+    expect(summary.jobs.publish).toEqual({
+      runsOn: 'ubuntu-22.04',
+      timeoutMinutes: 15,
+      artifactName: null,
+    })
+    expect(summary.uploadStepCount).toBeGreaterThanOrEqual(5)
+
+    // Beta pre-release marking and publish-after-failure behaviour are mandatory.
+    expect(() =>
+      validateReleaseWorkflow(releaseWorkflow.replaceAll('--prerelease', '')),
+    ).toThrow(/prerelease|Beta pre-release/)
+
+    expect(() =>
+      validateReleaseWorkflow(releaseWorkflow.replace('if: always()', 'if: success()')),
+    ).toThrow(/always\(\)/)
+
+    // The single contents: write grant must stay confined to the publish job:
+    // a second grant anywhere else (or losing the top-level read default) fails.
+    expect(() =>
+      validateReleaseWorkflow(`${releaseWorkflow}\n    permissions:\n      contents: write\n`),
+    ).toThrow(/contents: write exactly once/)
+
+    expect(() =>
+      validateReleaseWorkflow(releaseWorkflow.replace('contents: read', 'contents: write')),
+    ).toThrow(/contents: read|contents: write exactly once/)
+
+    // Alternative publishing/deploy actions stay forbidden in the release lane too.
+    expect(() =>
+      validateReleaseWorkflow(`${releaseWorkflow}\n      - uses: softprops/action-gh-release@v2\n`),
+    ).toThrow(/softprops\/action-gh-release/)
+
+    expect(() =>
+      validateReleaseWorkflow(`${releaseWorkflow}\n      - run: docker push example/sculpt:latest\n`),
+    ).toThrow(/docker push/)
+
+    // Deferred package formats stay out of the release lane as well.
+    expect(() =>
+      validateReleaseWorkflow(releaseWorkflow.replace('--bundles nsis', '--bundles msi')),
     ).toThrow(/package matrix flag/)
   })
 
