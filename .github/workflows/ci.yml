@@ -28,10 +28,10 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
       - name: Install frontend dependencies
         run: npm ci
@@ -41,7 +41,7 @@ jobs:
         run: |
           npm test
           npm run build
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
       - name: Python syntax and protocol contract checks (no ML dependencies)
@@ -51,7 +51,7 @@ jobs:
           python -m pytest backend/tests/test_protocol.py -q
       - name: Generate offline CycloneDX SBOM candidate artifact
         run: npm run sbom:generate -- --output dist/sculpt-sbom.cdx.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Sculpt-SBOM
           path: dist/sculpt-sbom.cdx.json
@@ -64,10 +64,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
       - name: Install frontend dependencies
         run: npm ci
@@ -81,7 +81,7 @@ jobs:
       - name: Install Rust toolchain
         shell: pwsh
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --target x86_64-pc-windows-msvc
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -89,7 +89,7 @@ jobs:
             src-tauri/target
           key: ${{ runner.os }}-x64-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-x64-cargo-
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
       - name: Native format, lint, compile, and unit tests
@@ -134,7 +134,7 @@ jobs:
           while ((Test-Path (Join-Path $installDir "sculpt.exe")) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
           if (Test-Path (Join-Path $installDir "sculpt.exe")) { throw "sculpt.exe remained after NSIS uninstall" }
           if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir -ErrorAction SilentlyContinue }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Sculpt-Windows-x64-shell
           path: |
@@ -142,7 +142,7 @@ jobs:
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt
           retention-days: 14
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: windows-ui-failure-details
@@ -156,10 +156,10 @@ jobs:
     runs-on: windows-11-arm
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
       - name: Install frontend dependencies
         run: npm ci
@@ -173,7 +173,7 @@ jobs:
       - name: Install Rust toolchain
         shell: pwsh
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --target aarch64-pc-windows-msvc
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -181,7 +181,7 @@ jobs:
             src-tauri/target
           key: ${{ runner.os }}-arm64-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-arm64-cargo-
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
       - name: Native format, lint, compile, and unit tests
@@ -222,7 +222,7 @@ jobs:
           while ((Test-Path (Join-Path $installDir "sculpt.exe")) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
           if (Test-Path (Join-Path $installDir "sculpt.exe")) { throw "sculpt.exe remained after NSIS uninstall" }
           if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir -ErrorAction SilentlyContinue }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Sculpt-Windows-arm64-shell
           path: |
@@ -237,10 +237,10 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
       - name: Install Ubuntu 22.04 Tauri and WebKitGTK prerequisites
         run: |
@@ -266,7 +266,7 @@ jobs:
           npm run build
       - name: Install Rust toolchain
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --target x86_64-unknown-linux-gnu
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -274,7 +274,7 @@ jobs:
             src-tauri/target
           key: ubuntu-22.04-x64-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: ubuntu-22.04-x64-cargo-
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
       - name: Native format, lint, compile, and unit tests
@@ -305,7 +305,7 @@ jobs:
           DEB_PATH=$(find src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb -maxdepth 1 -name '*.deb' | head -n 1)
           test -n "$DEB_PATH"
           bash scripts/verify-ubuntu-deb-install.sh "$DEB_PATH"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Sculpt-Ubuntu-22.04-x64-shell
           path: |
@@ -313,7 +313,7 @@ jobs:
             src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/SHA256SUMS.txt
           retention-days: 14
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: ubuntu-ui-failure-details
@@ -328,10 +328,10 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
       - name: Install frontend dependencies
         run: npm ci
@@ -343,7 +343,7 @@ jobs:
           npm run build
       - name: Install Rust toolchain
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --target aarch64-apple-darwin
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -351,7 +351,7 @@ jobs:
             src-tauri/target
           key: ${{ runner.os }}-arm64-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-arm64-cargo-
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
           cache: pip
@@ -377,7 +377,7 @@ jobs:
           npm run desktop:build -- --target aarch64-apple-darwin --bundles app,dmg
           npm run desktop:verify:macos-arm64
           node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/aarch64-apple-darwin/release --artifact-glob "bundle/dmg/*.dmg" --write-checksums src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/SHA256SUMS.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Sculpt-macOS-arm64-preview
           path: |
@@ -385,7 +385,7 @@ jobs:
             src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/SHA256SUMS.txt
           retention-days: 14
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: macos-ui-failure-details

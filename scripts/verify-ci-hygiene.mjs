@@ -277,7 +277,7 @@ export function validateCiWorkflow(workflowText) {
   assert.match(topLevel, /^\s+HF_HUB_OFFLINE:\s*['"]?1['"]?\s*$/m, 'Workflow env must set HF_HUB_OFFLINE: 1')
   assert.match(topLevel, /^\s+TRANSFORMERS_OFFLINE:\s*['"]?1['"]?\s*$/m, 'Workflow env must set TRANSFORMERS_OFFLINE: 1')
 
-  const uploadBlocks = workflowText.match(/- uses:\s*actions\/upload-artifact@v4[\s\S]*?(?=\n\s+- |\n  [a-zA-Z0-9_-]+:|\s*$)/g) ?? []
+  const uploadBlocks = workflowText.match(/- uses:\s*actions\/upload-artifact@v\d+[\s\S]*?(?=\n\s+- |\n  [a-zA-Z0-9_-]+:|\s*$)/g) ?? []
   assert.ok(uploadBlocks.length >= 4, 'Expected candidate artifact upload steps for all four platform lanes')
   for (const block of uploadBlocks) {
     const retentionMatch = block.match(/retention-days:\s*(\d+)/)
@@ -408,7 +408,7 @@ export function validateReleaseWorkflow(workflowText) {
     `Release workflow jobs must be exactly: ${Object.keys(RELEASE_EXPECTED_JOBS).join(', ')}`,
   )
 
-  const uploadBlocks = workflowText.match(/- uses:\s*actions\/upload-artifact@v4[\s\S]*?(?=\n\s+- |\n  [a-zA-Z0-9_-]+:|\s*$)/g) ?? []
+  const uploadBlocks = workflowText.match(/- uses:\s*actions\/upload-artifact@v\d+[\s\S]*?(?=\n\s+- |\n  [a-zA-Z0-9_-]+:|\s*$)/g) ?? []
   assert.ok(uploadBlocks.length >= 5, 'Expected release artifact upload steps for all four platform lanes plus SBOM')
   for (const block of uploadBlocks) {
     const retentionMatch = block.match(/retention-days:\s*(\d+)/)

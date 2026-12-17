@@ -44,10 +44,10 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
       - name: Install frontend dependencies
         run: npm ci
@@ -56,7 +56,7 @@ jobs:
         run: npm run ci:hygiene
       - name: Generate offline CycloneDX SBOM
         run: npm run sbom:generate -- --output dist/sculpt-sbom.cdx.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Sculpt-SBOM
           path: dist/sculpt-sbom.cdx.json
@@ -68,10 +68,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
       - name: Install frontend dependencies
         run: npm ci
@@ -81,7 +81,7 @@ jobs:
       - name: Install Rust toolchain
         shell: pwsh
         run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -95,7 +95,7 @@ jobs:
           npm run desktop:build -- --target x86_64-pc-windows-msvc --bundles nsis; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run desktop:verify:windows-x64; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/x86_64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Sculpt-Windows-x64-shell
           path: |
@@ -109,10 +109,10 @@ jobs:
     runs-on: windows-11-arm
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
       - name: Install frontend dependencies
         run: npm ci
@@ -122,7 +122,7 @@ jobs:
       - name: Install Rust toolchain
         shell: pwsh
         run: rustup toolchain install stable --profile minimal --target aarch64-pc-windows-msvc
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -136,7 +136,7 @@ jobs:
           npm run desktop:build -- --target aarch64-pc-windows-msvc --bundles nsis; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run desktop:verify:windows-arm64; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/aarch64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Sculpt-Windows-arm64-shell
           path: |
@@ -150,7 +150,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Ubuntu 22.04 Tauri and WebKitGTK prerequisites
         run: |
           sudo apt-get update
@@ -165,9 +165,9 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
       - name: Install frontend dependencies
         run: npm ci
@@ -176,7 +176,7 @@ jobs:
         run: npm run ci:hygiene
       - name: Install Rust toolchain
         run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-gnu
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -189,7 +189,7 @@ jobs:
           npm run desktop:build -- --target x86_64-unknown-linux-gnu --bundles deb
           npm run desktop:verify:linux-x64
           node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/x86_64-unknown-linux-gnu/release --artifact-glob "bundle/deb/*.deb" --write-checksums src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/SHA256SUMS.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Sculpt-Ubuntu-22.04-x64-shell
           path: |
@@ -203,10 +203,10 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
       - name: Install frontend dependencies
         run: npm ci
@@ -215,7 +215,7 @@ jobs:
         run: npm run ci:hygiene
       - name: Install Rust toolchain
         run: rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -228,7 +228,7 @@ jobs:
           npm run desktop:build -- --target aarch64-apple-darwin --bundles app,dmg
           npm run desktop:verify:macos-arm64
           node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/aarch64-apple-darwin/release --artifact-glob "bundle/dmg/*.dmg" --write-checksums src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/SHA256SUMS.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Sculpt-macOS-arm64-preview
           path: |
@@ -260,10 +260,10 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "Release tag: $tag"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Download release artifacts
         continue-on-error: true
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: Sculpt-*
           path: release-assets
