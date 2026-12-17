@@ -10,10 +10,10 @@ Sculpt explicitly separates **Desktop App Shell** validation (installer, native 
 
 | Platform / arch | Package format | Desktop App Shell | Local AI Inference |
 |---|---|---|---|
-| Windows x64 (`x86_64-pc-windows-msvc`) | NSIS per-user EXE (`*_x64-setup.exe`) | Verified under x64 emulation (clean install, upgrade/re-install, launch, and uninstall tested; native x64 hardware/CI run pending) | **Experimental / unverified** (TripoSR CUDA opt-in experimental; physical Windows x64 + NVIDIA GPU inference pending; TripoSR CPU unsupported) |
-| Windows ARM64 (`aarch64-pc-windows-msvc`) | Conditional NSIS per-user EXE (`*_arm64-setup.exe`) — **Beta** | Verified natively on physical Snapdragon Windows 11 ARM64 (`mode=native-arm64`) | **Unsupported / unverified** (app-only Beta; see [Snapdragon ARM64 investigation](docs/snapdragon-arm64.md)) |
-| Ubuntu 22.04 LTS x64 (`x86_64-unknown-linux-gnu`) | `.deb` only (`*_amd64.deb`) — **Beta** | **Pending** clean Ubuntu 22.04 runner/VM `.deb` build, install, and launch | **Experimental / unverified** on CUDA; **Unsupported** on CPU-only |
-| macOS Apple Silicon (`aarch64-apple-darwin`) | `.app` / `.dmg` (`*_aarch64.dmg`) — **Beta** | **Beta** (ad-hoc signed; clean Mac `.dmg` retest and notarization pending) | **Beta** (Apple Silicon 16 GB+ Metal/MPS TripoSR prototype baseline) |
+| Windows x64 (`x86_64-pc-windows-msvc`) | NSIS per-user EXE (`*_windows-x64-setup.exe`) | Verified under x64 emulation (clean install, upgrade/re-install, launch, and uninstall tested; native x64 hardware/CI run pending) | **Experimental / unverified** (TripoSR CUDA opt-in experimental; physical Windows x64 + NVIDIA GPU inference pending; TripoSR CPU unsupported) |
+| Windows ARM64 (`aarch64-pc-windows-msvc`) | Conditional NSIS per-user EXE (`*_windows-arm64-setup.exe`) — **Beta** | Verified natively on physical Snapdragon Windows 11 ARM64 (`mode=native-arm64`) | **Unsupported / unverified** (app-only Beta; see [Snapdragon ARM64 investigation](docs/snapdragon-arm64.md)) |
+| Ubuntu 22.04 LTS x64 (`x86_64-unknown-linux-gnu`) | `.deb` only (`*_ubuntu-22.04-x64.deb`) — **Beta** | **Pending** clean Ubuntu 22.04 runner/VM `.deb` build, install, and launch | **Experimental / unverified** on CUDA; **Unsupported** on CPU-only |
+| macOS Apple Silicon (`aarch64-apple-darwin`) | `.app` / `.dmg` (`*_macos-arm64.dmg`) — **Beta** | **Beta** (ad-hoc signed; clean Mac `.dmg` retest and notarization pending) | **Beta** (Apple Silicon 16 GB+ Metal/MPS TripoSR prototype baseline) |
 
 Deferred / unsupported packages: Windows MSI, system-wide installer, Store/MSIX, and portable ZIP; Linux AppImage, RPM, Snap, Flatpak, Arch, and non-Ubuntu distributions; macOS Intel (`x86_64`), Universal, `.pkg`, and `.zip`. WSL2 Ubuntu is a developer environment only with no standalone desktop package (see [WSL2 Ubuntu developer guide](docs/wsl2-ubuntu.md)).
 
@@ -89,9 +89,9 @@ See [Mac preview installation and first generation](docs/mac-preview.md) for the
 ## Install, uninstall, privacy, and support
 
 - **Install & uninstall:**
-  - **Windows (x64 & ARM64 Beta):** Run the per-user NSIS installer (`Sculpt_<version>_x64-setup.exe` or `Sculpt_<version>_arm64-setup.exe`, installs under `%LOCALAPPDATA%\Sculpt` with no administrator elevation required). Uninstall via Windows **Settings → Apps** or `uninstall.exe`.
-  - **Ubuntu 22.04 LTS x64 (Beta):** Install via `sudo apt-get update && sudo apt-get install -y ./Sculpt_<version>_amd64.deb`; remove via `sudo apt-get remove -y sculpt`.
-  - **macOS Apple Silicon (Beta):** Open `Sculpt_<version>_aarch64.dmg` and drag `Sculpt.app` to Applications (builds currently use ad-hoc signing; see [Mac preview instructions](docs/mac-preview.md)); move `Sculpt.app` to Trash to uninstall.
+  - **Windows (x64 & ARM64 Beta):** Run the per-user NSIS installer (`Sculpt_<version>_windows-x64-setup.exe` or `Sculpt_<version>_windows-arm64-setup.exe`, installs under `%LOCALAPPDATA%\Sculpt` with no administrator elevation required). Uninstall via Windows **Settings → Apps** or `uninstall.exe`.
+  - **Ubuntu 22.04 LTS x64 (Beta):** Install via `sudo apt-get update && sudo apt-get install -y ./Sculpt_<version>_ubuntu-22.04-x64.deb`; remove via `sudo apt-get remove -y sculpt`.
+  - **macOS Apple Silicon (Beta):** Open `Sculpt_<version>_macos-arm64.dmg` and drag `Sculpt.app` to Applications (builds currently use ad-hoc signing; see [Mac preview instructions](docs/mac-preview.md)); move `Sculpt.app` to Trash to uninstall.
   - **User data preservation:** Uninstalling or upgrading Sculpt removes only application binaries and never deletes your local asset library (`library/`) or logs.
 - **Local processing & privacy promise:** Source images, foreground masks, prompts, generated meshes, refinements, and library manifests stay on your device. There are no accounts, credits, cloud inference, cloud LLMs, telemetry, analytics, or automatic crash uploads. Network activity is restricted to visible, user-initiated downloads of pinned upstream runtimes and model weights (verify checksums via `SHA256SUMS.txt` and `npm run sbom:generate`).
 - **Support:** Report bugs or feature requests on [GitHub Issues](https://github.com/amateuristrying/Sculpt/issues/new). Use **Diagnostics & support** inside Sculpt to preview, customize redactions, and export a privacy-safe `.zip` bundle for manual attachment.

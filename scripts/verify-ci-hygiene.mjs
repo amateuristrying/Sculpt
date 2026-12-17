@@ -451,6 +451,9 @@ export function validateReleaseWorkflow(workflowText) {
       for (const assetPattern of ['*-setup.exe', '*.deb', '*.dmg', 'sculpt-sbom.cdx.json']) {
         assert.ok(body.includes(assetPattern), `Publish job must collect ${assetPattern} release assets`)
       }
+      for (const platformName of ['windows-x64-setup.exe', 'windows-arm64-setup.exe', 'ubuntu-22.04-x64.deb', 'macos-arm64.dmg']) {
+        assert.ok(body.includes(platformName), `Publish job must rename release assets to platform-explicit names (${platformName})`)
+      }
     } else {
       assert.ok(!/^\s+permissions:/m.test(body), `Job ${jobId} must not override top-level read-only permissions (only publish may)`)
     }

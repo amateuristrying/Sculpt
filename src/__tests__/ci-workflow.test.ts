@@ -157,6 +157,11 @@ describe('CI workflow, privacy hygiene, and candidate artifact checks', () => {
       validateReleaseWorkflow(releaseWorkflow.replaceAll('--prerelease', '')),
     ).toThrow(/prerelease|Beta pre-release/)
 
+    // Published assets must carry platform-explicit names (rename, not copies).
+    expect(() =>
+      validateReleaseWorkflow(releaseWorkflow.replaceAll('windows-x64-setup.exe', 'x64-setup.exe')),
+    ).toThrow(/windows-x64-setup\.exe/)
+
     expect(() =>
       validateReleaseWorkflow(releaseWorkflow.replace('if: always()', 'if: success()')),
     ).toThrow(/always\(\)/)

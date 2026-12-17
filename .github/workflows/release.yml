@@ -267,12 +267,36 @@ jobs:
         with:
           pattern: Sculpt-*
           path: release-assets
-      - name: Collect packages and write consolidated SHA256SUMS.txt
+      - name: Collect packages, rename to platform names, and write consolidated SHA256SUMS.txt
         run: |
           mkdir -p release-upload
           if [ -d release-assets ]; then
             find release-assets -type f \( -name '*-setup.exe' -o -name '*.deb' -o -name '*.dmg' -o -name 'sculpt-sbom.cdx.json' \) -exec cp -v {} release-upload/ \;
           fi
+          # Publish platform-explicit names by renaming in place (no duplicate
+          # copies are kept): Sculpt_<version>_x64-setup.exe becomes
+          # Sculpt_<version>_windows-x64-setup.exe, and likewise for the
+          # Windows ARM64, Ubuntu and macOS packages. Checksums below are
+          # generated after this rename so they list the published names.
+          for f in release-upload/*-setup.exe; do
+            [ -e "$f" ] || continue
+            case "$f" in
+              *_x64-setup.exe) mv -v "$f" "${f%_x64-setup.exe}_windows-x64-setup.exe" ;;
+              *_arm64-setup.exe) mv -v "$f" "${f%_arm64-setup.exe}_windows-arm64-setup.exe" ;;
+            esac
+          done
+          for f in release-upload/*.deb; do
+            [ -e "$f" ] || continue
+            case "$f" in
+              *_amd64.deb) mv -v "$f" "${f%_amd64.deb}_ubuntu-22.04-x64.deb" ;;
+            esac
+          done
+          for f in release-upload/*.dmg; do
+            [ -e "$f" ] || continue
+            case "$f" in
+              *_aarch64.dmg) mv -v "$f" "${f%_aarch64.dmg}_macos-arm64.dmg" ;;
+            esac
+          done
           have_package=0
           for f in release-upload/*-setup.exe release-upload/*.deb release-upload/*.dmg; do
             if [ -e "$f" ]; then have_package=1; fi
