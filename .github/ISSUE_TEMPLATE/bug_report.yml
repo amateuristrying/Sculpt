@@ -12,8 +12,8 @@ body:
     id: version
     attributes:
       label: Sculpt Version
-      description: Version shown in the bottom status bar or Setup screen (for example `1.0.3`).
-      placeholder: "1.0.3"
+      description: Version shown in the bottom status bar or Setup screen (for example `1.0.4`).
+      placeholder: "1.0.4"
     validations:
       required: true
   - type: dropdown

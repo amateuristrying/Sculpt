@@ -208,7 +208,7 @@ describe('CI workflow, privacy hygiene, and candidate artifact checks', () => {
       mkdirSync(cargoDeps, { recursive: true })
 
       const installerBytes = Buffer.from('NSIS candidate payload')
-      const installerPath = join(nsisDir, 'Sculpt_1.0.3_x64-setup.exe')
+      const installerPath = join(nsisDir, 'Sculpt_1.0.4_x64-setup.exe')
       writeFileSync(installerPath, installerBytes)
       writeFileSync(join(backendDir, 'protocol.py'), 'PROTOCOL = 1\n')
       writeFileSync(join(cargoDeps, 'ignored.pyc'), 'cargo build internals ignored')
@@ -223,7 +223,7 @@ describe('CI workflow, privacy hygiene, and candidate artifact checks', () => {
       expect(result.matchedArtifacts).toHaveLength(1)
       const expectedSha = createHash('sha256').update(installerBytes).digest('hex')
       expect(result.matchedArtifacts[0].sha256).toBe(expectedSha)
-      expect(readFileSync(checksumPath, 'utf8')).toBe(`${expectedSha}  Sculpt_1.0.3_x64-setup.exe\n`)
+      expect(readFileSync(checksumPath, 'utf8')).toBe(`${expectedSha}  Sculpt_1.0.4_x64-setup.exe\n`)
 
       // Forbidden entries inside the candidate output must fail loudly.
       expect(isForbiddenArtifactEntry('.env.example')).toBeNull()
