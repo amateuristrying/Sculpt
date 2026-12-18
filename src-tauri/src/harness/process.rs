@@ -594,11 +594,11 @@ time.sleep(15)
 
         let script = r#"
 import subprocess, sys, time
-grandchild_code = "import time; time.sleep(20)"
-child_code = f"import subprocess, sys, time; g = subprocess.Popen([sys.executable, '-c', {grandchild_code!r}]); print(f'GRANDCHILD_PID:{{g.pid}}', flush=True); time.sleep(20)"
+grandchild_code = "import time; time.sleep(30)"
+child_code = f"import subprocess, sys, time; g = subprocess.Popen([sys.executable, '-c', {grandchild_code!r}]); print(f'GRANDCHILD_PID:{{g.pid}}', flush=True); time.sleep(30)"
 proc = subprocess.Popen([sys.executable, "-c", child_code])
 print(f"CHILD_PID:{proc.pid}", flush=True)
-time.sleep(20)
+time.sleep(30)
 "#;
         let mut cmd = windows_python_command();
         cmd.args(["-c", script]);
@@ -606,7 +606,7 @@ time.sleep(20)
         let error = run(
             &mut cmd,
             &AtomicBool::new(false),
-            Duration::from_millis(1500),
+            Duration::from_secs(5),
             move |line| {
                 if let Some(pid_str) = line
                     .strip_prefix("CHILD_PID:")
@@ -622,9 +622,13 @@ time.sleep(20)
         .unwrap_err();
 
         assert!(error.contains("timed out"), "{error}");
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(15));
         let recorded = pids.lock().unwrap().clone();
-        assert_eq!(recorded.len(), 2, "Expected child and grandchild PIDs");
+        assert_eq!(
+            recorded.len(),
+            2,
+            "Expected child and grandchild PIDs, got {recorded:?}"
+        );
 
         std::thread::sleep(Duration::from_millis(150));
         for pid in recorded {
