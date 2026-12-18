@@ -215,6 +215,7 @@ describe('Minimal package matrix verifiers (Windows NSIS & macOS Apple Silicon D
 
     const installScript = readFileSync(join(REPO_ROOT, 'scripts/verify-ubuntu-deb-install.sh'), 'utf8')
     expect(installScript).not.toContain('\r\n')
+    expect(installScript).toContain('realpath "$DEB_PATH"')
     expect(installScript).toContain('VERSION_ID:-}" != "22.04"')
     expect(installScript).toContain('ldd /usr/bin/sculpt')
     expect(installScript).not.toContain(PRIVATE_PLANNING_DIR)

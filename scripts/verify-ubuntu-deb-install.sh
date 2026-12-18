@@ -37,6 +37,10 @@ if [[ -z "$DEB_PATH" || ! -f "$DEB_PATH" ]]; then
   exit 1
 fi
 
+# apt-get requires an absolute or ./-prefixed path to install a local .deb file
+# rather than interpreting the argument as a repository package name.
+DEB_PATH="$(realpath "$DEB_PATH")"
+
 echo "Installing candidate package: $DEB_PATH"
 sudo apt-get update
 sudo apt-get install -y "$DEB_PATH"
