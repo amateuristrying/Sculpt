@@ -91,6 +91,7 @@ export function inspectWindowsSignature(
 ): SignatureInspectionResult
 export function classifyMacosSignature(input: {
   codesignVerifyOk?: boolean
+  codesignVerifyOutput?: string
   codesignDetails?: string
   spctlOk?: boolean
   spctlOutput?: string

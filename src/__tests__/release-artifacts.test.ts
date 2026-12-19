@@ -185,6 +185,20 @@ describe('Release artifact, checksum, SBOM, and signing verification', () => {
       }).state,
     ).toBe('adhoc_signed')
 
+    expect(
+      classifyMacosSignature({
+        codesignVerifyOk: false,
+        codesignVerifyOutput: 'Sculpt.dmg: code object is not signed at all',
+      }).state,
+    ).toBe('unsigned')
+
+    expect(
+      classifyMacosSignature({
+        codesignVerifyOk: false,
+        codesignVerifyOutput: 'Sculpt.app: a sealed resource is missing or invalid',
+      }).state,
+    ).toBe('invalid_signature')
+
     expect(classifyMacosSignature({ codesignVerifyOk: false }).state).toBe('invalid_signature')
   })
 
@@ -216,6 +230,35 @@ describe('Release artifact, checksum, SBOM, and signing verification', () => {
 
       const macOnWin = inspectMacosSignature(dmg, { platform: 'win32', requireNotarized: false })
       expect(macOnWin.status).toBe('blocked')
+
+      const macUnsignedOptional = inspectMacosSignature(dmg, {
+        platform: 'darwin',
+        requireSigned: false,
+        requireNotarized: false,
+        runCommand: (_cmd: unknown, args: unknown) => {
+          const list = args as string[]
+          if (list.includes('--verify')) throw new Error('Sculpt.dmg: code object is not signed at all')
+          if (list.includes('-dv')) throw new Error('Sculpt.dmg: code object is not signed at all')
+          if (list.includes('--assess')) throw new Error('rejected')
+          if (list.includes('stapler')) throw new Error('no ticket')
+          return ''
+        },
+      })
+      expect(macUnsignedOptional.state).toBe('unsigned')
+      expect(macUnsignedOptional.status).toBe('manual_required')
+
+      const macUnsignedStrict = inspectMacosSignature(dmg, {
+        platform: 'darwin',
+        requireNotarized: true,
+        runCommand: (_cmd: unknown, args: unknown) => {
+          const list = args as string[]
+          if (list.includes('--verify')) throw new Error('Sculpt.dmg: code object is not signed at all')
+          if (list.includes('-dv')) throw new Error('Sculpt.dmg: code object is not signed at all')
+          return ''
+        },
+      })
+      expect(macUnsignedStrict.state).toBe('unsigned')
+      expect(macUnsignedStrict.status).toBe('fail')
 
       const macAdhocStrict = inspectMacosSignature(dmg, {
         platform: 'darwin',

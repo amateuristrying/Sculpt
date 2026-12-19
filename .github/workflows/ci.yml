@@ -320,7 +320,10 @@ jobs:
           node scripts/run-ci-step.mjs "ubuntu deb build" npm run desktop:build -- --target x86_64-unknown-linux-gnu --bundles deb
           node scripts/run-ci-step.mjs "ubuntu deb verify" npm run desktop:verify:linux-x64
           node scripts/run-ci-step.mjs "ubuntu deb hygiene" node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/x86_64-unknown-linux-gnu/release --artifact-glob "bundle/deb/*.deb" --write-checksums src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/SHA256SUMS.txt
-          node scripts/run-ci-step.mjs "ubuntu deb artifact verify" node scripts/verify-release-artifacts.mjs --dir src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb --checksums src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/SHA256SUMS.txt --strict-checksums --summary-markdown "${RUNNER_TEMP}/ubuntu-artifact-summary.md"
+          STAGE_DIR="${RUNNER_TEMP}/ubuntu-deb-artifacts"
+          rm -rf "$STAGE_DIR" && mkdir -p "$STAGE_DIR"
+          cp src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/SHA256SUMS.txt "$STAGE_DIR/"
+          node scripts/run-ci-step.mjs "ubuntu deb artifact verify" node scripts/verify-release-artifacts.mjs --dir "$STAGE_DIR" --checksums "$STAGE_DIR/SHA256SUMS.txt" --strict-checksums --summary-markdown "${RUNNER_TEMP}/ubuntu-artifact-summary.md"
           cat "${RUNNER_TEMP}/ubuntu-artifact-summary.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Verify clean .deb install, launch, and uninstall on Ubuntu 22.04
         run: |
@@ -396,13 +399,17 @@ jobs:
           python -m pytest backend/tests -q
       - name: Build, verify, and audit macOS ARM64 Beta .app and .dmg
         run: |
-          npm run desktop:build -- --target aarch64-apple-darwin --bundles app,dmg
-          npm run desktop:verify:macos-arm64
-          node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/aarch64-apple-darwin/release --artifact-glob "bundle/dmg/*.dmg" --write-checksums src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/SHA256SUMS.txt
-          DMG_PATH=$(find src-tauri/target/aarch64-apple-darwin/release/bundle/dmg -maxdepth 1 -name '*.dmg' | head -n 1)
-          VERIFY_ARGS=(scripts/verify-release-artifacts.mjs --dir src-tauri/target/aarch64-apple-darwin/release/bundle/dmg --checksums src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/SHA256SUMS.txt --strict-checksums --macos-path "$DMG_PATH" --summary-markdown "${RUNNER_TEMP}/macos-artifact-summary.md")
+          rm -rf src-tauri/target/aarch64-apple-darwin/release/bundle
+          node scripts/run-ci-step.mjs "macos build" npm run desktop:build -- --target aarch64-apple-darwin --bundles app,dmg
+          node scripts/run-ci-step.mjs "macos verify" npm run desktop:verify:macos-arm64
+          node scripts/run-ci-step.mjs "macos hygiene" node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/aarch64-apple-darwin/release --artifact-glob "bundle/dmg/*.dmg" --write-checksums src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/SHA256SUMS.txt
+          STAGE_DIR="${RUNNER_TEMP}/macos-dmg-artifacts"
+          rm -rf "$STAGE_DIR" && mkdir -p "$STAGE_DIR"
+          cp src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/SHA256SUMS.txt "$STAGE_DIR/"
+          DMG_PATH=$(find "$STAGE_DIR" -maxdepth 1 -name '*.dmg' | head -n 1)
+          VERIFY_ARGS=(scripts/verify-release-artifacts.mjs --dir "$STAGE_DIR" --checksums "$STAGE_DIR/SHA256SUMS.txt" --strict-checksums --macos-path "$DMG_PATH" --summary-markdown "${RUNNER_TEMP}/macos-artifact-summary.md")
           if [ "${{ vars.SCULPT_REQUIRE_MACOS_NOTARIZATION }}" = "true" ]; then VERIFY_ARGS+=(--require-macos-notarized); fi
-          node "${VERIFY_ARGS[@]}"
+          node scripts/run-ci-step.mjs "macos artifact verify" node "${VERIFY_ARGS[@]}"
           cat "${RUNNER_TEMP}/macos-artifact-summary.md" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:

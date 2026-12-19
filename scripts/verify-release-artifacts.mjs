@@ -395,6 +395,7 @@ export function inspectWindowsSignature(
 
 export function classifyMacosSignature({
   codesignVerifyOk = false,
+  codesignVerifyOutput = '',
   codesignDetails = '',
   spctlOk = false,
   spctlOutput = '',
@@ -402,6 +403,16 @@ export function classifyMacosSignature({
   staplerOutput = '',
 } = {}) {
   if (!codesignVerifyOk) {
+    if (/code object is not signed at all/i.test(`${codesignVerifyOutput}\n${codesignDetails}`)) {
+      return {
+        state: 'unsigned',
+        authority: null,
+        teamIdentifier: null,
+        notarized: false,
+        stapled: false,
+        reason: 'Artifact is unsigned; Apple Developer ID signing and notarization not applied',
+      }
+    }
     return {
       state: 'invalid_signature',
       authority: null,
@@ -514,6 +525,7 @@ export function inspectMacosSignature(
 
   const classified = classifyMacosSignature({
     codesignVerifyOk: verifyRes.ok,
+    codesignVerifyOutput: verifyRes.output,
     codesignDetails: detailRes.output,
     spctlOk: spctlRes.ok,
     spctlOutput: spctlRes.output,
@@ -524,7 +536,7 @@ export function inspectMacosSignature(
   let status = 'pass'
   if (classified.state === 'invalid_signature') {
     status = 'fail'
-  } else if (classified.state === 'adhoc_signed') {
+  } else if (classified.state === 'unsigned' || classified.state === 'adhoc_signed') {
     status = requireSigned || requireNotarized ? 'fail' : 'manual_required'
   } else if (classified.state === 'developer_id_unnotarized') {
     status = requireNotarized ? 'fail' : 'manual_required'
