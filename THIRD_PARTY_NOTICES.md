@@ -19,3 +19,12 @@ Complete machine-readable component inventories and SHA-256 digests are generate
 - **Frontend / Node (`package-lock.json`):** React, Three.js / `@react-three/fiber` / `@react-three/drei`, Lucide icons, `@tauri-apps/api`, TypeScript, Vite, Vitest, Playwright.
 - **Rust / Tauri (`src-tauri/Cargo.lock`):** Tauri 2, `tauri-plugin-dialog`, `serde` / `serde_json`, `tokio`, `base64`, `sha2`, `uuid`, `image`, `libc`.
 - **Python Runtimes (`backend/requirements.lock`, `backend/requirements.windows-cuda.lock`, `backend/requirements.linux-cuda.lock`):** All runtime packages are pinned to exact versions and `--hash=sha256:...` digests; `uv` (`0.10.10`, MIT/Apache-2.0) installs with `--require-hashes` after SHA-256 verification of the downloaded `uv` archive.
+
+## 3. Additional Reference Patterns & Optional Model Policies
+
+| Component | Source / License | Scope & Restrictions |
+|---|---|---|
+| Relief Mode depth policy | `depth-anything/Depth-Anything-V2-Small-hf` (**Apache-2.0**) | Only the **Small** checkpoint is permitted. **Base** and **Large** checkpoints carry CC-BY-NC 4.0 terms and are hard-refused in code (`backend/sculpt_backend/relief.py`, `src-tauri/src/harness/relief.rs`). Weights are not bundled. |
+| PLY / 3MF / print toolbelt / relief patterns | Modelado (**Apache-2.0**) | Clean pure-Rust / pure-Python implementations inspired by Modelado's local print-prep and export workflow. Cloud/API modes are excluded. |
+| Hash-bound visual-review gate concept | `threejs-sculpt-dna` (**MIT**) | Concept reference for mesh-hash-bound review checklists and fixed-camera capture evidence. Procedural codegen and hosted vision paths are excluded. |
+| Texture upscaling (deferred evaluation) | Real-ESRGAN (**BSD-3-Clause**) | Documented for future opt-in evaluation only; weights are **not** bundled or downloaded by default. |
