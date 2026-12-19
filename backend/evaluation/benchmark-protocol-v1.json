@@ -1,0 +1,149 @@
+{
+  "protocolId": "sculpt-cross-engine-protocol-v1",
+  "schemaVersion": 1,
+  "frozenOn": "2026-12-19",
+  "baselineEngineId": "triposr",
+  "corpora": {
+    "baseline": {
+      "id": "sculpt-real-photos-v1",
+      "manifestPath": "backend/evaluation/photos.json",
+      "sha256": "4c715370a3587525d810fa979fa1d4f7363ce411bd041a1891f75fc906e17580",
+      "photoCount": 34,
+      "license": "CC0-1.0"
+    },
+    "edge": {
+      "id": "sculpt-edge-cases-v1",
+      "generator": "backend/sculpt_eval/edge_corpus.py",
+      "categories": [
+        "rigid-isolated",
+        "organic-lobed",
+        "thin-structures",
+        "transparent-reflective",
+        "concave-holes",
+        "occluded-subject",
+        "cluttered-background",
+        "multi-object-failure",
+        "extreme-viewpoint-lighting",
+        "empty-alpha"
+      ]
+    }
+  },
+  "requiredMetrics": [
+    "medianLatencySeconds",
+    "p95LatencySeconds",
+    "peakVramMb",
+    "peakRamMb",
+    "failureRate",
+    "cancellationReliability",
+    "vertexCount",
+    "faceCount",
+    "connectedComponents",
+    "degenerateFaces",
+    "boundaryEdges",
+    "watertight",
+    "manifold",
+    "materialChannels",
+    "hasNormalMap",
+    "claimsPbrHonesty",
+    "blenderReimportOk",
+    "slicerCheckStatus"
+  ],
+  "humanReviewDimensions": [
+    "shapeFidelity",
+    "viewConsistency",
+    "unseenSurfacePlausibility",
+    "thinFeaturePreservation",
+    "textureFidelity",
+    "downstreamEditingEase",
+    "overallUsefulness"
+  ],
+  "targetStrata": {
+    "windows-x64-cuda-12gb": {
+      "os": "windows",
+      "arch": "x86_64",
+      "backend": "cuda",
+      "vramBandGb": [
+        8.0,
+        12.0
+      ],
+      "expectedCandidates": [
+        "triposg",
+        "triposr",
+        "triposr-onnx-dml"
+      ],
+      "status": "pending_target_hardware"
+    },
+    "linux-x64-cuda-24gb": {
+      "os": "linux",
+      "arch": "x86_64",
+      "backend": "cuda",
+      "vramBandGb": [
+        16.0,
+        24.0
+      ],
+      "expectedCandidates": [
+        "trellis-2",
+        "pixal3d",
+        "triposg",
+        "triposr"
+      ],
+      "status": "pending_target_hardware"
+    },
+    "macos-arm64-mps-16gb": {
+      "os": "macos",
+      "arch": "arm64",
+      "backend": "mps",
+      "vramBandGb": [
+        16.0,
+        16.0
+      ],
+      "expectedCandidates": [
+        "triposr"
+      ],
+      "status": "baseline_validated_retest_pending"
+    },
+    "windows-arm64-16gb": {
+      "os": "windows",
+      "arch": "arm64",
+      "backend": "app_only",
+      "vramBandGb": [
+        0.0,
+        0.0
+      ],
+      "expectedCandidates": [],
+      "status": "app_only_negative_test",
+      "note": "No credible native AI inference candidate qualifies today; verify graceful Unsupported/InsufficientResources paths."
+    }
+  },
+  "thresholds": {
+    "minRepeatsPerCase": 3,
+    "measureColdAndWarm": true,
+    "minHumanRaters": 2,
+    "blindAbAgainstBaseline": true,
+    "requireIdenticalSculptMasks": true,
+    "requireMedianUsefulnessStrictlyAboveBaseline": true,
+    "maxFailureRateDelta": 0.0,
+    "requiredCancelReliability": 1.0,
+    "requiredCancelTrials": 3,
+    "requireZeroNetworkDuringInference": true,
+    "requirePinnedHashesOnly": true,
+    "requireBlenderReimport": true,
+    "requireSlicerCheckForPrintFormats": true,
+    "requireCleanInstallRepairRemove": true,
+    "requireNormalMapForFullPbr": true
+  },
+  "pbrPolicy": {
+    "requiresAllOf": [
+      "metallic",
+      "normal",
+      "roughness"
+    ],
+    "requiresOneColorChannelOf": [
+      "diffuse_color",
+      "diffuse_texture",
+      "vertex_color"
+    ],
+    "rule": "claimsPbr must stay false unless inspected GLB exports valid colour + normal + roughness + metallic channels."
+  },
+  "protocolSha256": "f80d4e473cc568e80e7d1e888fb684a7655547f05d1ec02e86531b980b409512"
+}

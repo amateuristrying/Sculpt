@@ -1,0 +1,133 @@
+{
+  "schemaVersion": 1,
+  "protocolId": "sculpt-cross-engine-protocol-v1",
+  "protocolSha256": "f80d4e473cc568e80e7d1e888fb684a7655547f05d1ec02e86531b980b409512",
+  "decidedOn": "2026-12-19",
+  "liveCatalogueIds": [
+    "triposr",
+    "trellis-2",
+    "trellis-cpp"
+  ],
+  "decisions": [
+    {
+      "engineId": "triposg",
+      "targetStratum": "windows-x64-cuda-12gb",
+      "decision": "hold",
+      "status": "pending_target_hardware",
+      "reasons": [
+        "No physical-hardware paired baseline/candidate run recorded yet."
+      ],
+      "blockers": [
+        "Pending target hardware benchmark evidence on 'windows-x64-cuda-12gb'."
+      ],
+      "pbrCheck": "Truthful non-PBR label (missing: metallic, normal, roughness).",
+      "claimsPbr": false,
+      "rmbgBypassed": true
+    },
+    {
+      "engineId": "pixal3d",
+      "targetStratum": "linux-x64-cuda-24gb",
+      "decision": "hold",
+      "status": "blocked_licence_audit",
+      "reasons": [
+        "Per-component licence audit must clear before promotion."
+      ],
+      "blockers": [
+        "DINOv3 mirror (blocked_unresolved: Meta DINOv3 License (omitted from NOTICE))",
+        "nvdiffrast (via TRELLIS.2 env) (blocked_non_commercial: NVIDIA Source Code License (Non-Commercial))",
+        "utils3d GitHub release wheel (blocked_supply_chain: MIT (supply-chain hash pin missing))",
+        "natten==0.21.0 (needs_pin_and_build_check: MIT (per-arch CUDA build required))"
+      ],
+      "pbrCheck": "Truthful non-PBR label (missing: normal).",
+      "claimsPbr": false
+    },
+    {
+      "engineId": "sf3d",
+      "decision": "defer_licence_blocked",
+      "status": "blocked_human_legal_decision",
+      "claimsPbr": false,
+      "blockers": [
+        "Stability AI Community License requires enterprise licensing above US$1M annual revenue.",
+        "Hugging Face repo is gated; Sculpt downloader rejects credentialed/gated downloads."
+      ],
+      "listedInCatalogue": false
+    },
+    {
+      "engineId": "hunyuan3d-2.1",
+      "decision": "defer_licence_blocked",
+      "status": "blocked_human_legal_decision",
+      "claimsPbr": false,
+      "blockers": [
+        "Tencent Hunyuan 3D 2.1 Community License excludes EU, UK, and South Korea.",
+        "Products above 1M MAU require a separate Tencent licence; descriptor lacks territory gating."
+      ],
+      "listedInCatalogue": false
+    },
+    {
+      "engineId": "step1x-3d",
+      "decision": "defer_low_value",
+      "status": "deferred_requires_32gb_linux",
+      "claimsPbr": false,
+      "blockers": [
+        "Requires 27-29 GB VRAM (~152 s/50 steps) and outputs albedo only.",
+        "Duplicates TRELLIS.2/Pixal3D high-end tier at higher cost; SDXL texture aux licence chain requires audit."
+      ],
+      "listedInCatalogue": false
+    },
+    {
+      "engineId": "triposr-onnx-directml",
+      "decision": "hold",
+      "status": "blocked_missing_win_arm64_wheel",
+      "claimsPbr": false,
+      "hostProbe": {
+        "platform": "win32",
+        "hostMachine": "ARM64",
+        "pythonVersion": "3.12.10",
+        "pythonIsX64": true,
+        "emulatedX64OnArm64": true,
+        "onnxInstalled": false,
+        "onnxruntimeVersion": null,
+        "availableProviders": [],
+        "directmlAvailable": false,
+        "winArm64DirectmlWheelAvailable": false,
+        "status": "blocked_missing_win_arm64_wheel",
+        "reason": "No native win_arm64 onnxruntime-directml wheel is published upstream; x64-emulated Python cannot claim native ARM64 DirectML support."
+      },
+      "blockers": [
+        "No native win_arm64 onnxruntime-directml wheel is published upstream; x64-emulated Python cannot claim native ARM64 DirectML support.",
+        "Physical Windows x64 DirectML end-to-end benchmark not yet run."
+      ],
+      "listedInCatalogue": false
+    },
+    {
+      "engineId": "openlrm",
+      "decision": "reject",
+      "status": "rejected_licence",
+      "claimsPbr": false,
+      "blockers": [
+        "CC-BY-NC 4.0 weights prohibit commercial use."
+      ],
+      "listedInCatalogue": false
+    },
+    {
+      "engineId": "zero123plus-instantmesh-crm-lgm-wonder3d",
+      "decision": "reject",
+      "status": "rejected_licence_or_stale",
+      "claimsPbr": false,
+      "blockers": [
+        "CC-BY-NC feeders, nvdiffrast NC, pickle checkpoints, Gaussian-primary output, or stale 2023-2024 envs."
+      ],
+      "listedInCatalogue": false
+    },
+    {
+      "engineId": "cloud-apis",
+      "decision": "reject",
+      "status": "rejected_violates_local_only",
+      "claimsPbr": false,
+      "blockers": [
+        "Hosted APIs (Tripo/Meshy/Rodin) violate Sculpt local-only processing and no-upload policy."
+      ],
+      "listedInCatalogue": false
+    }
+  ]
+}
