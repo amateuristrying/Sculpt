@@ -51,6 +51,11 @@ jobs:
           python -m pytest backend/tests/test_protocol.py -q
       - name: Generate offline CycloneDX SBOM candidate artifact
         run: npm run sbom:generate -- --output dist/sculpt-sbom.cdx.json
+      - name: Verify SBOM structure and pinned lockfile digests
+        run: |
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          node scripts/verify-release-artifacts.mjs --sbom dist/sculpt-sbom.cdx.json --expected-version "$PKG_VERSION" --summary-markdown "${RUNNER_TEMP}/sbom-summary.md"
+          cat "${RUNNER_TEMP}/sbom-summary.md" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: Sculpt-SBOM
@@ -117,6 +122,12 @@ jobs:
           node scripts/run-ci-step.mjs "win-x64 build" npm run desktop:build -- --target x86_64-pc-windows-msvc --bundles nsis; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/run-ci-step.mjs "win-x64 verify" npm run desktop:verify:windows-x64; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/run-ci-step.mjs "win-x64 hygiene" node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/x86_64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $x64Installer = Get-ChildItem src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          $verifyArgs = @("scripts/verify-release-artifacts.mjs", "--dir", "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis", "--checksums", "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt", "--strict-checksums", "--windows-file", $x64Installer.FullName, "--summary-markdown", "$env:RUNNER_TEMP\win-x64-artifact-summary.md")
+          if ("${{ vars.SCULPT_REQUIRE_WINDOWS_SIGNATURE }}" -eq "true") { $verifyArgs += "--require-windows-signed" }
+          node scripts/run-ci-step.mjs "win-x64 artifact verify" node @verifyArgs; $verifyExit = $LASTEXITCODE
+          if (Test-Path "$env:RUNNER_TEMP\win-x64-artifact-summary.md") { Get-Content "$env:RUNNER_TEMP\win-x64-artifact-summary.md" | Add-Content -Path $env:GITHUB_STEP_SUMMARY }
+          if ($verifyExit -ne 0) { exit $verifyExit }
       - name: Verify clean per-user NSIS install and uninstall on Windows x64
         shell: pwsh
         run: |
@@ -206,6 +217,12 @@ jobs:
           node scripts/run-ci-step.mjs "win-arm64 build" npm run desktop:build -- --target aarch64-pc-windows-msvc --bundles nsis; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/run-ci-step.mjs "win-arm64 verify" npm run desktop:verify:windows-arm64; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/run-ci-step.mjs "win-arm64 hygiene" node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/aarch64-pc-windows-msvc/release --artifact-glob "bundle/nsis/*-setup.exe" --write-checksums src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $armInstaller = Get-ChildItem src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          $verifyArgs = @("scripts/verify-release-artifacts.mjs", "--dir", "src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis", "--checksums", "src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/SHA256SUMS.txt", "--strict-checksums", "--windows-file", $armInstaller.FullName, "--summary-markdown", "$env:RUNNER_TEMP\win-arm64-artifact-summary.md")
+          if ("${{ vars.SCULPT_REQUIRE_WINDOWS_SIGNATURE }}" -eq "true") { $verifyArgs += "--require-windows-signed" }
+          node scripts/run-ci-step.mjs "win-arm64 artifact verify" node @verifyArgs; $verifyExit = $LASTEXITCODE
+          if (Test-Path "$env:RUNNER_TEMP\win-arm64-artifact-summary.md") { Get-Content "$env:RUNNER_TEMP\win-arm64-artifact-summary.md" | Add-Content -Path $env:GITHUB_STEP_SUMMARY }
+          if ($verifyExit -ne 0) { exit $verifyExit }
       - name: Verify clean per-user NSIS install and uninstall on Windows ARM64
         shell: pwsh
         run: |
@@ -303,6 +320,8 @@ jobs:
           node scripts/run-ci-step.mjs "ubuntu deb build" npm run desktop:build -- --target x86_64-unknown-linux-gnu --bundles deb
           node scripts/run-ci-step.mjs "ubuntu deb verify" npm run desktop:verify:linux-x64
           node scripts/run-ci-step.mjs "ubuntu deb hygiene" node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/x86_64-unknown-linux-gnu/release --artifact-glob "bundle/deb/*.deb" --write-checksums src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/SHA256SUMS.txt
+          node scripts/run-ci-step.mjs "ubuntu deb artifact verify" node scripts/verify-release-artifacts.mjs --dir src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb --checksums src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/SHA256SUMS.txt --strict-checksums --summary-markdown "${RUNNER_TEMP}/ubuntu-artifact-summary.md"
+          cat "${RUNNER_TEMP}/ubuntu-artifact-summary.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Verify clean .deb install, launch, and uninstall on Ubuntu 22.04
         run: |
           DEB_PATH=$(find src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb -maxdepth 1 -name '*.deb' | head -n 1)
@@ -380,6 +399,11 @@ jobs:
           npm run desktop:build -- --target aarch64-apple-darwin --bundles app,dmg
           npm run desktop:verify:macos-arm64
           node scripts/verify-ci-hygiene.mjs --check-artifact src-tauri/target/aarch64-apple-darwin/release --artifact-glob "bundle/dmg/*.dmg" --write-checksums src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/SHA256SUMS.txt
+          DMG_PATH=$(find src-tauri/target/aarch64-apple-darwin/release/bundle/dmg -maxdepth 1 -name '*.dmg' | head -n 1)
+          VERIFY_ARGS=(scripts/verify-release-artifacts.mjs --dir src-tauri/target/aarch64-apple-darwin/release/bundle/dmg --checksums src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/SHA256SUMS.txt --strict-checksums --macos-path "$DMG_PATH" --summary-markdown "${RUNNER_TEMP}/macos-artifact-summary.md")
+          if [ "${{ vars.SCULPT_REQUIRE_MACOS_NOTARIZATION }}" = "true" ]; then VERIFY_ARGS+=(--require-macos-notarized); fi
+          node "${VERIFY_ARGS[@]}"
+          cat "${RUNNER_TEMP}/macos-artifact-summary.md" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: Sculpt-macOS-arm64-preview

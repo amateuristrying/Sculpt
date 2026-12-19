@@ -311,6 +311,7 @@ export function validateCiWorkflow(workflowText) {
     assert.ok(body.includes('npm run ci:hygiene'), `Job ${jobId} must run npm run ci:hygiene`)
     assert.ok(body.includes('npm test'), `Job ${jobId} must run npm test`)
     assert.ok(body.includes('npm run build'), `Job ${jobId} must run npm run build`)
+    assert.ok(body.includes('scripts/verify-release-artifacts.mjs'), `Job ${jobId} must verify candidate artifacts/SBOM via verify-release-artifacts.mjs`)
 
     if (spec.isBuildLane) {
       assert.ok(body.includes('cargo +stable fmt --check'), `Job ${jobId} must run cargo +stable fmt --check`)
@@ -448,6 +449,7 @@ export function validateReleaseWorkflow(workflowText) {
       assert.ok(body.includes('gh release upload'), 'Publish job must support re-runs by uploading assets with the gh CLI')
       assert.ok(body.includes('--prerelease'), 'Publish job must mark the release as a Beta pre-release (--prerelease)')
       assert.ok(body.includes('sha256sum') && body.includes('SHA256SUMS.txt'), 'Publish job must generate a consolidated SHA256SUMS.txt')
+      assert.ok(body.includes('scripts/verify-release-artifacts.mjs'), 'Publish job must verify consolidated checksums and SBOM before upload')
       for (const assetPattern of ['*-setup.exe', '*.deb', '*.dmg', 'sculpt-sbom.cdx.json']) {
         assert.ok(body.includes(assetPattern), `Publish job must collect ${assetPattern} release assets`)
       }

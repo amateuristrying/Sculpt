@@ -130,6 +130,10 @@ describe('CI workflow, privacy hygiene, and candidate artifact checks', () => {
     expect(() =>
       validateCiWorkflow(baseline.replace('--bundles app,dmg', '--bundles pkg')),
     ).toThrow(/package matrix flag/)
+
+    expect(() =>
+      validateCiWorkflow(baseline.replaceAll('scripts/verify-release-artifacts.mjs', 'scripts/noop.mjs')),
+    ).toThrow(/verify-release-artifacts/)
   })
 
   it('validates the live Beta release.yml and rejects weakening its safeguards', () => {
@@ -189,6 +193,10 @@ describe('CI workflow, privacy hygiene, and candidate artifact checks', () => {
     expect(() =>
       validateReleaseWorkflow(releaseWorkflow.replace('--bundles nsis', '--bundles msi')),
     ).toThrow(/package matrix flag/)
+
+    expect(() =>
+      validateReleaseWorkflow(releaseWorkflow.replaceAll('scripts/verify-release-artifacts.mjs', 'scripts/noop.mjs')),
+    ).toThrow(/verify consolidated checksums and SBOM/)
   })
 
   it('rejects incomplete .gitignore rules', () => {
@@ -261,6 +269,9 @@ describe('CI workflow, privacy hygiene, and candidate artifact checks', () => {
     const workflow = readFileSync(join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8')
     expect(workflow).toContain('name: Sculpt-SBOM')
     expect(workflow).toContain('npm run sbom:generate -- --output dist/sculpt-sbom.cdx.json')
+    expect(workflow).toContain('scripts/verify-release-artifacts.mjs')
+    expect(workflow).toContain('SCULPT_REQUIRE_WINDOWS_SIGNATURE')
+    expect(workflow).toContain('SCULPT_REQUIRE_MACOS_NOTARIZATION')
 
     expect(() => parsePythonLock('requests==2.32.3\n', { requireHashes: true })).toThrow(/missing SHA-256 hashes/)
   })

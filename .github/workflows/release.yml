@@ -313,6 +313,9 @@ jobs:
           echo "Consolidated checksums:"
           cat SHA256SUMS.txt
           ls -la
+          cd ..
+          node scripts/verify-release-artifacts.mjs --dir release-upload --checksums release-upload/SHA256SUMS.txt --sbom release-upload/sculpt-sbom.cdx.json --sbom-optional --strict-checksums --summary-markdown "${RUNNER_TEMP}/release-artifact-summary.md"
+          cat "${RUNNER_TEMP}/release-artifact-summary.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Prepare release notes
         env:
           WINDOWS_X64_RESULT: ${{ needs.windows-x64.result }}
