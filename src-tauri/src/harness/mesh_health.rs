@@ -101,6 +101,31 @@ pub struct RefinementPreview {
     pub preview_glb_base64: Option<String>,
     pub requires_scene_extraction: bool,
     pub scene_extraction_note: Option<String>,
+    #[serde(default)]
+    pub holes_filled: usize,
+    #[serde(default)]
+    pub holes_skipped: usize,
+    #[serde(default)]
+    pub flat_base_vertices: usize,
+    #[serde(default)]
+    pub voxel_remeshed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_thickness: Option<WallThicknessReport>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WallThicknessReport {
+    pub status: String, // "measured" | "unknown"
+    pub target_height_mm: f64,
+    pub min_wall_mm: f64,
+    pub sample_count: usize,
+    pub hit_count: usize,
+    pub min_thickness_mm: Option<f64>,
+    pub p5_thickness_mm: Option<f64>,
+    pub median_thickness_mm: Option<f64>,
+    pub thin_sample_count: Option<usize>,
+    pub note: String,
 }
 
 #[derive(Clone, Debug)]
@@ -115,6 +140,11 @@ pub struct RefinedGlbResult {
     pub target_reached: bool,
     pub reduction_limited: bool,
     pub normals_fixed: bool,
+    pub holes_filled: usize,
+    pub holes_skipped: usize,
+    pub flat_base_vertices: usize,
+    pub voxel_remeshed: bool,
+    pub wall_thickness: Option<WallThicknessReport>,
     pub coordinate_system: String,
 }
 
@@ -2256,6 +2286,37 @@ pub fn refine_glb(
         }
     }
 
+    let mut holes_filled = 0usize;
+    let mut holes_skipped = 0usize;
+    if settings.fill_holes {
+        for prim in &mut parsed.primitives {
+            let (filled, skipped) = fill_boundary_holes_primitive(prim, 128);
+            holes_filled += filled;
+            holes_skipped += skipped;
+        }
+        if holes_filled > 0 {
+            normals_dirty = true;
+        }
+    }
+
+    let mut flat_base_vertices = 0usize;
+    if let Some(frac) = settings.flat_base_fraction {
+        flat_base_vertices =
+            flatten_base_primitives(&mut parsed.primitives, frac, parent_coordinate_system);
+        if flat_base_vertices > 0 {
+            normals_dirty = true;
+        }
+    }
+
+    let mut voxel_remeshed = false;
+    if let Some(vres) = settings.voxel_remesh_resolution {
+        if let Some(remeshed) = voxel_remesh_primitives(&parsed.primitives, vres as usize) {
+            parsed.primitives = vec![remeshed];
+            voxel_remeshed = true;
+            normals_dirty = true;
+        }
+    }
+
     let mut normals_fixed = false;
     if settings.fix_normals || normals_dirty {
         for prim in &mut parsed.primitives {
@@ -2276,6 +2337,9 @@ pub fn refine_glb(
 
     let glb_bytes = encode_refined_glb(&parsed.gltf, &parsed.binary, &parsed.primitives)?;
     let after = inspect_glb_mesh_health_with_coords(&glb_bytes, &coordinate_system)?;
+    let wall_thickness = settings.print_height_mm.map(|h| {
+        inspect_wall_thickness_report(&parsed.primitives, &after, h, 1.0, &coordinate_system)
+    });
 
     Ok(RefinedGlbResult {
         glb_bytes,
@@ -2288,8 +2352,526 @@ pub fn refine_glb(
         target_reached,
         reduction_limited,
         normals_fixed,
+        holes_filled,
+        holes_skipped,
+        flat_base_vertices,
+        voxel_remeshed,
+        wall_thickness,
         coordinate_system,
     })
+}
+
+// --- v1.2.3: Print-preparation mesh toolbelt (Modelado Apache-2.0 inspired, pure Rust) ---
+
+fn fill_boundary_holes_primitive(
+    prim: &mut ExtractedPrimitive,
+    max_loop_edges: usize,
+) -> (usize, usize) {
+    // Directed half-edges: boundary edges are those whose reverse is absent.
+    let mut directed: std::collections::HashMap<(u64, u64), usize> =
+        std::collections::HashMap::new();
+    let mut key_to_corner: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+    let mut key_to_pos: std::collections::HashMap<u64, [f64; 3]> = std::collections::HashMap::new();
+
+    let quant = |p: [f64; 3]| -> u64 {
+        let q = |v: f64| -> i64 { (v * 100_000.0).round() as i64 };
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for c in [q(p[0]), q(p[1]), q(p[2])] {
+            for b in c.to_le_bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        h
+    };
+
+    let corner_keys: Vec<u64> = prim
+        .corners
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let k = quant(c.pos);
+            key_to_corner.entry(k).or_insert(i);
+            key_to_pos.entry(k).or_insert(c.pos);
+            k
+        })
+        .collect();
+
+    for tri in &prim.tris {
+        let ks = [
+            corner_keys[tri[0]],
+            corner_keys[tri[1]],
+            corner_keys[tri[2]],
+        ];
+        for e in 0..3 {
+            let a = ks[e];
+            let b = ks[(e + 1) % 3];
+            if a != b {
+                *directed.entry((a, b)).or_insert(0) += 1;
+            }
+        }
+    }
+
+    let mut next_map: std::collections::HashMap<u64, Vec<u64>> = std::collections::HashMap::new();
+    for (&(a, b), &cnt) in &directed {
+        if cnt == 1 && !directed.contains_key(&(b, a)) {
+            // Walk boundary opposite to triangle winding to keep capped face outward.
+            next_map.entry(b).or_default().push(a);
+        }
+    }
+
+    let mut visited_edges: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
+    let mut filled = 0usize;
+    let mut skipped = 0usize;
+    let starts: Vec<(u64, u64)> = next_map
+        .iter()
+        .flat_map(|(&u, vs)| vs.iter().map(move |&v| (u, v)))
+        .collect();
+
+    for (start_u, start_v) in starts {
+        if visited_edges.contains(&(start_u, start_v)) {
+            continue;
+        }
+        let mut loop_keys = vec![start_u];
+        let mut curr = start_v;
+        visited_edges.insert((start_u, start_v));
+        let mut closed = false;
+        while loop_keys.len() <= max_loop_edges {
+            if curr == start_u {
+                closed = true;
+                break;
+            }
+            loop_keys.push(curr);
+            let Some(outs) = next_map.get(&curr) else {
+                break;
+            };
+            let Some(&next) = outs.iter().find(|&&n| !visited_edges.contains(&(curr, n))) else {
+                break;
+            };
+            visited_edges.insert((curr, next));
+            curr = next;
+        }
+        if !closed || loop_keys.len() < 3 || loop_keys.len() > max_loop_edges {
+            skipped += 1;
+            continue;
+        }
+        let mut center = [0.0; 3];
+        for k in &loop_keys {
+            let p = key_to_pos[k];
+            center[0] += p[0];
+            center[1] += p[1];
+            center[2] += p[2];
+        }
+        let inv = 1.0 / loop_keys.len() as f64;
+        center = [center[0] * inv, center[1] * inv, center[2] * inv];
+        let center_idx = prim.corners.len();
+        prim.corners.push(Corner {
+            pos: center,
+            normal: None,
+            uv: None,
+            color: prim.corners[key_to_corner[&loop_keys[0]]].color,
+        });
+        for i in 0..loop_keys.len() {
+            let a = key_to_corner[&loop_keys[i]];
+            let b = key_to_corner[&loop_keys[(i + 1) % loop_keys.len()]];
+            prim.tris.push([a, b, center_idx]);
+        }
+        filled += 1;
+    }
+    (filled, skipped)
+}
+
+fn flatten_base_primitives(
+    primitives: &mut [ExtractedPrimitive],
+    fraction: f64,
+    coordinate_system: &str,
+) -> usize {
+    let up_axis = if coordinate_system.eq_ignore_ascii_case("Z-up") {
+        2
+    } else {
+        1
+    };
+    let mut min_h = f64::INFINITY;
+    let mut max_h = f64::NEG_INFINITY;
+    for prim in primitives.iter() {
+        for c in &prim.corners {
+            min_h = min_h.min(c.pos[up_axis]);
+            max_h = max_h.max(c.pos[up_axis]);
+        }
+    }
+    if !min_h.is_finite() || (max_h - min_h).abs() <= 1e-9 {
+        return 0;
+    }
+    let cut_h = min_h + (max_h - min_h) * fraction.clamp(0.01, 0.40);
+    let mut count = 0usize;
+    for prim in primitives.iter_mut() {
+        for c in &mut prim.corners {
+            if c.pos[up_axis] <= cut_h {
+                c.pos[up_axis] = cut_h;
+                count += 1;
+            }
+        }
+        // Shift whole object so flattened base sits cleanly on 0.
+        for c in &mut prim.corners {
+            c.pos[up_axis] -= cut_h;
+        }
+    }
+    count
+}
+
+fn voxel_remesh_primitives(
+    primitives: &[ExtractedPrimitive],
+    resolution: usize,
+) -> Option<ExtractedPrimitive> {
+    let res = resolution.clamp(16, 64);
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for prim in primitives {
+        for c in &prim.corners {
+            for a in 0..3 {
+                min[a] = min[a].min(c.pos[a]);
+                max[a] = max[a].max(c.pos[a]);
+            }
+        }
+    }
+    if !min[0].is_finite() {
+        return None;
+    }
+    let span = [
+        (max[0] - min[0]).max(1e-6),
+        (max[1] - min[1]).max(1e-6),
+        (max[2] - min[2]).max(1e-6),
+    ];
+    let max_span = span[0].max(span[1]).max(span[2]);
+    let pad = max_span / (res as f64) * 1.5;
+    let origin = [min[0] - pad, min[1] - pad, min[2] - pad];
+    let cell = (max_span + pad * 2.0) / (res as f64);
+
+    let mut occ = vec![false; res * res * res];
+    let idx3 = |x: usize, y: usize, z: usize| -> usize { (z * res + y) * res + x };
+
+    // Rasterize triangle surfaces into the bounded occupancy grid.
+    for prim in primitives {
+        for tri in &prim.tris {
+            let p0 = prim.corners[tri[0]].pos;
+            let p1 = prim.corners[tri[1]].pos;
+            let p2 = prim.corners[tri[2]].pos;
+            let mut tmin = [f64::INFINITY; 3];
+            let mut tmax = [f64::NEG_INFINITY; 3];
+            for p in [p0, p1, p2] {
+                for a in 0..3 {
+                    tmin[a] = tmin[a].min(p[a]);
+                    tmax[a] = tmax[a].max(p[a]);
+                }
+            }
+            let x0 = ((tmin[0] - origin[0]) / cell)
+                .floor()
+                .clamp(0.0, (res - 1) as f64) as usize;
+            let x1 = ((tmax[0] - origin[0]) / cell)
+                .ceil()
+                .clamp(0.0, (res - 1) as f64) as usize;
+            let y0 = ((tmin[1] - origin[1]) / cell)
+                .floor()
+                .clamp(0.0, (res - 1) as f64) as usize;
+            let y1 = ((tmax[1] - origin[1]) / cell)
+                .ceil()
+                .clamp(0.0, (res - 1) as f64) as usize;
+            let z0 = ((tmin[2] - origin[2]) / cell)
+                .floor()
+                .clamp(0.0, (res - 1) as f64) as usize;
+            let z1 = ((tmax[2] - origin[2]) / cell)
+                .ceil()
+                .clamp(0.0, (res - 1) as f64) as usize;
+            for z in z0..=z1 {
+                for y in y0..=y1 {
+                    for x in x0..=x1 {
+                        occ[idx3(x, y, z)] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // Emit exposed boundary faces between occupied and empty cells (always closed & watertight).
+    let mut corners = Vec::new();
+    let mut tris = Vec::new();
+    let is_occ = |x: isize, y: isize, z: isize| -> bool {
+        if x < 0 || y < 0 || z < 0 || x >= res as isize || y >= res as isize || z >= res as isize {
+            return false;
+        }
+        occ[idx3(x as usize, y as usize, z as usize)]
+    };
+
+    let faces: [([isize; 3], [[f64; 3]; 4], [f64; 3]); 6] = [
+        (
+            [1, 0, 0],
+            [
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [1.0, 1.0, 1.0],
+                [1.0, 0.0, 1.0],
+            ],
+            [1.0, 0.0, 0.0],
+        ),
+        (
+            [-1, 0, 0],
+            [
+                [0.0, 0.0, 1.0],
+                [0.0, 1.0, 1.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0],
+            ],
+            [-1.0, 0.0, 0.0],
+        ),
+        (
+            [0, 1, 0],
+            [
+                [0.0, 1.0, 0.0],
+                [0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [1.0, 1.0, 0.0],
+            ],
+            [0.0, 1.0, 0.0],
+        ),
+        (
+            [0, -1, 0],
+            [
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 1.0],
+            ],
+            [0.0, -1.0, 0.0],
+        ),
+        (
+            [0, 0, 1],
+            [
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [0.0, 1.0, 1.0],
+            ],
+            [0.0, 0.0, 1.0],
+        ),
+        (
+            [0, 0, -1],
+            [
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 1.0, 0.0],
+            ],
+            [0.0, 0.0, -1.0],
+        ),
+    ];
+
+    for z in 0..res {
+        for y in 0..res {
+            for x in 0..res {
+                if !occ[idx3(x, y, z)] {
+                    continue;
+                }
+                for (dir, quad, norm) in &faces {
+                    if is_occ(
+                        x as isize + dir[0],
+                        y as isize + dir[1],
+                        z as isize + dir[2],
+                    ) {
+                        continue;
+                    }
+                    let base = corners.len();
+                    for q in quad {
+                        corners.push(Corner {
+                            pos: [
+                                origin[0] + (x as f64 + q[0]) * cell,
+                                origin[1] + (y as f64 + q[1]) * cell,
+                                origin[2] + (z as f64 + q[2]) * cell,
+                            ],
+                            normal: Some(*norm),
+                            uv: None,
+                            color: None,
+                        });
+                    }
+                    tris.push([base, base + 1, base + 2]);
+                    tris.push([base, base + 2, base + 3]);
+                }
+            }
+        }
+    }
+
+    if tris.is_empty() {
+        return None;
+    }
+    Some(ExtractedPrimitive {
+        corners,
+        tris,
+        material_index: None,
+        has_normals: true,
+    })
+}
+
+fn ray_triangle_distance(
+    origin: [f64; 3],
+    dir: [f64; 3],
+    v0: [f64; 3],
+    v1: [f64; 3],
+    v2: [f64; 3],
+) -> Option<f64> {
+    let e1 = vec_sub(v1, v0);
+    let e2 = vec_sub(v2, v0);
+    let h = vec_cross(dir, e2);
+    let a = vec_dot(e1, h);
+    if a.abs() < 1e-10 {
+        return None;
+    }
+    let f = 1.0 / a;
+    let s = vec_sub(origin, v0);
+    let u = f * vec_dot(s, h);
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = vec_cross(s, e1);
+    let v = f * vec_dot(dir, q);
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = f * vec_dot(e2, q);
+    if t > 1e-6 {
+        Some(t)
+    } else {
+        None
+    }
+}
+
+fn inspect_wall_thickness_report(
+    primitives: &[ExtractedPrimitive],
+    health: &MeshHealthReport,
+    target_height_mm: f64,
+    min_wall_mm: f64,
+    coordinate_system: &str,
+) -> WallThicknessReport {
+    if health.watertight != Some(true) || health.face_count == 0 || health.face_count > 50_000 {
+        return WallThicknessReport {
+            status: "unknown".into(),
+            target_height_mm,
+            min_wall_mm,
+            sample_count: 0,
+            hit_count: 0,
+            min_thickness_mm: None,
+            p5_thickness_mm: None,
+            median_thickness_mm: None,
+            thin_sample_count: None,
+            note: "Wall thickness requires a closed watertight mesh (<= 50,000 faces); reported as Unknown rather than passing.".into(),
+        };
+    }
+
+    let up_axis = if coordinate_system.eq_ignore_ascii_case("Z-up") {
+        2
+    } else {
+        1
+    };
+    let mut all_tris: Vec<([f64; 3], [f64; 3], [f64; 3])> = Vec::new();
+    let mut min_h = f64::INFINITY;
+    let mut max_h = f64::NEG_INFINITY;
+    for prim in primitives {
+        for tri in &prim.tris {
+            let a = prim.corners[tri[0]].pos;
+            let b = prim.corners[tri[1]].pos;
+            let c = prim.corners[tri[2]].pos;
+            for p in [a, b, c] {
+                min_h = min_h.min(p[up_axis]);
+                max_h = max_h.max(p[up_axis]);
+            }
+            all_tris.push((a, b, c));
+        }
+    }
+    let span = (max_h - min_h).abs();
+    if !span.is_finite() || span <= 1e-9 {
+        return WallThicknessReport {
+            status: "unknown".into(),
+            target_height_mm,
+            min_wall_mm,
+            sample_count: 0,
+            hit_count: 0,
+            min_thickness_mm: None,
+            p5_thickness_mm: None,
+            median_thickness_mm: None,
+            thin_sample_count: None,
+            note: "Mesh height is zero; cannot scale wall thickness to millimetres.".into(),
+        };
+    }
+    let mm_scale = target_height_mm / span;
+    let step = (all_tris.len() / 200).max(1);
+    let mut samples = Vec::new();
+    let mut sample_count = 0usize;
+
+    for idx in (0..all_tris.len()).step_by(step) {
+        let (a, b, c) = all_tris[idx];
+        let Some(normal) = vec_normalize(vec_cross(vec_sub(b, a), vec_sub(c, a))) else {
+            continue;
+        };
+        sample_count += 1;
+        let centroid = [
+            (a[0] + b[0] + c[0]) / 3.0,
+            (a[1] + b[1] + c[1]) / 3.0,
+            (a[2] + b[2] + c[2]) / 3.0,
+        ];
+        let inward = [-normal[0], -normal[1], -normal[2]];
+        let origin = [
+            centroid[0] + inward[0] * (span * 1e-5),
+            centroid[1] + inward[1] * (span * 1e-5),
+            centroid[2] + inward[2] * (span * 1e-5),
+        ];
+        let mut best = f64::INFINITY;
+        for (j, &(t0, t1, t2)) in all_tris.iter().enumerate() {
+            if j == idx {
+                continue;
+            }
+            if let Some(d) = ray_triangle_distance(origin, inward, t0, t1, t2) {
+                best = best.min(d);
+            }
+        }
+        if best.is_finite() {
+            samples.push(best * mm_scale);
+        }
+    }
+
+    if samples.is_empty() {
+        return WallThicknessReport {
+            status: "unknown".into(),
+            target_height_mm,
+            min_wall_mm,
+            sample_count,
+            hit_count: 0,
+            min_thickness_mm: None,
+            p5_thickness_mm: None,
+            median_thickness_mm: None,
+            thin_sample_count: None,
+            note: "No interior opposite-wall intersections measured; reported as Unknown.".into(),
+        };
+    }
+
+    samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let min_t = samples[0];
+    let p5_idx = ((samples.len() as f64 * 0.05).floor() as usize).min(samples.len() - 1);
+    let med_idx = samples.len() / 2;
+    let thin_count = samples.iter().filter(|&&d| d < min_wall_mm).count();
+    WallThicknessReport {
+        status: "measured".into(),
+        target_height_mm,
+        min_wall_mm,
+        sample_count,
+        hit_count: samples.len(),
+        min_thickness_mm: Some((min_t * 100.0).round() / 100.0),
+        p5_thickness_mm: Some((samples[p5_idx] * 100.0).round() / 100.0),
+        median_thickness_mm: Some((samples[med_idx] * 100.0).round() / 100.0),
+        thin_sample_count: Some(thin_count),
+        note: if thin_count > 0 {
+            format!("{thin_count} sampled region(s) fall below {min_wall_mm:.1} mm at {target_height_mm:.0} mm height.")
+        } else {
+            format!("All {} sampled interior rays exceed {min_wall_mm:.1} mm at {target_height_mm:.0} mm height.", samples.len())
+        },
+    }
 }
 
 pub fn compute_refinement_tradeoffs(
@@ -2316,6 +2898,27 @@ pub fn compute_refinement_tradeoffs(
             severity: "warn".into(),
             title: format!("Smoothing ({} iterations)", settings.smoothing_iterations),
             detail: "Taubin smoothing reduces surface noise and stair-stepping, but softens sharp creases and fine surface detail.".into(),
+        });
+    }
+    if settings.fill_holes {
+        list.push(RefinementTradeoff {
+            severity: "info".into(),
+            title: "Fill holes (bounded loops <= 128 edges)".into(),
+            detail: "Caps closed boundary loops with fan triangles to help closing small gaps. Large open shells are skipped; capped areas are flat and untextured.".into(),
+        });
+    }
+    if let Some(frac) = settings.flat_base_fraction {
+        list.push(RefinementTradeoff {
+            severity: "warn".into(),
+            title: format!("Flatten base ({:.0}% of height)", frac * 100.0),
+            detail: "Flattens vertices near the bottom onto a horizontal bed plane for print stability; trims lower silhouette detail.".into(),
+        });
+    }
+    if let Some(vres) = settings.voxel_remesh_resolution {
+        list.push(RefinementTradeoff {
+            severity: "warn".into(),
+            title: format!("Voxel make-printable ({vres}^3 grid)"),
+            detail: "Rebuilds a closed watertight shell from an occupancy grid. Strips UVs/textures and turns fine details blocky; always preview before applying.".into(),
         });
     }
     if settings.remove_small_components {
@@ -2435,6 +3038,11 @@ pub fn preview_glb_refinement(
         preview_glb_base64: Some(STANDARD.encode(&refined.glb_bytes)),
         requires_scene_extraction,
         scene_extraction_note,
+        holes_filled: refined.holes_filled,
+        holes_skipped: refined.holes_skipped,
+        flat_base_vertices: refined.flat_base_vertices,
+        voxel_remeshed: refined.voxel_remeshed,
+        wall_thickness: refined.wall_thickness,
     })
 }
 
@@ -2713,5 +3321,46 @@ mod tests {
             .tradeoffs
             .iter()
             .any(|t| t.title.contains("Unknown")));
+    }
+
+    #[test]
+    fn print_toolbelt_fill_holes_flat_base_voxel_remesh_and_wall_thickness() {
+        let glb = unit_cube_glb(false, false, false);
+        let settings = RefinementSettings {
+            flat_base_fraction: Some(0.15),
+            print_height_mm: Some(60.0),
+            fill_holes: true,
+            ..Default::default()
+        };
+        let refined = refine_glb(&glb, &settings, "glTF Y-up").unwrap();
+        assert!(refined.flat_base_vertices > 0);
+        assert!(refined.wall_thickness.is_some());
+        let wt = refined.wall_thickness.unwrap();
+        assert_eq!(wt.status, "measured");
+        assert!(wt.min_thickness_mm.unwrap() > 10.0);
+
+        let vox_settings = RefinementSettings {
+            voxel_remesh_resolution: Some(16),
+            ..Default::default()
+        };
+        let vox = refine_glb(&glb, &vox_settings, "glTF Y-up").unwrap();
+        assert!(vox.voxel_remeshed);
+        assert_eq!(vox.after.boundary_edges, Some(0));
+        assert!(vox.after.face_count > 0);
+
+        // Open mesh must keep wall thickness strictly Unknown
+        let open_glb = super::super::exports::test_color_textured_glb();
+        let open_wt = refine_glb(
+            &open_glb,
+            &RefinementSettings {
+                print_height_mm: Some(50.0),
+                ..Default::default()
+            },
+            "glTF Y-up",
+        )
+        .unwrap()
+        .wall_thickness
+        .unwrap();
+        assert_eq!(open_wt.status, "unknown");
     }
 }

@@ -1773,6 +1773,540 @@ pub async fn save_generated_stl(
     .map_err(|e| e.to_string())?
 }
 
+// --- v1.2.2: PLY (binary little-endian with optional vertex colors) & 3MF (mm, OPC/ZIP) ---
+// Pattern inspired by Modelado (Apache-2.0); clean pure-Rust implementation reusing
+// Sculpt's GLB parser and stored ZIP builder without external crates.
+
+#[derive(Clone, Debug)]
+struct ColoredExportVertex {
+    pos: [f64; 3],
+    color_srgb: Option<[u8; 3]>,
+}
+
+#[derive(Clone, Debug)]
+struct ColoredExportMesh {
+    vertices: Vec<ColoredExportVertex>,
+    triangles: Vec<[u32; 3]>,
+    has_colors: bool,
+}
+
+fn linear_f32_to_u8_srgb(v: f32) -> u8 {
+    let clamped = v.clamp(0.0, 1.0);
+    let srgb = linear_to_srgb_component(clamped);
+    (srgb.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+fn extract_colored_mesh(
+    glb: &[u8],
+    height_mm: Option<f64>,
+    keep_z_up: bool,
+) -> Result<ColoredExportMesh, String> {
+    let (scene, binary) = extract_glb_parts(glb)?;
+    let nodes = scene["nodes"].as_array().ok_or("GLB scene missing nodes")?;
+    let selected = scene
+        .get("scene")
+        .map(assets::integer)
+        .transpose()?
+        .unwrap_or(0);
+    let mut stack = scene["scenes"][selected]["nodes"]
+        .as_array()
+        .ok_or("GLB scene root missing nodes")?
+        .iter()
+        .map(|id| Ok((assets::integer(id)?, IDENTITY)))
+        .collect::<Result<Vec<_>, String>>()?;
+    let mut visited = vec![false; nodes.len()];
+    let mut vertices: Vec<ColoredExportVertex> = Vec::new();
+    let mut triangles: Vec<[u32; 3]> = Vec::new();
+    let mut any_color = false;
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+
+    while let Some((index, parent)) = stack.pop() {
+        if visited[index] {
+            return Err("Export requires a scene tree without shared nodes".into());
+        }
+        visited[index] = true;
+        let node = &nodes[index];
+        if node.get("skin").is_some() {
+            return Err("Skinned meshes cannot be exported as static geometry".into());
+        }
+        let world = multiply(parent, transform(node)?);
+        let det = determinant(world);
+        if !det.is_finite() || det == 0.0 {
+            return Err("Invalid or collapsed node transform".into());
+        }
+        if let Some(children) = node["children"].as_array() {
+            for child in children {
+                stack.push((assets::integer(child)?, world));
+            }
+        }
+        let Some(mesh_id) = node.get("mesh") else {
+            continue;
+        };
+        for primitive in scene["meshes"][assets::integer(mesh_id)?]["primitives"]
+            .as_array()
+            .ok_or("GLB mesh missing primitives")?
+        {
+            let positions = assets::accessor_data(
+                &scene,
+                &primitive["attributes"]["POSITION"],
+                binary,
+                "VEC3",
+                3,
+                &[5126],
+            )?;
+            let colors = primitive["attributes"]
+                .get("COLOR_0")
+                .map(|c| read_vec_accessor(&scene, c, binary, positions.count, "VEC3", 4))
+                .transpose()?;
+            let mat_factor_srgb: Option<[u8; 3]> = primitive
+                .get("material")
+                .and_then(|m| assets::integer(m).ok())
+                .and_then(|idx| scene["materials"].get(idx))
+                .and_then(|mat| mat["pbrMetallicRoughness"]["baseColorFactor"].as_array())
+                .and_then(|arr| {
+                    if arr.len() >= 3 {
+                        Some([
+                            linear_f32_to_u8_srgb(arr[0].as_f64()? as f32),
+                            linear_f32_to_u8_srgb(arr[1].as_f64()? as f32),
+                            linear_f32_to_u8_srgb(arr[2].as_f64()? as f32),
+                        ])
+                    } else {
+                        None
+                    }
+                });
+
+            let base_vertex =
+                u32::try_from(vertices.len()).map_err(|_| "Export exceeds 32-bit vertex limit")?;
+            for i in 0..positions.count {
+                let local = positions.position(i);
+                let mut wp = [
+                    world[0][3] + (0..3).map(|k| world[0][k] * local[k]).sum::<f64>(),
+                    world[1][3] + (0..3).map(|k| world[1][k] * local[k]).sum::<f64>(),
+                    world[2][3] + (0..3).map(|k| world[2][k] * local[k]).sum::<f64>(),
+                ];
+                if !keep_z_up {
+                    wp = [wp[0], -wp[2], wp[1]];
+                }
+                if !wp.iter().all(|v| v.is_finite()) {
+                    return Err("Export encountered non-finite vertex coordinate".into());
+                }
+                for axis in 0..3 {
+                    min[axis] = min[axis].min(wp[axis]);
+                    max[axis] = max[axis].max(wp[axis]);
+                }
+                let color_srgb = if let Some(ref cols) = colors {
+                    any_color = true;
+                    let c = cols[i];
+                    Some([
+                        linear_f32_to_u8_srgb(c[0]),
+                        linear_f32_to_u8_srgb(c[1]),
+                        linear_f32_to_u8_srgb(c[2]),
+                    ])
+                } else if let Some(mf) = mat_factor_srgb {
+                    any_color = true;
+                    Some(mf)
+                } else {
+                    None
+                };
+                vertices.push(ColoredExportVertex {
+                    pos: wp,
+                    color_srgb,
+                });
+            }
+
+            let indices: Vec<u32> = if let Some(idx_val) = primitive.get("indices") {
+                let idx_acc = assets::accessor_data(
+                    &scene,
+                    idx_val,
+                    binary,
+                    "SCALAR",
+                    1,
+                    &[5121, 5123, 5125],
+                )?;
+                (0..idx_acc.count)
+                    .map(|i| idx_acc.index(i) as u32)
+                    .collect()
+            } else {
+                (0..positions.count as u32).collect()
+            };
+            if indices.len() % 3 != 0 {
+                return Err("GLB primitive index count is not a multiple of 3".into());
+            }
+            let flip = det < 0.0;
+            for tri in indices.chunks_exact(3) {
+                let a = base_vertex + tri[0];
+                let (b, c) = if flip {
+                    (base_vertex + tri[2], base_vertex + tri[1])
+                } else {
+                    (base_vertex + tri[1], base_vertex + tri[2])
+                };
+                triangles.push([a, b, c]);
+            }
+        }
+    }
+
+    if vertices.is_empty() || triangles.is_empty() {
+        return Err("Cannot export an empty mesh".into());
+    }
+
+    if let Some(target_h) = height_mm {
+        if !target_h.is_finite() || !(0.1..=10_000.0).contains(&target_h) {
+            return Err("Object height must be between 0.1 and 10,000 mm".into());
+        }
+        let span_z = (max[2] - min[2]).abs();
+        if !span_z.is_finite() || span_z <= 1e-12 {
+            return Err("Mesh has zero vertical height; cannot scale to millimetres".into());
+        }
+        let scale = target_h / span_z;
+        let center_x = (min[0] + max[0]) * 0.5;
+        let center_y = (min[1] + max[1]) * 0.5;
+        let floor_z = min[2];
+        for v in &mut vertices {
+            v.pos = [
+                (v.pos[0] - center_x) * scale,
+                (v.pos[1] - center_y) * scale,
+                (v.pos[2] - floor_z) * scale,
+            ];
+        }
+    }
+
+    Ok(ColoredExportMesh {
+        vertices,
+        triangles,
+        has_colors: any_color,
+    })
+}
+
+pub fn binary_ply(glb: &[u8], height_mm: Option<f64>, keep_z_up: bool) -> Result<Vec<u8>, String> {
+    let mesh = extract_colored_mesh(glb, height_mm, keep_z_up)?;
+    let mut header = String::new();
+    header.push_str("ply\n");
+    header.push_str("format binary_little_endian 1.0\n");
+    header.push_str("comment Exported by Sculpt (local-first)\n");
+    header.push_str(&format!("element vertex {}\n", mesh.vertices.len()));
+    header.push_str("property float x\nproperty float y\nproperty float z\n");
+    if mesh.has_colors {
+        header.push_str("property uchar red\nproperty uchar green\nproperty uchar blue\n");
+    }
+    header.push_str(&format!("element face {}\n", mesh.triangles.len()));
+    header.push_str("property list uchar int vertex_indices\n");
+    header.push_str("end_header\n");
+
+    let vertex_stride = if mesh.has_colors { 15 } else { 12 };
+    let mut out = Vec::with_capacity(
+        header.len() + mesh.vertices.len() * vertex_stride + mesh.triangles.len() * 13,
+    );
+    out.extend_from_slice(header.as_bytes());
+    for v in &mesh.vertices {
+        for axis in 0..3 {
+            out.extend_from_slice(&(v.pos[axis] as f32).to_le_bytes());
+        }
+        if mesh.has_colors {
+            let rgb = v.color_srgb.unwrap_or([204, 204, 204]);
+            out.extend_from_slice(&rgb);
+        }
+    }
+    for tri in &mesh.triangles {
+        out.push(3u8);
+        for idx in tri {
+            out.extend_from_slice(&(*idx as i32).to_le_bytes());
+        }
+    }
+    Ok(out)
+}
+
+pub fn validate_binary_ply(bytes: &[u8]) -> Result<(usize, usize, bool), String> {
+    let marker = b"end_header\n";
+    let pos = bytes
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .ok_or("Invalid PLY: missing end_header")?;
+    let header = std::str::from_utf8(&bytes[..pos + marker.len()])
+        .map_err(|_| "Invalid PLY header encoding")?;
+    if !header.starts_with("ply\n") || !header.contains("format binary_little_endian 1.0") {
+        return Err("Invalid PLY format header".into());
+    }
+    let mut verts = 0usize;
+    let mut faces = 0usize;
+    for line in header.lines() {
+        if let Some(rest) = line.strip_prefix("element vertex ") {
+            verts = rest
+                .trim()
+                .parse()
+                .map_err(|_| "Invalid PLY vertex count")?;
+        } else if let Some(rest) = line.strip_prefix("element face ") {
+            faces = rest.trim().parse().map_err(|_| "Invalid PLY face count")?;
+        }
+    }
+    let has_colors = header.contains("property uchar red")
+        && header.contains("property uchar green")
+        && header.contains("property uchar blue");
+    let expected = pos + marker.len() + verts * (if has_colors { 15 } else { 12 }) + faces * 13;
+    if bytes.len() != expected {
+        return Err(format!(
+            "Invalid PLY payload length: expected {expected}, got {}",
+            bytes.len()
+        ));
+    }
+    Ok((verts, faces, has_colors))
+}
+
+pub fn build_3mf_bytes(glb: &[u8], options: &StlExportOptions) -> Result<Vec<u8>, String> {
+    let height_mm = options.height * options.unit.to_mm_factor();
+    let keep_z_up = match options.up_axis {
+        StlUpAxisMode::KeepZUp => true,
+        StlUpAxisMode::YUpToZUp => false,
+        StlUpAxisMode::Auto => options
+            .source_coordinate_system
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("Z-up")),
+    };
+    let mesh = extract_colored_mesh(glb, Some(height_mm), keep_z_up)?;
+
+    let mut color_group_xml = String::new();
+    let mut color_index_map: std::collections::HashMap<[u8; 3], usize> =
+        std::collections::HashMap::new();
+    let mut vertex_color_indices: Vec<usize> = Vec::new();
+    if mesh.has_colors {
+        let mut colors_list: Vec<[u8; 3]> = Vec::new();
+        for v in &mesh.vertices {
+            let rgb = v.color_srgb.unwrap_or([204, 204, 204]);
+            let idx = *color_index_map.entry(rgb).or_insert_with(|| {
+                let next = colors_list.len();
+                colors_list.push(rgb);
+                next
+            });
+            vertex_color_indices.push(idx);
+        }
+        color_group_xml.push_str("    <m:colorgroup id=\"2\">\n");
+        for [r, g, b] in colors_list {
+            color_group_xml.push_str(&format!(
+                "      <m:color color=\"#{r:02X}{g:02X}{b:02X}FF\"/>\n"
+            ));
+        }
+        color_group_xml.push_str("    </m:colorgroup>\n");
+    }
+
+    let mut model =
+        String::with_capacity(mesh.vertices.len() * 48 + mesh.triangles.len() * 64 + 1024);
+    model.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    model.push_str(
+        "<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\" xmlns:m=\"http://schemas.microsoft.com/3dmanufacturing/material/2015/02\">\n",
+    );
+    model.push_str("  <metadata name=\"Application\">Sculpt</metadata>\n");
+    model.push_str("  <resources>\n");
+    if mesh.has_colors {
+        model.push_str(&color_group_xml);
+    }
+    model.push_str("    <object id=\"1\" type=\"model\">\n");
+    model.push_str("      <mesh>\n");
+    model.push_str("        <vertices>\n");
+    for v in &mesh.vertices {
+        model.push_str(&format!(
+            "          <vertex x=\"{:.5}\" y=\"{:.5}\" z=\"{:.5}\"/>\n",
+            v.pos[0], v.pos[1], v.pos[2]
+        ));
+    }
+    model.push_str("        </vertices>\n");
+    model.push_str("        <triangles>\n");
+    for tri in &mesh.triangles {
+        if mesh.has_colors {
+            let c1 = vertex_color_indices[tri[0] as usize];
+            let c2 = vertex_color_indices[tri[1] as usize];
+            let c3 = vertex_color_indices[tri[2] as usize];
+            model.push_str(&format!(
+                "          <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\" pid=\"2\" p1=\"{c1}\" p2=\"{c2}\" p3=\"{c3}\"/>\n",
+                tri[0], tri[1], tri[2]
+            ));
+        } else {
+            model.push_str(&format!(
+                "          <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"/>\n",
+                tri[0], tri[1], tri[2]
+            ));
+        }
+    }
+    model.push_str("        </triangles>\n");
+    model.push_str("      </mesh>\n");
+    model.push_str("    </object>\n");
+    model.push_str("  </resources>\n");
+    model.push_str("  <build>\n    <item objectid=\"1\"/>\n  </build>\n");
+    model.push_str("</model>\n");
+
+    let content_types = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n",
+        "  <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n",
+        "  <Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/>\n",
+        "</Types>\n"
+    );
+    let rels = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n",
+        "  <Relationship Target=\"/3D/3dmodel.model\" Id=\"rel0\" Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\"/>\n",
+        "</Relationships>\n"
+    );
+
+    use super::diagnostics::{build_zip_bytes, DiagnosticBundleFile};
+    build_zip_bytes(&[
+        DiagnosticBundleFile {
+            path: "[Content_Types].xml".into(),
+            size_bytes: content_types.len(),
+            redacted_count: 0,
+            content: content_types.into(),
+        },
+        DiagnosticBundleFile {
+            path: "_rels/.rels".into(),
+            size_bytes: rels.len(),
+            redacted_count: 0,
+            content: rels.into(),
+        },
+        DiagnosticBundleFile {
+            path: "3D/3dmodel.model".into(),
+            size_bytes: model.len(),
+            redacted_count: 0,
+            content: model,
+        },
+    ])
+}
+
+pub fn validate_3mf_bytes(bytes: &[u8]) -> Result<(usize, bool), String> {
+    if bytes.len() < 30 || &bytes[..4] != b"PK\x03\x04" {
+        return Err("Invalid 3MF: missing PKZIP header".into());
+    }
+    let text = String::from_utf8_lossy(bytes);
+    for required in ["[Content_Types].xml", "_rels/.rels", "3D/3dmodel.model"] {
+        if !text.contains(required) {
+            return Err(format!("Invalid 3MF archive: missing {required}"));
+        }
+    }
+    if !text.contains("unit=\"millimeter\"") {
+        return Err("Invalid 3MF model: missing millimeter unit declaration".into());
+    }
+    let tri_count = text.matches("<triangle ").count();
+    if tri_count == 0 {
+        return Err("Invalid 3MF model: contains zero triangles".into());
+    }
+    let has_colors = text.contains("<m:colorgroup ");
+    Ok((tri_count, has_colors))
+}
+
+#[tauri::command]
+pub async fn save_generated_ply(
+    app: tauri::AppHandle,
+    harness: State<'_, SculptInferenceHarness>,
+    asset_id: String,
+    default_name: String,
+    height_mm: Option<f64>,
+    up_axis: Option<StlUpAxisMode>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (glb, coord_sys) = harness
+        .library_work(move |library| {
+            let path = library.asset_path(&asset_id)?;
+            let coord_sys = library
+                .job(&asset_id)
+                .and_then(|j| j.asset)
+                .and_then(|a| {
+                    a.manifest
+                        .map(|m| m.geometry.coordinate_system.as_str().to_string())
+                })
+                .unwrap_or_else(|| "glTF Y-up".to_string());
+            Ok((assets::read_valid_glb(&path)?, coord_sys))
+        })
+        .await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let keep_z_up = match up_axis.unwrap_or(StlUpAxisMode::Auto) {
+            StlUpAxisMode::KeepZUp => true,
+            StlUpAxisMode::YUpToZUp => false,
+            StlUpAxisMode::Auto => coord_sys.eq_ignore_ascii_case("Z-up"),
+        };
+        let bytes = binary_ply(&glb, height_mm, keep_z_up)?;
+        validate_binary_ply(&bytes)?;
+        let name = Path::new(&default_name)
+            .file_name()
+            .and_then(|v| v.to_str())
+            .unwrap_or("Sculpt.ply");
+        let Some(selected) = app
+            .dialog()
+            .file()
+            .set_title("Export PLY")
+            .set_file_name(name)
+            .add_filter("Polygon File Format (PLY)", &["ply"])
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let mut path = selected.into_path().map_err(|e| e.to_string())?;
+        if path.extension().is_none() {
+            path.set_extension("ply");
+        }
+        std::fs::write(&path, bytes).map_err(|e| format!("Could not save PLY: {e}"))?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn save_generated_3mf(
+    app: tauri::AppHandle,
+    harness: State<'_, SculptInferenceHarness>,
+    asset_id: String,
+    default_name: String,
+    height_mm: f64,
+    up_axis: Option<StlUpAxisMode>,
+    unit: Option<StlScaleUnit>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (glb, coord_sys) = harness
+        .library_work(move |library| {
+            let path = library.asset_path(&asset_id)?;
+            let coord_sys = library
+                .job(&asset_id)
+                .and_then(|j| j.asset)
+                .and_then(|a| {
+                    a.manifest
+                        .map(|m| m.geometry.coordinate_system.as_str().to_string())
+                })
+                .unwrap_or_else(|| "glTF Y-up".to_string());
+            Ok((assets::read_valid_glb(&path)?, coord_sys))
+        })
+        .await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let options = StlExportOptions {
+            height: height_mm,
+            unit: unit.unwrap_or(StlScaleUnit::Mm),
+            up_axis: up_axis.unwrap_or(StlUpAxisMode::Auto),
+            source_coordinate_system: Some(coord_sys),
+        };
+        let bytes = build_3mf_bytes(&glb, &options)?;
+        validate_3mf_bytes(&bytes)?;
+        let name = Path::new(&default_name)
+            .file_name()
+            .and_then(|v| v.to_str())
+            .unwrap_or("Sculpt.3mf");
+        let Some(selected) = app
+            .dialog()
+            .file()
+            .set_title("Export 3MF in millimetres")
+            .set_file_name(name)
+            .add_filter("3MF Manufacturing Format", &["3mf"])
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let mut path = selected.into_path().map_err(|e| e.to_string())?;
+        if path.extension().is_none() {
+            path.set_extension("3mf");
+        }
+        std::fs::write(&path, bytes).map_err(|e| format!("Could not save 3MF: {e}"))?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 pub(super) fn test_color_textured_glb() -> Vec<u8> {
     tests::build_textured_glb(false, false)
@@ -2273,5 +2807,51 @@ mod tests {
         .unwrap();
         std::fs::write(out_dir.join("model_zup_keep.stl"), stl_zup).unwrap();
         println!("Wrote Blender fixtures to {}", out_dir.display());
+    }
+
+    #[test]
+    fn ply_and_3mf_export_with_colors_and_millimeter_units() {
+        let glb = test_color_textured_glb();
+        let ply = binary_ply(&glb, Some(80.0), false).unwrap();
+        let (verts, faces, _has_colors) = validate_binary_ply(&ply).unwrap();
+        assert!(verts > 0 && faces > 0);
+
+        let three_mf = build_3mf_bytes(
+            &glb,
+            &StlExportOptions {
+                height: 80.0,
+                unit: StlScaleUnit::Mm,
+                up_axis: StlUpAxisMode::YUpToZUp,
+                source_coordinate_system: Some("glTF Y-up".into()),
+            },
+        )
+        .unwrap();
+        let (tri_count, _has_colorgroup) = validate_3mf_bytes(&three_mf).unwrap();
+        assert!(tri_count > 0);
+
+        let colored_glb = fixture(|scene| {
+            scene["materials"] = serde_json::json!([{
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [0.8, 0.2, 0.1, 1.0]
+                }
+            }]);
+            scene["meshes"][0]["primitives"][0]["material"] = serde_json::json!(0);
+        });
+        let ply_c = binary_ply(&colored_glb, None, true).unwrap();
+        let (_, _, ply_has_colors) = validate_binary_ply(&ply_c).unwrap();
+        assert!(ply_has_colors);
+
+        let tmf_c = build_3mf_bytes(
+            &colored_glb,
+            &StlExportOptions {
+                height: 50.0,
+                unit: StlScaleUnit::Mm,
+                up_axis: StlUpAxisMode::Auto,
+                source_coordinate_system: Some("glTF Y-up".into()),
+            },
+        )
+        .unwrap();
+        let (_, tmf_has_colors) = validate_3mf_bytes(&tmf_c).unwrap();
+        assert!(tmf_has_colors);
     }
 }

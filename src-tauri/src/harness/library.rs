@@ -22,9 +22,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const MAX_SNAPSHOT_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_RECORDS: usize = 20_000;
+const MAX_THUMBNAIL_BYTES: usize = 2 * 1024 * 1024;
+const MAX_DISPLAY_NAME_CHARS: usize = 120;
+const MAX_QUARANTINE_REASON_CHARS: usize = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -115,6 +118,8 @@ pub struct LibraryIntegrityReport {
     pub verified_ok_count: usize,
     pub degraded_count: usize,
     pub damaged_count: usize,
+    #[serde(default)]
+    pub quarantined_count: usize,
     pub backup_files: Vec<String>,
     pub sources: Vec<SourceIntegrityItem>,
     pub jobs: Vec<JobIntegrityItem>,
@@ -164,6 +169,37 @@ pub enum JobState {
     Interrupted,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThumbnailRecord {
+    pub file_name: String,
+    pub sha256: String,
+    pub mesh_sha256: String,
+    pub byte_length: u64,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobThumbnailData {
+    pub job_id: String,
+    pub mesh_sha256: String,
+    pub current_mesh_sha256: Option<String>,
+    pub sha256: String,
+    pub stale: bool,
+    pub data_url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuarantineRecord {
+    pub reason: String,
+    pub quarantined_at: String,
+    pub previous_state: JobState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_sha256: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct JobRecord {
@@ -176,6 +212,12 @@ pub struct JobRecord {
     pub asset: Option<GeneratedAsset>,
     pub artifact_sha256: Option<String>,
     pub artifact_byte_length: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail: Option<ThumbnailRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine: Option<QuarantineRecord>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -503,6 +545,9 @@ impl Library {
                 asset: None,
                 artifact_sha256: None,
                 artifact_byte_length: None,
+                display_name: None,
+                thumbnail: None,
+                quarantine: None,
             },
         );
         self.commit(next)
@@ -725,6 +770,200 @@ impl Library {
 
     pub fn job(&self, id: &str) -> Option<JobRecord> {
         self.snapshot.jobs.get(id).cloned()
+    }
+
+    pub fn rename_job(
+        &mut self,
+        id: &str,
+        display_name: Option<String>,
+    ) -> Result<JobRecord, String> {
+        validate_id(id)?;
+        let normalized = match display_name {
+            Some(raw) => {
+                let trimmed = raw
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .collect::<String>()
+                    .trim()
+                    .to_string();
+                if trimmed.is_empty() {
+                    None
+                } else if trimmed.chars().count() > MAX_DISPLAY_NAME_CHARS {
+                    return Err(format!(
+                        "Asset name must be {MAX_DISPLAY_NAME_CHARS} characters or fewer."
+                    ));
+                } else {
+                    Some(trimmed)
+                }
+            }
+            None => None,
+        };
+        let mut next = self.snapshot.clone();
+        let job = next.jobs.get_mut(id).ok_or("Unknown generation job")?;
+        if job.state == JobState::Running {
+            return Err("Wait for generation to finish before renaming this asset.".into());
+        }
+        job.display_name = normalized;
+        job.updated_at = now();
+        let updated = job.clone();
+        self.commit(next)?;
+        Ok(updated)
+    }
+
+    pub fn quarantine_job(&mut self, id: &str, reason: String) -> Result<JobRecord, String> {
+        validate_id(id)?;
+        let cleaned: String = reason
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .collect::<String>()
+            .trim()
+            .chars()
+            .take(MAX_QUARANTINE_REASON_CHARS)
+            .collect();
+        if cleaned.is_empty() {
+            return Err("Provide a reason before quarantining a record.".into());
+        }
+        let mut next = self.snapshot.clone();
+        let job = next.jobs.get_mut(id).ok_or("Unknown generation job")?;
+        if job.state == JobState::Running {
+            return Err("Cannot quarantine an actively running job.".into());
+        }
+        let mesh_sha = job.artifact_sha256.clone();
+        job.quarantine = Some(QuarantineRecord {
+            reason: cleaned,
+            quarantined_at: now(),
+            previous_state: job.state,
+            mesh_sha256: mesh_sha,
+        });
+        job.updated_at = now();
+        let updated = job.clone();
+        // Non-destructive: all files under jobs/<id>/ stay untouched on disk.
+        self.commit(next)?;
+        Ok(updated)
+    }
+
+    pub fn restore_quarantined_job(&mut self, id: &str) -> Result<JobRecord, String> {
+        validate_id(id)?;
+        let mut next = self.snapshot.clone();
+        let job = next.jobs.get_mut(id).ok_or("Unknown generation job")?;
+        if job.quarantine.is_none() {
+            return Err("This record is not quarantined.".into());
+        }
+        job.quarantine = None;
+        job.updated_at = now();
+        let updated = job.clone();
+        self.commit(next)?;
+        Ok(updated)
+    }
+
+    pub fn delete_job(&mut self, id: &str) -> Result<(), String> {
+        validate_id(id)?;
+        let job = self.snapshot.jobs.get(id).ok_or("Unknown generation job")?;
+        if job.state == JobState::Running {
+            return Err("Cancel the active generation before deleting it.".into());
+        }
+        if job.quarantine.is_some() {
+            return Err(
+                "Quarantined records are protected from deletion. Restore the record first if you want to remove it."
+                    .into(),
+            );
+        }
+        let has_children =
+            self.snapshot.jobs.values().any(|other| {
+                other.id != id && other.request.parent_asset_id.as_deref() == Some(id)
+            });
+        if has_children {
+            return Err(
+                "This version has child refinements. Delete child versions first to preserve lineage."
+                    .into(),
+            );
+        }
+        let mut next = self.snapshot.clone();
+        next.jobs.remove(id);
+        self.commit(next)?;
+        // Remove the job directory only after library.json commits cleanly.
+        let job_dir = self.job_directory(id)?;
+        if fs::symlink_metadata(&job_dir).is_ok() {
+            let meta = fs::symlink_metadata(&job_dir).map_err(storage_error)?;
+            if !meta.file_type().is_symlink() && meta.is_dir() {
+                let _ = fs::remove_dir_all(&job_dir);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn save_thumbnail(
+        &mut self,
+        id: &str,
+        png_bytes: &[u8],
+        mesh_sha256: &str,
+    ) -> Result<ThumbnailRecord, String> {
+        validate_id(id)?;
+        if !valid_sha(mesh_sha256) {
+            return Err("Thumbnail mesh SHA-256 must be a valid 64-character hex digest.".into());
+        }
+        if png_bytes.len() > MAX_THUMBNAIL_BYTES {
+            return Err("Thumbnail PNG exceeds the 2 MB limit.".into());
+        }
+        if png_bytes.len() < 8 || &png_bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+            return Err("Thumbnail must be a valid PNG image.".into());
+        }
+        if !self.snapshot.jobs.contains_key(id) {
+            return Err("Unknown generation job".into());
+        }
+        let job_dir = self.job_directory(id)?;
+        fs::create_dir_all(&job_dir).map_err(storage_error)?;
+        reject_symlink(&job_dir)?;
+        let thumb_path = job_dir.join("thumbnail.png");
+        write_atomic_private(&job_dir, &thumb_path, ".thumb", png_bytes)?;
+        let sha = format!("{:x}", Sha256::digest(png_bytes));
+        let record = ThumbnailRecord {
+            file_name: "thumbnail.png".into(),
+            sha256: sha,
+            mesh_sha256: mesh_sha256.to_lowercase(),
+            byte_length: png_bytes.len() as u64,
+            updated_at: now(),
+        };
+        let mut next = self.snapshot.clone();
+        if let Some(job) = next.jobs.get_mut(id) {
+            job.thumbnail = Some(record.clone());
+            job.updated_at = now();
+        }
+        self.commit(next)?;
+        Ok(record)
+    }
+
+    pub fn read_thumbnail(&self, id: &str) -> Result<Option<JobThumbnailData>, String> {
+        validate_id(id)?;
+        let job = self.snapshot.jobs.get(id).ok_or("Unknown generation job")?;
+        let Some(record) = job.thumbnail.as_ref() else {
+            return Ok(None);
+        };
+        let job_dir = self.job_directory(id)?;
+        let path = job_dir.join("thumbnail.png");
+        if fs::symlink_metadata(&path).is_err() {
+            return Ok(None);
+        }
+        reject_symlink(&path)?;
+        let bytes = fs::read(&path).map_err(storage_error)?;
+        if bytes.len() > MAX_THUMBNAIL_BYTES {
+            return Err("Saved thumbnail exceeds safe size limit.".into());
+        }
+        let actual_sha = format!("{:x}", Sha256::digest(&bytes));
+        if actual_sha != record.sha256 {
+            return Err("Saved thumbnail failed integrity verification.".into());
+        }
+        let current_mesh_sha = job.artifact_sha256.clone();
+        let stale = current_mesh_sha.as_deref() != Some(record.mesh_sha256.as_str());
+        let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
+        Ok(Some(JobThumbnailData {
+            job_id: id.to_string(),
+            mesh_sha256: record.mesh_sha256.clone(),
+            current_mesh_sha256: current_mesh_sha,
+            sha256: actual_sha,
+            stale,
+            data_url: format!("data:image/png;base64,{encoded}"),
+        }))
     }
 
     pub fn asset_path(&self, id: &str) -> Result<PathBuf, String> {
@@ -1135,7 +1374,7 @@ fn read_snapshot_with_origin(bytes: &[u8]) -> Result<(Snapshot, Option<u32>), St
         if snapshot.version == VERSION {
             return Ok((snapshot, None));
         }
-        if snapshot.version == 1 || snapshot.version == 2 {
+        if snapshot.version == 1 || snapshot.version == 2 || snapshot.version == 3 {
             let origin = snapshot.version;
             snapshot.version = VERSION;
             return Ok((snapshot, Some(origin)));
@@ -1202,6 +1441,33 @@ fn validate_snapshot(snapshot: &Snapshot) -> Result<(), String> {
         }
         if job.error.as_ref().is_some_and(|error| error.len() > 32_768) {
             return Err("A saved generation error exceeds its size limit".into());
+        }
+        if let Some(name) = job.display_name.as_deref() {
+            if name.trim().is_empty()
+                || name.chars().count() > MAX_DISPLAY_NAME_CHARS
+                || name.chars().any(char::is_control)
+            {
+                return Err("A saved asset display name is invalid".into());
+            }
+        }
+        if let Some(thumb) = job.thumbnail.as_ref() {
+            if thumb.file_name != "thumbnail.png"
+                || !valid_sha(&thumb.sha256)
+                || !valid_sha(&thumb.mesh_sha256)
+                || thumb.byte_length == 0
+                || thumb.byte_length > MAX_THUMBNAIL_BYTES as u64
+                || thumb.updated_at.parse::<u128>().is_err()
+            {
+                return Err("A saved thumbnail record is invalid".into());
+            }
+        }
+        if let Some(q) = job.quarantine.as_ref() {
+            if q.reason.trim().is_empty()
+                || q.reason.chars().count() > MAX_QUARANTINE_REASON_CHARS
+                || q.quarantined_at.parse::<u128>().is_err()
+            {
+                return Err("A saved quarantine record is invalid".into());
+            }
         }
         match job.state {
             JobState::Succeeded => {
@@ -2076,6 +2342,7 @@ fn verify_root_integrity(root: &Path, snapshot: &Snapshot) -> LibraryIntegrityRe
         .iter()
         .filter(|j| j.overall_status == JobOverallIntegrity::Damaged)
         .count();
+    let quarantined_count = raw_jobs.iter().filter(|j| j.quarantine.is_some()).count();
 
     LibraryIntegrityReport {
         library_path: super::paths::strip_extended_prefix_if_safe(root)
@@ -2091,6 +2358,7 @@ fn verify_root_integrity(root: &Path, snapshot: &Snapshot) -> LibraryIntegrityRe
         verified_ok_count,
         degraded_count,
         damaged_count,
+        quarantined_count,
         backup_files,
         sources,
         jobs,
@@ -3558,5 +3826,76 @@ mod tests {
             .finish_job(&retry_id, Ok(asset(&retry_id, false)), false)
             .unwrap();
         assert_eq!(committed.state, JobState::Succeeded);
+    }
+
+    #[test]
+    fn schema_v4_rename_thumbnail_staleness_quarantine_and_safe_delete() {
+        let fixture = Fixture::new();
+        let mut library = Library::open(fixture.0.clone()).unwrap();
+        let src = source(&mut library);
+        let parent_id = id();
+        library.begin_job(&parent_id, request(Some(&src))).unwrap();
+        write_mesh(&library, &parent_id);
+        let parent_job = library
+            .finish_job(&parent_id, Ok(asset(&parent_id, false)), false)
+            .unwrap();
+        let mesh_sha = parent_job.artifact_sha256.clone().unwrap();
+
+        // Rename works without altering mesh hash
+        let renamed = library
+            .rename_job(&parent_id, Some("Hero mug v1".into()))
+            .unwrap();
+        assert_eq!(renamed.display_name.as_deref(), Some("Hero mug v1"));
+        assert_eq!(renamed.artifact_sha256.as_deref(), Some(mesh_sha.as_str()));
+
+        // Thumbnail bound to current mesh hash is fresh; different hash marks stale
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(b"thumb-bytes");
+        library.save_thumbnail(&parent_id, &png, &mesh_sha).unwrap();
+        let fresh = library.read_thumbnail(&parent_id).unwrap().unwrap();
+        assert!(!fresh.stale);
+        assert!(fresh.data_url.starts_with("data:image/png;base64,"));
+
+        let old_sha = "0".repeat(64);
+        library.save_thumbnail(&parent_id, &png, &old_sha).unwrap();
+        let stale = library.read_thumbnail(&parent_id).unwrap().unwrap();
+        assert!(stale.stale);
+
+        // Child protects parent from deletion
+        let child_id = id();
+        library
+            .begin_job(&child_id, refine_request(&src, &parent_id))
+            .unwrap();
+        write_mesh(&library, &child_id);
+        library
+            .finish_job(&child_id, Ok(asset(&child_id, false)), false)
+            .unwrap();
+        assert!(library.delete_job(&parent_id).is_err());
+
+        // Quarantine is non-destructive and blocks deletion
+        let q = library
+            .quarantine_job(&child_id, "Checksum mismatch check".into())
+            .unwrap();
+        assert!(q.quarantine.is_some());
+        assert!(library.mesh_path(&child_id).unwrap().exists());
+        assert!(library.delete_job(&child_id).is_err());
+        assert_eq!(library.verify_integrity().quarantined_count, 1);
+
+        // Restore then delete leaf child cleanly
+        library.restore_quarantined_job(&child_id).unwrap();
+        library.delete_job(&child_id).unwrap();
+        assert!(library.job(&child_id).is_none());
+        assert!(library.job(&parent_id).is_some());
+
+        // Downgrading version field to 3 tests v3->v4 pre-upgrade backup migration
+        drop(library);
+        let lib_json = fixture.0.join("library.json");
+        let mut parsed: serde_json::Value =
+            serde_json::from_slice(&fs::read(&lib_json).unwrap()).unwrap();
+        parsed["version"] = serde_json::json!(3);
+        fs::write(&lib_json, serde_json::to_vec(&parsed).unwrap()).unwrap();
+        let migrated = Library::open(fixture.0.clone()).unwrap();
+        assert_eq!(migrated.schema_version(), 4);
+        assert!(fixture.0.join("library.v3.bak.json").exists());
     }
 }

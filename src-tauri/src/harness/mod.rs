@@ -15,6 +15,8 @@ pub mod paths;
 pub mod process;
 pub mod protocol;
 pub mod python;
+pub mod relief;
+pub mod review;
 pub mod runtime;
 pub mod setup;
 pub mod trellis_cpp;
@@ -156,6 +158,168 @@ pub async fn read_asset_manifest(
     harness
         .library_work(move |library| library.read_manifest(&asset_id))
         .await
+}
+
+#[tauri::command]
+pub async fn rename_library_job(
+    harness: State<'_, SculptInferenceHarness>,
+    job_id: String,
+    display_name: Option<String>,
+) -> Result<library::JobRecord, String> {
+    harness
+        .library_work(move |library| library.rename_job(&job_id, display_name))
+        .await
+}
+
+#[tauri::command]
+pub async fn delete_library_job(
+    harness: State<'_, SculptInferenceHarness>,
+    job_id: String,
+) -> Result<(), String> {
+    harness
+        .library_work(move |library| library.delete_job(&job_id))
+        .await
+}
+
+#[tauri::command]
+pub async fn quarantine_library_job(
+    harness: State<'_, SculptInferenceHarness>,
+    job_id: String,
+    reason: String,
+) -> Result<library::JobRecord, String> {
+    harness
+        .library_work(move |library| library.quarantine_job(&job_id, reason))
+        .await
+}
+
+#[tauri::command]
+pub async fn restore_quarantined_job(
+    harness: State<'_, SculptInferenceHarness>,
+    job_id: String,
+) -> Result<library::JobRecord, String> {
+    harness
+        .library_work(move |library| library.restore_quarantined_job(&job_id))
+        .await
+}
+
+#[tauri::command]
+pub async fn save_job_thumbnail(
+    harness: State<'_, SculptInferenceHarness>,
+    job_id: String,
+    png_bytes: Vec<u8>,
+    mesh_sha256: String,
+) -> Result<library::ThumbnailRecord, String> {
+    harness
+        .library_work(move |library| library.save_thumbnail(&job_id, &png_bytes, &mesh_sha256))
+        .await
+}
+
+#[tauri::command]
+pub async fn read_job_thumbnail(
+    harness: State<'_, SculptInferenceHarness>,
+    job_id: String,
+) -> Result<Option<library::JobThumbnailData>, String> {
+    harness
+        .library_work(move |library| library.read_thumbnail(&job_id))
+        .await
+}
+
+#[tauri::command]
+pub async fn read_asset_review(
+    harness: State<'_, SculptInferenceHarness>,
+    asset_id: String,
+) -> Result<review::AssetVisualReview, String> {
+    harness
+        .library_work(move |library| {
+            let job = library.job(&asset_id).ok_or("Unknown asset")?;
+            let mesh_sha = job
+                .artifact_sha256
+                .clone()
+                .ok_or("This asset does not have a mesh hash for review")?;
+            let job_dir = library.job_directory(&asset_id)?;
+            review::load_review(&job_dir, &asset_id, &mesh_sha)
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn save_asset_review(
+    harness: State<'_, SculptInferenceHarness>,
+    asset_id: String,
+    checklist: Vec<review::ReviewChecklistItem>,
+    request_approve: bool,
+) -> Result<review::AssetVisualReview, String> {
+    harness
+        .library_work(move |library| {
+            let job = library.job(&asset_id).ok_or("Unknown asset")?;
+            let mesh_sha = job
+                .artifact_sha256
+                .clone()
+                .ok_or("This asset does not have a mesh hash for review")?;
+            let job_dir = library.job_directory(&asset_id)?;
+            review::save_review_checklist(
+                &job_dir,
+                &asset_id,
+                &mesh_sha,
+                checklist,
+                request_approve,
+            )
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn save_review_capture(
+    harness: State<'_, SculptInferenceHarness>,
+    asset_id: String,
+    view_name: String,
+    png_bytes: Vec<u8>,
+    camera: review::ReviewCameraParams,
+) -> Result<review::AssetVisualReview, String> {
+    harness
+        .library_work(move |library| {
+            let job = library.job(&asset_id).ok_or("Unknown asset")?;
+            let mesh_sha = job
+                .artifact_sha256
+                .clone()
+                .ok_or("This asset does not have a mesh hash for review")?;
+            let job_dir = library.job_directory(&asset_id)?;
+            review::save_review_capture(
+                &job_dir, &asset_id, &mesh_sha, &view_name, &png_bytes, camera,
+            )
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn generate_relief_preview(
+    harness: State<'_, SculptInferenceHarness>,
+    source_id: String,
+    options: relief::ReliefOptions,
+) -> Result<serde_json::Value, String> {
+    use base64::Engine;
+    options.validate()?;
+    let image_bytes = harness
+        .library_work(move |library| {
+            let source = library.source(&source_id)?;
+            std::fs::read(&source.path).map_err(|e| format!("Could not read source image: {e}"))
+        })
+        .await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (heights, cols, rows) =
+            relief::sample_image_luminance(&image_bytes, options.resolution)?;
+        let built = relief::build_relief_glb_from_heightfield(&heights, cols, rows, &options)?;
+        Ok(serde_json::json!({
+            "glbBase64": base64::engine::general_purpose::STANDARD.encode(&built.glb_bytes),
+            "vertexCount": built.vertex_count,
+            "faceCount": built.face_count,
+            "shape": built.shape,
+            "depthMode": built.depth_mode,
+            "note": built.note,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

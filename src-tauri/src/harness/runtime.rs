@@ -128,6 +128,14 @@ pub struct RefinementSettings {
     pub center_on_floor: bool,
     #[serde(default)]
     pub fix_normals: bool,
+    #[serde(default)]
+    pub fill_holes: bool,
+    #[serde(default)]
+    pub flat_base_fraction: Option<f64>,
+    #[serde(default)]
+    pub voxel_remesh_resolution: Option<u32>,
+    #[serde(default)]
+    pub print_height_mm: Option<f64>,
 }
 
 impl Default for RefinementSettings {
@@ -144,6 +152,10 @@ impl Default for RefinementSettings {
             rotation_deg: [0.0, 0.0, 0.0],
             center_on_floor: false,
             fix_normals: false,
+            fill_holes: false,
+            flat_base_fraction: None,
+            voxel_remesh_resolution: None,
+            print_height_mm: None,
         }
     }
 }
@@ -155,6 +167,9 @@ impl RefinementSettings {
             || self.rotation_deg.iter().any(|&deg| deg.abs() > 1e-6)
             || self.center_on_floor
             || self.fix_normals
+            || self.fill_holes
+            || self.flat_base_fraction.is_some()
+            || self.voxel_remesh_resolution.is_some()
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -183,6 +198,23 @@ impl RefinementSettings {
             return Err(
                 "Rotation angles must be finite numbers between -360 and 360 degrees.".into(),
             );
+        }
+        if let Some(frac) = self.flat_base_fraction {
+            if !frac.is_finite() || !(0.01..=0.40).contains(&frac) {
+                return Err("Flat base fraction must be between 0.01 and 0.40.".into());
+            }
+        }
+        if let Some(vres) = self.voxel_remesh_resolution {
+            if !(16..=64).contains(&vres) {
+                return Err("Voxel remesh resolution must be between 16 and 64.".into());
+            }
+        }
+        if let Some(height) = self.print_height_mm {
+            if !height.is_finite() || !(5.0..=500.0).contains(&height) {
+                return Err(
+                    "Print height for thickness check must be between 5 and 500 mm.".into(),
+                );
+            }
         }
         Ok(())
     }
