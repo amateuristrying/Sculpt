@@ -91,13 +91,13 @@ For every GPU/OS target above, record alongside the JSON/Markdown report:
 npm run artifacts:verify -- --dir path/to/artifacts --checksums path/to/SHA256SUMS.txt --strict-checksums
 
 # Verify offline CycloneDX 1.5 SBOM structure, version, and pinned lockfile digests
-npm run artifacts:verify -- --sbom dist/sculpt-sbom.cdx.json --expected-version 1.0.5
+npm run artifacts:verify -- --sbom dist/sculpt-sbom.cdx.json --expected-version 1.2.0
 
 # Verify Windows Authenticode (report-only by default; add --require-windows-signed to gate)
-npm run artifacts:verify -- --windows-file path/to/Sculpt_1.0.5_windows-x64-setup.exe
+npm run artifacts:verify -- --windows-file path/to/Sculpt_1.2.0_windows-x64-setup.exe
 
 # Verify macOS Developer ID & notarization (report-only by default; add --require-macos-notarized to gate)
-npm run artifacts:verify -- --macos-path path/to/Sculpt_1.0.5_macos-arm64.dmg
+npm run artifacts:verify -- --macos-path path/to/Sculpt_1.2.0_macos-arm64.dmg
 ```
 
 In `.github/workflows/ci.yml`, signing enforcement remains opt-in via human-controlled repository variables (`SCULPT_REQUIRE_WINDOWS_SIGNATURE=true` and `SCULPT_REQUIRE_MACOS_NOTARIZATION=true`) while CI stays read-only (`contents: read`) and candidate-only.
