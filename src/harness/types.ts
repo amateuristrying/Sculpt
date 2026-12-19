@@ -398,6 +398,10 @@ export interface RefinementSettings {
   rotationDeg?: [number, number, number]
   centerOnFloor?: boolean
   fixNormals?: boolean
+  fillHoles?: boolean
+  flatBaseFraction?: number | null
+  voxelRemeshResolution?: number | null
+  printHeightMm?: number | null
 }
 
 export type HealthCheckStatus = 'pass' | 'warn' | 'fail' | 'unknown'
@@ -447,6 +451,19 @@ export interface RefinementTradeoff {
   detail: string
 }
 
+export interface WallThicknessReport {
+  status: 'measured' | 'unknown'
+  targetHeightMm: number
+  minWallMm: number
+  sampleCount: number
+  hitCount: number
+  minThicknessMm?: number | null
+  p5ThicknessMm?: number | null
+  medianThicknessMm?: number | null
+  thinSampleCount?: number | null
+  note: string
+}
+
 export interface RefinementPreview {
   before: MeshHealthReport
   after: MeshHealthReport
@@ -454,6 +471,11 @@ export interface RefinementPreview {
   previewGlbBase64?: string | null
   requiresSceneExtraction: boolean
   sceneExtractionNote?: string | null
+  holesFilled?: number
+  holesSkipped?: number
+  flatBaseVertices?: number
+  voxelRemeshed?: boolean
+  wallThickness?: WallThicknessReport | null
 }
 
 export type GenerationStage = 'analyzing' | 'loading' | 'geometry' | 'surface' | 'preparing' | 'complete' | 'cancelled' | 'failed'
@@ -634,6 +656,30 @@ export interface SourceAsset {
 
 export interface StoredSource { asset: SourceAsset; dataUrl: string; size: number }
 
+export interface ThumbnailRecord {
+  fileName: string
+  sha256: string
+  meshSha256: string
+  byteLength: number
+  updatedAt: string
+}
+
+export interface JobThumbnailData {
+  jobId: string
+  meshSha256: string
+  currentMeshSha256?: string | null
+  sha256: string
+  stale: boolean
+  dataUrl: string
+}
+
+export interface QuarantineRecord {
+  reason: string
+  quarantinedAt: string
+  previousState: GenerationJob['state']
+  meshSha256?: string | null
+}
+
 export interface GenerationJob {
   id: string
   request: GenerationRequest
@@ -642,6 +688,78 @@ export interface GenerationJob {
   updatedAt: string
   error?: string | null
   asset?: GeneratedAsset | null
+  displayName?: string | null
+  thumbnail?: ThumbnailRecord | null
+  quarantine?: QuarantineRecord | null
+}
+
+export type ReviewItemStatus = 'pending' | 'pass' | 'fail'
+export type ReviewOverallStatus = 'pending' | 'approved' | 'rejected' | 'stale'
+
+export interface ReviewChecklistItem {
+  id: string
+  label: string
+  required: boolean
+  status: ReviewItemStatus
+  notes: string
+}
+
+export interface ReviewCameraParams {
+  position: [number, number, number]
+  target: [number, number, number]
+  up: [number, number, number]
+  fov: number
+}
+
+export interface ReviewCapture {
+  id: string
+  viewName: string
+  fileName: string
+  sha256: string
+  meshSha256: string
+  camera: ReviewCameraParams
+  capturedAt: string
+  stale: boolean
+}
+
+export interface ReviewApproval {
+  meshSha256: string
+  approvedAt: string
+}
+
+export interface AssetVisualReview {
+  schemaVersion: number
+  assetId: string
+  meshSha256: string
+  recordedMeshSha256?: string | null
+  overallStatus: ReviewOverallStatus
+  staleReason?: string | null
+  checklist: ReviewChecklistItem[]
+  captures: ReviewCapture[]
+  approval?: ReviewApproval | null
+  updatedAt: string
+}
+
+export type ReliefShape = 'rectangular' | 'circular' | 'oval' | 'lithophane'
+export type ReliefDepthMode = 'luminance' | 'depth_anything_v2_small'
+
+export interface ReliefOptions {
+  shape: ReliefShape
+  depthMode: ReliefDepthMode
+  modelId?: string | null
+  resolution: number
+  targetWidthMm: number
+  baseThicknessMm: number
+  reliefDepthMm: number
+}
+
+export interface ReliefPreviewResult {
+  glbBase64: string
+  vertexCount: number
+  faceCount: number
+  shape: ReliefShape
+  depthMode: ReliefDepthMode
+  note: string
 }
 
 export interface BackendStatus {
@@ -796,6 +914,7 @@ export interface LibraryIntegrityReport {
   verifiedOkCount: number
   degradedCount: number
   damagedCount: number
+  quarantinedCount?: number
   backupFiles: string[]
   sources: SourceIntegrityItem[]
   jobs: JobIntegrityItem[]

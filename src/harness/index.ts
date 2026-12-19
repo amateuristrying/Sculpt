@@ -446,6 +446,77 @@ export async function saveGeneratedStl(assetId: string, defaultName: string, hei
   return invoke<string | null>('save_generated_stl', payload)
 }
 
+export async function saveGeneratedPly(assetId: string, defaultName: string, heightMm?: number, options?: Pick<StlExportOptions, 'upAxis'>): Promise<string | null> {
+  if (!isTauri()) throw new Error('Saved asset export requires the Sculpt desktop app')
+  const payload: Record<string, unknown> = { assetId, defaultName }
+  if (heightMm != null) payload.heightMm = heightMm
+  if (options?.upAxis && options.upAxis !== 'auto') payload.upAxis = options.upAxis
+  return invoke<string | null>('save_generated_ply', payload)
+}
+
+export async function saveGenerated3mf(assetId: string, defaultName: string, heightMm: number, options?: StlExportOptions): Promise<string | null> {
+  if (!isTauri()) throw new Error('Saved asset export requires the Sculpt desktop app')
+  const payload: Record<string, unknown> = { assetId, defaultName, heightMm }
+  if (options?.upAxis && options.upAxis !== 'auto') payload.upAxis = options.upAxis
+  if (options?.unit && options.unit !== 'mm') payload.unit = options.unit
+  return invoke<string | null>('save_generated_3mf', payload)
+}
+
+export async function renameLibraryJob(jobId: string, displayName: string | null): Promise<GenerationJob> {
+  if (!isTauri()) throw new Error('Library editing requires the Sculpt desktop app')
+  return invoke<GenerationJob>('rename_library_job', { jobId, displayName })
+}
+
+export async function deleteLibraryJob(jobId: string): Promise<void> {
+  if (!isTauri()) throw new Error('Library deletion requires the Sculpt desktop app')
+  await invoke<void>('delete_library_job', { jobId })
+}
+
+export async function quarantineLibraryJob(jobId: string, reason: string): Promise<GenerationJob> {
+  if (!isTauri()) throw new Error('Library quarantine requires the Sculpt desktop app')
+  return invoke<GenerationJob>('quarantine_library_job', { jobId, reason })
+}
+
+export async function restoreQuarantinedJob(jobId: string): Promise<GenerationJob> {
+  if (!isTauri()) throw new Error('Library quarantine requires the Sculpt desktop app')
+  return invoke<GenerationJob>('restore_quarantined_job', { jobId })
+}
+
+export async function saveJobThumbnail(jobId: string, pngBytes: number[], meshSha256: string): Promise<import('./types').ThumbnailRecord> {
+  if (!isTauri()) throw new Error('Thumbnails require the Sculpt desktop app')
+  return invoke('save_job_thumbnail', { jobId, pngBytes, meshSha256 })
+}
+
+export async function readJobThumbnail(jobId: string): Promise<import('./types').JobThumbnailData | null> {
+  if (!isTauri()) return null
+  return invoke('read_job_thumbnail', { jobId })
+}
+
+export async function readAssetReview(assetId: string): Promise<import('./types').AssetVisualReview> {
+  if (!isTauri()) throw new Error('Visual review requires the Sculpt desktop app')
+  return invoke('read_asset_review', { assetId })
+}
+
+export async function saveAssetReview(assetId: string, checklist: import('./types').ReviewChecklistItem[], requestApprove: boolean): Promise<import('./types').AssetVisualReview> {
+  if (!isTauri()) throw new Error('Visual review requires the Sculpt desktop app')
+  return invoke('save_asset_review', { assetId, checklist, requestApprove })
+}
+
+export async function saveReviewCapture(
+  assetId: string,
+  viewName: string,
+  pngBytes: number[],
+  camera: import('./types').ReviewCameraParams,
+): Promise<import('./types').AssetVisualReview> {
+  if (!isTauri()) throw new Error('Visual review requires the Sculpt desktop app')
+  return invoke('save_review_capture', { assetId, viewName, pngBytes, camera })
+}
+
+export async function generateReliefPreview(sourceId: string, options: import('./types').ReliefOptions): Promise<import('./types').ReliefPreviewResult> {
+  if (!isTauri()) throw new Error('Relief generation requires the Sculpt desktop app')
+  return invoke('generate_relief_preview', { sourceId, options })
+}
+
 const nativeAsset = (asset: GeneratedAsset): GeneratedAsset => ({ ...asset, generatedAt: new Date(Number(asset.generatedAt)).toISOString() })
 
 export async function readSource(sourceId: string): Promise<StoredSource> {

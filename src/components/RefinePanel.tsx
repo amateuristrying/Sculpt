@@ -261,6 +261,79 @@ export default function RefinePanel({
           </div>
         </details>
 
+        <details className="refine-transform-details">
+          <summary>Print preparation toolbelt</summary>
+          <div className="refine-transform-body">
+            <label className="refine-checkbox">
+              <input
+                type="checkbox"
+                checked={!!settings.fillHoles}
+                onChange={(event) => setSettings({ ...settings, fillHoles: event.target.checked })}
+              />
+              Fill small boundary holes (loops ≤ 128 edges)
+            </label>
+
+            <label className="field-label spaced" htmlFor="refine-flat-base">
+              Flatten base fraction <output>{settings.flatBaseFraction != null ? `${Math.round(settings.flatBaseFraction * 100)}%` : 'Off'}</output>
+            </label>
+            <input
+              id="refine-flat-base"
+              type="range"
+              min="0"
+              max="0.4"
+              step="0.02"
+              value={settings.flatBaseFraction ?? 0}
+              onChange={(event) => {
+                const v = Number(event.target.value)
+                setSettings({ ...settings, flatBaseFraction: v >= 0.01 ? v : null })
+              }}
+            />
+
+            <label className="field-label spaced" htmlFor="refine-voxel-res">
+              Voxel make-printable (watertight shell)
+            </label>
+            <select
+              id="refine-voxel-res"
+              value={settings.voxelRemeshResolution ?? 0}
+              onChange={(event) => {
+                const v = Number(event.target.value)
+                setSettings({ ...settings, voxelRemeshResolution: v >= 16 ? v : null })
+              }}
+            >
+              <option value={0}>Off (preserve original surface & UVs)</option>
+              <option value={24}>24³ coarse voxel shell</option>
+              <option value={32}>32³ balanced voxel shell</option>
+              <option value={48}>48³ fine voxel shell</option>
+              <option value={64}>64³ detailed voxel shell</option>
+            </select>
+
+            <label className="field-label spaced" htmlFor="refine-print-height">
+              Thickness check height (mm, optional)
+            </label>
+            <input
+              id="refine-print-height"
+              type="number"
+              min="5"
+              max="500"
+              step="5"
+              placeholder="e.g. 100"
+              value={settings.printHeightMm ?? ''}
+              onChange={(event) => {
+                const raw = event.target.value.trim()
+                if (!raw) {
+                  setSettings({ ...settings, printHeightMm: null })
+                  return
+                }
+                const v = Number(raw)
+                setSettings({
+                  ...settings,
+                  printHeightMm: Number.isFinite(v) ? Math.max(5, Math.min(500, v)) : null,
+                })
+              }}
+            />
+          </div>
+        </details>
+
         {tradeoffs.length > 0 && (
           <div className="refine-tradeoffs" aria-label="Refinement trade-offs">
             <div className="refine-tradeoffs-heading">
@@ -338,6 +411,36 @@ export default function RefinePanel({
                   {preview.before.normals.status} → {preview.after.normals.status}
                 </dd>
               </div>
+              {(preview.holesFilled ?? 0) > 0 && (
+                <div>
+                  <dt>Holes filled</dt>
+                  <dd>
+                    {preview.holesFilled} ({preview.holesSkipped ?? 0} skipped)
+                  </dd>
+                </div>
+              )}
+              {(preview.flatBaseVertices ?? 0) > 0 && (
+                <div>
+                  <dt>Flattened base</dt>
+                  <dd>{preview.flatBaseVertices} vertices</dd>
+                </div>
+              )}
+              {preview.voxelRemeshed && (
+                <div>
+                  <dt>Voxel shell</dt>
+                  <dd>Closed watertight rebuild</dd>
+                </div>
+              )}
+              {preview.wallThickness && (
+                <div>
+                  <dt>Wall thickness</dt>
+                  <dd>
+                    {preview.wallThickness.status === 'measured' && preview.wallThickness.minThicknessMm != null
+                      ? `min ${preview.wallThickness.minThicknessMm} mm · med ${preview.wallThickness.medianThicknessMm ?? '?'} mm`
+                      : `Unknown (${preview.wallThickness.note})`}
+                  </dd>
+                </div>
+              )}
               <div>
                 <dt>Outward</dt>
                 <dd>

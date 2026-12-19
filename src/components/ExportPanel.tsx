@@ -11,7 +11,7 @@ import type {
   StlUpAxisMode,
 } from '../harness/types'
 
-export type ExportFormat = 'glb' | 'obj' | 'stl'
+export type ExportFormat = 'glb' | 'obj' | 'stl' | 'ply' | '3mf'
 
 export interface ExportRequestPayload {
   format: ExportFormat
@@ -90,7 +90,7 @@ export default function ExportPanel({
     !busy &&
     ready &&
     (format === 'glb' || savedAsset) &&
-    (format !== 'stl' || validHeight) &&
+    ((format !== 'stl' && format !== '3mf') || validHeight) &&
     (format !== 'obj' || validObjScale)
 
   return (
@@ -98,13 +98,13 @@ export default function ExportPanel({
       <span className="dialog-kicker">EXPORT ASSET</span>
       <p className="dialog-description">Take your geometry wherever you create next.</p>
       <div className="export-format-options">
-        {(['glb', 'obj', 'stl'] as const).map((option) => (
+        {(['glb', 'obj', 'stl', 'ply', '3mf'] as const).map((option) => (
           <button
             key={option}
             type="button"
             aria-pressed={format === option}
             className={format === option ? 'selected' : ''}
-            disabled={busy || ((option === 'stl' || option === 'obj') && !savedAsset)}
+            disabled={busy || (option !== 'glb' && !savedAsset)}
             onClick={() => setFormat(option)}
           >
             <Box size={20} />
@@ -116,6 +116,10 @@ export default function ExportPanel({
                 ? 'Saved desktop assets'
                 : option === 'obj'
                 ? 'Mesh + MTL + textures'
+                : option === 'ply'
+                ? 'Mesh + vertex colours'
+                : option === '3mf'
+                ? 'Print (mm) + colours'
                 : 'Geometry for printing'}
             </small>
             {format === option && <Check size={13} />}
@@ -136,7 +140,7 @@ export default function ExportPanel({
         <span>.{format}</span>
       </div>
 
-      {format === 'stl' && (
+      {(format === 'stl' || format === '3mf') && (
         <>
           <div className="export-unit-row">
             <div>
@@ -240,7 +244,7 @@ export default function ExportPanel({
       <div className="export-summary">
         <span>{(inspection?.faceCount ?? metadata?.faces ?? 0).toLocaleString()} faces</span>
         <span>
-          {format === 'stl'
+          {format === 'stl' || format === '3mf'
             ? 'Millimetres · Z-up'
             : matInfo?.textureDimensions?.length
             ? matInfo.textureDimensions.join(', ')

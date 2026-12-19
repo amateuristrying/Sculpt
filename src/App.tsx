@@ -13,7 +13,7 @@ import PromptAssistant from './components/PromptAssistant';
 import SourceGuidancePanel from './components/SourceGuidance';
 import { DiagnosticsModal } from './components/DiagnosticsModal';
 import Viewport, { type AssetMetadata, type ViewportApi, type ViewportMode } from './components/Viewport';
-import { APP_VERSION, readMask, listMasks, backendStatus, installRuntime, repairRuntime, uninstallRuntime, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, getLibraryInfo, verifyLibraryIntegrity, openLibraryFolder, backupLibrary, inspectMeshHealth, inspectExportAsset, previewRefinement, readSource, listGenerationJobs, detectHardware, generate, refine, getEngines, saveGlb, saveGeneratedGlb, saveGeneratedObj, saveGeneratedStl } from './harness';
+import { APP_VERSION, readMask, listMasks, backendStatus, installRuntime, repairRuntime, uninstallRuntime, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, getLibraryInfo, verifyLibraryIntegrity, openLibraryFolder, backupLibrary, inspectMeshHealth, inspectExportAsset, previewRefinement, readSource, listGenerationJobs, detectHardware, generate, refine, getEngines, saveGlb, saveGeneratedGlb, saveGeneratedObj, saveGeneratedStl, saveGeneratedPly, saveGenerated3mf } from './harness';
 import { parseGeneratedGlb, type ImportedAsset } from './geometry/importedAsset';
 import { decodeBase64Glb, inspectImportedAssetHealth } from './geometry/meshHealth';
 import { canResumeWorkspace, readPreferredEngine, rememberEngine } from './harness/startup';
@@ -546,8 +546,8 @@ export default function App() {
     if ((!targetAsset && !viewportApi.current) || exporting) return;
     setExporting(true);
     try {
-      const name = exportName.trim().replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').replace(/\.(glb|obj|stl)$/i, '') || 'Sculpt asset';
-      if ((format === 'stl' || format === 'obj') && (!targetAsset || targetAsset.simulated)) {
+      const name = exportName.trim().replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').replace(/\.(glb|obj|stl|ply|3mf)$/i, '') || 'Sculpt asset';
+      if (format !== 'glb' && (!targetAsset || targetAsset.simulated)) {
         throw new Error(`${format.toUpperCase()} export requires a saved desktop asset`);
       }
       if (format === 'obj' && targetAsset) {
@@ -560,6 +560,10 @@ export default function App() {
       } else {
         const savedPath = format === 'stl' && targetAsset
           ? await saveGeneratedStl(targetAsset.id, `${name}.stl`, heightMm, stlOptions)
+          : format === 'ply' && targetAsset
+          ? await saveGeneratedPly(targetAsset.id, `${name}.ply`, undefined, stlOptions?.upAxis ? { upAxis: stlOptions.upAxis } : undefined)
+          : format === '3mf' && targetAsset
+          ? await saveGenerated3mf(targetAsset.id, `${name}.3mf`, heightMm, stlOptions)
           : targetAsset && !targetAsset.simulated
           ? await saveGeneratedGlb(targetAsset.id, `${name}.glb`)
           : await saveGlb(await viewportApi.current!.exportGlb(), `${name}.glb`);
