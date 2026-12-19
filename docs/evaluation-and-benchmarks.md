@@ -58,3 +58,13 @@ python backend/evaluate.py benchmark-report \
   --output backend/outputs/benchmark-report \
   --render-multiview
 ```
+
+## 5. Frozen Cross-Engine Promotion Protocol (`v1.3.0`)
+
+Before running any candidate engine against `triposr`, acceptance thresholds are pre-registered in [`backend/evaluation/benchmark-protocol-v1.json`](../backend/evaluation/benchmark-protocol-v1.json) (`sculpt-cross-engine-protocol-v1`, SHA-256 `f80d4e473cc568e80e7d1e888fb684a7655547f05d1ec02e86531b980b409512`) and enforced by [`backend/sculpt_eval/protocol.py`](../backend/sculpt_eval/protocol.py):
+
+- **Corpora:** Frozen 34-photo CC0 baseline (`sculpt-real-photos-v1`, SHA-256 `4c715370a3587525d810fa979fa1d4f7363ce411bd041a1891f75fc906e17580`) plus `sculpt-edge-cases-v1` with identical Sculpt masks supplied to every engine.
+- **Measurement rules:** Minimum `3` repeats per case (cold + warm), median/p95 latency, peak VRAM + RAM, failure rate, `3/3` cancellation process-tree kills, zero network during inference, SHA-256-pinned install/repair/remove, and Blender re-import (plus slicer check for print formats).
+- **Blind human gate:** Candidate must strictly beat `triposr` on median `overallUsefulness` (`>= 2` independent blind raters) in its target stratum without increasing failure rate.
+- **PBR gate:** `claimsPbr` stays `false` unless inspected GLB channels contain valid colour + `normal` + `roughness` + `metallic`.
+- **Current decisions:** See [engine-promotion-v1.3.md](engine-promotion-v1.3.md). Unrun GPU targets remain explicitly **Pending target hardware**.

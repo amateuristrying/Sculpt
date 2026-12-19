@@ -140,6 +140,15 @@ Python `TRELLIS.2` runtime:
   and macOS Metal remain `Experimental / unverified`. See
   [trellis.cpp evaluation report](trellis-cpp-evaluation.md).
 
+## Unpromoted spike & licence-blocked engines (`v1.3`)
+
+Experimental spike descriptors live outside `backend/engines/` (under `backend/engines/spikes/`) so they never enter the live desktop catalogue before passing the frozen promotion protocol ([engine-promotion-v1.3.md](engine-promotion-v1.3.md)):
+
+- **`triposg` (Experimental spike — hold):** MIT code/weights targeting 8–12 GB NVIDIA CUDA (`backend/triposg_worker.py`, per-engine venv `engines/triposg/venv`). Hard-bypasses `briaai/RMBG-1.4` by requiring Sculpt pre-masked RGBA inputs; outputs shape-only (`claimsPbr: false`). Pending physical 8–12 GB CUDA benchmark.
+- **`pixal3d` (Gated spike — blocked):** MIT cards, TRELLIS.2 O-Voxel backbone (`claimsPbr: false`). Adoption blocked pending auxiliary-licence audit (`DINOv3` mirror, `MoGe-2`, `rembg`, `nvdiffrast` NC, unpinned `utils3d`) and single-image subset hashing (full 46 GB HF repo mirror refused). See [pixal3d-licence-audit.md](pixal3d-licence-audit.md).
+- **TripoSR ONNX / DirectML (Hold):** Sculpt-owned export contract from MIT `stabilityai/TripoSR` (`5b521936`); rejects conflicting community re-exports and silent CPU fallback. Windows ARM64 blocked on missing upstream `win_arm64` `onnxruntime-directml` wheels. See [triposr-onnx-investigation.md](triposr-onnx-investigation.md).
+- **Licence-blocked / rejected (not listed, not recommended, not auto-downloadable):** SF3D (Stability US$1M-revenue clause + HF gate), Hunyuan3D-2.1/MLX (Tencent EU/UK/South Korea exclusion + >1M MAU clause), Step1X-3D (27–29 GB/152 s/albedo-only), OpenLRM/Zero123++/InstantMesh/CRM/LGM/Wonder3D (CC-BY-NC/nvdiffrast/pickle/stale), and hosted cloud APIs (Tripo/Meshy/Rodin — violate local-only policy).
+
 ## Upstream model download policy
 
 Model and weight metadata live on each engine descriptor under `modelDownload`
