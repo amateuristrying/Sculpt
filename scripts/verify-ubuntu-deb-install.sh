@@ -73,47 +73,88 @@ if [[ "$ICON_COUNT" -lt 1 ]]; then
   exit 1
 fi
 
-LIB_RESOURCE_WORKER="$(find /usr/lib -path '*/backend/worker.py' | head -n 1)"
+LIB_RESOURCE_WORKER="$(find /usr/lib/Sculpt /usr/lib -path '*/backend/worker.py' 2>/dev/null | head -n 1 || true)"
 if [[ -z "$LIB_RESOURCE_WORKER" ]]; then
   echo "Missing packaged backend/worker.py under /usr/lib" >&2
   exit 1
 fi
 
 SMOKE_TMP="$(mktemp -d)"
-trap 'rm -rf "$SMOKE_TMP"; cleanup' EXIT
+APP_PID=""
+stop_app() {
+  if [[ -n "$APP_PID" ]]; then
+    kill -TERM -- "-$APP_PID" >/dev/null 2>&1 || kill -TERM "$APP_PID" >/dev/null 2>&1 || true
+    for _ in $(seq 1 20); do
+      if ! kill -0 "$APP_PID" >/dev/null 2>&1; then
+        break
+      fi
+      sleep 0.1
+    done
+    kill -KILL -- "-$APP_PID" >/dev/null 2>&1 || kill -KILL "$APP_PID" >/dev/null 2>&1 || true
+    wait "$APP_PID" >/dev/null 2>&1 || true
+    APP_PID=""
+  fi
+}
+trap 'stop_app; rm -rf "$SMOKE_TMP"; cleanup' EXIT
 export XDG_DATA_HOME="$SMOKE_TMP/xdg-data"
 export SCULPT_LOG_DIR="$SMOKE_TMP/logs"
-mkdir -p "$XDG_DATA_HOME/com.sculpt.desktop/library"
+mkdir -p "$XDG_DATA_HOME/com.sculpt.desktop/library" "$SCULPT_LOG_DIR"
 printf '{"version":2,"sources":[],"jobs":[]}\n' > "$XDG_DATA_HOME/com.sculpt.desktop/library/library.json"
 
 LAUNCH_CMD=(/usr/bin/sculpt)
 if [[ -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ]]; then
   if command -v xvfb-run >/dev/null 2>&1; then
-    LAUNCH_CMD=(xvfb-run -a /usr/bin/sculpt)
+    LAUNCH_CMD=(xvfb-run -a -s "-screen 0 1440x940x24" /usr/bin/sculpt)
   else
     echo "No DISPLAY/WAYLAND_DISPLAY and xvfb-run is not installed; cannot run launch smoke check" >&2
     exit 1
   fi
 fi
 
-# In headless CI/VM Xvfb environments, disable WebKitGTK DMABUF if no GPU render node exists.
-WEBKIT_DISABLE_DMABUF_RENDERER="${WEBKIT_DISABLE_DMABUF_RENDERER:-1}" "${LAUNCH_CMD[@]}" >/dev/null 2>"$SMOKE_TMP/stderr.log" &
-APP_PID=$!
-sleep 3
-if ! kill -0 "$APP_PID" >/dev/null 2>&1; then
-  wait "$APP_PID" || LAUNCH_EXIT=$?
-  echo "Sculpt exited unexpectedly during launch smoke check (exit=${LAUNCH_EXIT:-0})" >&2
-  cat "$SMOKE_TMP/stderr.log" >&2 || true
-  exit 1
+# In headless CI/VM Xvfb environments, disable WebKitGTK DMABUF if no GPU render node exists,
+# and launch in a dedicated session so teardown terminates both xvfb-run and child processes.
+LAUNCH_ENV=(
+  "WEBKIT_DISABLE_DMABUF_RENDERER=${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
+  "NO_AT_BRIDGE=1"
+)
+if command -v setsid >/dev/null 2>&1; then
+  env "${LAUNCH_ENV[@]}" setsid "${LAUNCH_CMD[@]}" >/dev/null 2>"$SMOKE_TMP/stderr.log" &
+else
+  env "${LAUNCH_ENV[@]}" "${LAUNCH_CMD[@]}" >/dev/null 2>"$SMOKE_TMP/stderr.log" &
 fi
-
-kill -TERM "$APP_PID" >/dev/null 2>&1 || true
-wait "$APP_PID" >/dev/null 2>&1 || true
+APP_PID=$!
 
 LOG_FILE="$SCULPT_LOG_DIR/sculpt.log"
-if [[ ! -f "$LOG_FILE" ]] || ! grep -q "starting on linux" "$LOG_FILE"; then
+STARTED=0
+for _ in $(seq 1 80); do
+  if [[ -f "$LOG_FILE" ]] && grep -q "starting on linux" "$LOG_FILE"; then
+    STARTED=1
+    break
+  fi
+  if ! kill -0 "$APP_PID" >/dev/null 2>&1; then
+    wait "$APP_PID" || LAUNCH_EXIT=$?
+    APP_PID=""
+    echo "Sculpt exited unexpectedly during launch smoke check (exit=${LAUNCH_EXIT:-0})" >&2
+    cat "$SMOKE_TMP/stderr.log" >&2 || true
+    exit 1
+  fi
+  sleep 0.25
+done
+
+stop_app
+
+if [[ "$STARTED" != "1" ]]; then
   echo "Expected startup lifecycle entry in $LOG_FILE" >&2
-  cat "$LOG_FILE" >&2 || true
+  if [[ -f "$LOG_FILE" ]]; then
+    cat "$LOG_FILE" >&2 || true
+  else
+    echo "Log file was not created under $SCULPT_LOG_DIR" >&2
+    ls -la "$SCULPT_LOG_DIR" >&2 || true
+  fi
+  if [[ -s "$SMOKE_TMP/stderr.log" ]]; then
+    echo "--- stderr.log ---" >&2
+    cat "$SMOKE_TMP/stderr.log" >&2 || true
+  fi
   exit 1
 fi
 
