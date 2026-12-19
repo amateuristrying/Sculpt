@@ -6,12 +6,16 @@ export default function ReliefPanel({
   hasSource,
   busy,
   note,
+  hasPreview,
   onGenerateRelief,
+  onClearPreview,
 }: {
   hasSource: boolean
   busy: boolean
   note?: string | null
+  hasPreview?: boolean
   onGenerateRelief: (options: ReliefOptions) => void
+  onClearPreview?: () => void
 }) {
   const [shape, setShape] = useState<ReliefShape>('rectangular')
   const [depthMode, setDepthMode] = useState<ReliefDepthMode>('luminance')
@@ -111,6 +115,16 @@ export default function ReliefPanel({
         >
           {busy ? <LoaderCircle size={13} className="spin" /> : null} Generate relief preview
         </button>
+        {hasPreview && onClearPreview && (
+          <button
+            type="button"
+            className="text-button"
+            style={{ marginTop: 6 }}
+            onClick={onClearPreview}
+          >
+            Clear relief preview
+          </button>
+        )}
       </fieldset>
       {note && <p>{note}</p>}
     </section>

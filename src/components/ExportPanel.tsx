@@ -202,6 +202,24 @@ export default function ExportPanel({
         </>
       )}
 
+      {format === 'ply' && (
+        <>
+          <label className="field-label" htmlFor="export-ply-axis">
+            Up-axis handling
+          </label>
+          <select
+            id="export-ply-axis"
+            value={stlUpAxis}
+            disabled={busy}
+            onChange={(event) => setStlUpAxis(event.target.value as StlUpAxisMode)}
+          >
+            <option value="auto">Auto (from asset: {coordSystem} → Z-up)</option>
+            <option value="y_up_to_z_up">Convert Y-up → Z-up</option>
+            <option value="keep_z_up">Keep Z-up coordinates</option>
+          </select>
+        </>
+      )}
+
       {format === 'obj' && (
         <div className="export-unit-row">
           <div>
@@ -327,6 +345,10 @@ export default function ExportPanel({
         <span>
           {format === 'stl'
             ? 'STL contains geometry only (no colour, materials, or textures). Scaling does not repair holes, non-manifold edges, or disconnected parts; check the mesh in your slicer before printing.'
+            : format === '3mf'
+            ? 'Exports 3MF OPC/ZIP in millimetres, Z-up, with optional sRGB vertex colours via <m:colorgroup>. Verify wall thickness and slicing in your slicer before printing.'
+            : format === 'ply'
+            ? 'Exports binary little-endian PLY 1.0 with optional linear-to-sRGB vertex colours.'
             : format === 'obj'
             ? 'Exports Wavefront OBJ + MTL sidecar and extracted PNG texture maps with relative filenames. Vertex-colour-only meshes use the v x y z r g b extension.'
             : savedAsset
@@ -343,8 +365,10 @@ export default function ExportPanel({
             format,
             heightMm: parsedHeight,
             stlOptions:
-              format === 'stl'
+              format === 'stl' || format === '3mf'
                 ? { unit: stlUnit, upAxis: stlUpAxis }
+                : format === 'ply'
+                ? { upAxis: stlUpAxis }
                 : undefined,
             objOptions:
               format === 'obj'

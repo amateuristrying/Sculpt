@@ -9,8 +9,9 @@ import {
   Lightformer,
   OrbitControls,
 } from '@react-three/drei'
-import { MOUSE, TOUCH, type BufferGeometry, type Material, type MeshPhysicalMaterial } from 'three'
+import { MOUSE, TOUCH, type BufferGeometry, type Material, type MeshPhysicalMaterial, type PerspectiveCamera } from 'three'
 import type { ImportedAsset } from '../geometry/importedAsset'
+import type { ReviewCameraParams } from '../harness/types'
 import {
   createSculptureGeometry,
   createSculptureMaterial,
@@ -23,9 +24,12 @@ import {
 export type { AssetMetadata, GeometryQuality } from '../geometry/sculpture'
 export type ViewportMode = 'material' | 'wireframe' | 'points' | 'technical'
 
+export type ReviewViewPreset = 'front' | 'back' | 'left' | 'right' | 'top' | 'iso' | 'current'
+
 export interface ViewportApi {
   exportGlb: () => Promise<ArrayBuffer>
   capturePreview: () => string
+  captureReviewView: (preset?: ReviewViewPreset) => { dataUrl: string; camera: ReviewCameraParams }
 }
 
 export interface ViewportProps {
@@ -45,6 +49,15 @@ export interface ViewportProps {
 
 const CAMERA_POSITION: [number, number, number] = [4.2, 3.0, 7.3]
 const CAMERA_TARGET: [number, number, number] = [0, 1.6, 0]
+
+const REVIEW_PRESET_POSITIONS: Record<Exclude<ReviewViewPreset, 'current'>, [number, number, number]> = {
+  front: [0, 1.6, 7.8],
+  back: [0, 1.6, -7.8],
+  left: [-7.8, 1.6, 0],
+  right: [7.8, 1.6, 0],
+  top: [0.01, 9.2, 0.01],
+  iso: CAMERA_POSITION,
+}
 
 function Asset({ geometry, material, mode }: {
   geometry: BufferGeometry
@@ -108,6 +121,46 @@ function Scene({ geometry, material, ...props }: ViewportProps & {
       capturePreview: () => {
         gl.render(scene, camera)
         return gl.domElement.toDataURL('image/png')
+      },
+      captureReviewView: (preset: ReviewViewPreset = 'current') => {
+        const prevPos = camera.position.clone()
+        const prevUp = camera.up.clone()
+        const prevTarget = controls.current ? controls.current.target.clone() : null
+        try {
+          if (preset !== 'current') {
+            const [px, py, pz] = REVIEW_PRESET_POSITIONS[preset]
+            camera.position.set(px, py, pz)
+            camera.up.set(0, 1, 0)
+            camera.lookAt(...CAMERA_TARGET)
+            camera.updateMatrixWorld()
+          }
+          gl.render(scene, camera)
+          const dataUrl = gl.domElement.toDataURL('image/png')
+          const tgt = preset !== 'current' ? CAMERA_TARGET : prevTarget ? [prevTarget.x, prevTarget.y, prevTarget.z] as [number, number, number] : CAMERA_TARGET
+          const fov = 'fov' in camera ? (camera as PerspectiveCamera).fov : 35
+          return {
+            dataUrl,
+            camera: {
+              position: [camera.position.x, camera.position.y, camera.position.z],
+              target: tgt,
+              up: [camera.up.x, camera.up.y, camera.up.z],
+              fov,
+            },
+          }
+        } finally {
+          if (preset !== 'current') {
+            camera.position.copy(prevPos)
+            camera.up.copy(prevUp)
+            if (prevTarget && controls.current) {
+              controls.current.target.copy(prevTarget)
+              controls.current.update()
+            } else {
+              camera.lookAt(...CAMERA_TARGET)
+            }
+            camera.updateMatrixWorld()
+            gl.render(scene, camera)
+          }
+        }
       },
     })
   }, [geometry, props.materialColor, props.importedAsset, gl, scene, camera])

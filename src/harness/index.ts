@@ -682,7 +682,7 @@ export async function getLibraryInfo(): Promise<LibraryInfo> {
   if (!isTauri()) {
     return {
       libraryPath: 'Desktop application required for persistent local library',
-      schemaVersion: 3,
+      schemaVersion: 4,
       storage: { totalBytes: 0, sourcesBytes: 0, masksBytes: 0, jobsBytes: 0, metadataBytes: 0 },
       sourceCount: 0,
       jobCount: 0,
@@ -767,7 +767,7 @@ export async function previewDiagnosticBundle(partial?: Partial<DiagnosticBundle
     rawFiles.push(['engine-catalog.json', `${JSON.stringify(engines.map(e => ({ id: e.id, name: e.name, compatibility: e.compatibility, installState: e.installState })), null, 2)}\n`])
   }
   if (opts.includeLibrarySummary) {
-    rawFiles.push(['library-summary.json', `${JSON.stringify({ schemaVersion: 3, libraryStatus: 'preview', totalJobs: 0, sourceImagesIncluded: false, masksIncluded: false, promptsIncluded: false, meshesIncluded: false }, null, 2)}\n`])
+    rawFiles.push(['library-summary.json', `${JSON.stringify({ schemaVersion: 4, libraryStatus: 'preview', totalJobs: 0, sourceImagesIncluded: false, masksIncluded: false, promptsIncluded: false, meshesIncluded: false }, null, 2)}\n`])
   }
   if (opts.includeLogs) {
     rawFiles.push(['logs/sculpt.log', '[preview] [INFO] [shell] Browser preview session (native logs available in desktop app)\n'])

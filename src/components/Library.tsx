@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
   Archive,
@@ -10,21 +10,30 @@ import {
   FolderOpen,
   GitBranch,
   HardDrive,
+  Pencil,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
+  X,
 } from 'lucide-react'
-import type {
-  GenerationJob,
-  JobIntegrityItem,
-  LibraryBackupResult,
-  LibraryInfo,
-  LibraryIntegrityReport,
+import {
+  readJobThumbnail,
+  type GenerationJob,
+  type JobIntegrityItem,
+  type JobThumbnailData,
+  type LibraryBackupResult,
+  type LibraryInfo,
+  type LibraryIntegrityReport,
 } from '../harness'
 import { buildLibraryLineage, formatStorageBytes, getLineageFamily } from '../harness/libraryLineage'
 import { formatPromptTemplateSummary, formatWorkflowLabel } from '../harness/promptTemplates'
 
-type LibraryFilter = 'all' | 'refined' | 'interrupted'
+type LibraryFilter = 'all' | 'refined' | 'interrupted' | 'quarantined'
+
+function jobLabel(job: GenerationJob): string {
+  return job.displayName?.trim() || job.request.imageName
+}
 
 export default function Library({
   jobs,
@@ -39,6 +48,10 @@ export default function Library({
   onRefresh,
   onOpen,
   onExport,
+  onRename,
+  onDelete,
+  onQuarantine,
+  onRestoreQuarantine,
   onVerifyIntegrity,
   onBackup,
   onOpenFolder,
@@ -56,6 +69,10 @@ export default function Library({
   onRefresh: () => void
   onOpen: (job: GenerationJob) => void
   onExport?: (job: GenerationJob) => void
+  onRename?: (job: GenerationJob, displayName: string | null) => Promise<void> | void
+  onDelete?: (job: GenerationJob) => Promise<void> | void
+  onQuarantine?: (job: GenerationJob, reason: string) => Promise<void> | void
+  onRestoreQuarantine?: (job: GenerationJob) => Promise<void> | void
   onVerifyIntegrity?: () => void
   onBackup?: () => void
   onOpenFolder?: () => void
@@ -63,6 +80,46 @@ export default function Library({
 }) {
   const [filter, setFilter] = useState<LibraryFilter>('all')
   const [focusedRootId, setFocusedRootId] = useState<string | null>(null)
+  const [thumbnails, setThumbnails] = useState<Record<string, JobThumbnailData>>({})
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
+  const [quarantiningId, setQuarantiningId] = useState<string | null>(null)
+  const [quarantineReason, setQuarantineReason] = useState('Damaged or missing asset data')
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null)
+
+  const thumbKey = jobs
+    .filter((j) => !!j.thumbnail)
+    .map((j) => `${j.id}:${j.thumbnail!.sha256}:${j.artifactSha256 ?? ''}`)
+    .join('|')
+
+  useEffect(() => {
+    if (!isNativeDesktop) return
+    let cancelled = false
+    const withThumbs = jobs.filter((j) => !!j.thumbnail)
+    if (!withThumbs.length) return
+    void Promise.all(
+      withThumbs.map(async (job) => {
+        try {
+          const data = await readJobThumbnail(job.id)
+          return data ? ([job.id, data] as const) : null
+        } catch {
+          return null
+        }
+      }),
+    ).then((entries) => {
+      if (cancelled) return
+      const next: Record<string, JobThumbnailData> = {}
+      for (const entry of entries) {
+        if (entry) next[entry[0]] = entry[1]
+      }
+      setThumbnails(next)
+    })
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isNativeDesktop, thumbKey])
 
   const lineageMap = useMemo(() => buildLibraryLineage(jobs), [jobs])
   const integrityByJob = useMemo(() => {
@@ -74,6 +131,7 @@ export default function Library({
   }, [integrity])
 
   const interruptedCount = jobs.filter((j) => j.state === 'interrupted').length
+  const quarantinedCount = jobs.filter((j) => !!j.quarantine).length
   const refinedCount = jobs.filter((j) => {
     const node = lineageMap.get(j.id)
     return !!node && (node.versionNumber > 1 || node.childJobs.length > 0)
@@ -90,11 +148,59 @@ export default function Library({
       })
     } else if (filter === 'interrupted') {
       list = jobs.filter((j) => j.state === 'interrupted')
+    } else if (filter === 'quarantined') {
+      list = jobs.filter((j) => !!j.quarantine)
     }
     return list
   }, [jobs, focusedRootId, filter, lineageMap])
 
   const displayError = error || libraryInfo?.openError || null
+
+  const submitRename = async (job: GenerationJob) => {
+    if (!onRename) return
+    setActionBusyId(job.id)
+    try {
+      const trimmed = renameDraft.trim()
+      await onRename(job, trimmed.length > 0 ? trimmed : null)
+      setRenamingId(null)
+    } finally {
+      setActionBusyId(null)
+    }
+  }
+
+  const submitQuarantine = async (job: GenerationJob) => {
+    if (!onQuarantine) return
+    const reason = quarantineReason.trim()
+    if (!reason) return
+    setActionBusyId(job.id)
+    try {
+      await onQuarantine(job, reason)
+      setQuarantiningId(null)
+    } finally {
+      setActionBusyId(null)
+    }
+  }
+
+  const submitRestore = async (job: GenerationJob) => {
+    if (!onRestoreQuarantine) return
+    setActionBusyId(job.id)
+    try {
+      await onRestoreQuarantine(job)
+    } finally {
+      setActionBusyId(null)
+    }
+  }
+
+  const submitDelete = async (job: GenerationJob) => {
+    if (!onDelete) return
+    setActionBusyId(job.id)
+    try {
+      await onDelete(job)
+      setConfirmDeleteId(null)
+    } finally {
+      setActionBusyId(null)
+    }
+  }
 
   return (
     <>
@@ -119,7 +225,7 @@ export default function Library({
       <div className="library-heading">
         <span className="section-label">RECENT GENERATIONS</span>
         <div className="library-heading-actions">
-          {(refinedCount > 0 || interruptedCount > 0) && !focusedRootId && (
+          {(refinedCount > 0 || interruptedCount > 0 || quarantinedCount > 0) && !focusedRootId && (
             <div className="library-filter-pills" role="group" aria-label="Filter library versions">
               <button
                 type="button"
@@ -144,6 +250,15 @@ export default function Library({
                   onClick={() => setFilter('interrupted')}
                 >
                   Interrupted ({interruptedCount})
+                </button>
+              )}
+              {quarantinedCount > 0 && (
+                <button
+                  type="button"
+                  className={`task-pill ${filter === 'quarantined' ? 'selected' : ''}`}
+                  onClick={() => setFilter('quarantined')}
+                >
+                  Quarantined ({quarantinedCount})
                 </button>
               )}
             </div>
@@ -197,19 +312,44 @@ export default function Library({
           const jobIntegrity = integrityByJob.get(job.id)
           const isDamaged = jobIntegrity?.overallStatus === 'damaged'
           const isDegraded = jobIntegrity?.overallStatus === 'degraded'
+          const displayLabel = jobLabel(job)
+          const isRenamed = !!job.displayName?.trim() && job.displayName.trim() !== job.request.imageName
+          const isQuarantined = !!job.quarantine
+          const isBusyItem = busy || actionBusyId === job.id
+          const thumbData = thumbnails[job.id] ?? null
+          const thumbStale = thumbData?.stale || (
+            !!job.thumbnail &&
+            !!job.artifactSha256 &&
+            job.thumbnail.meshSha256 !== job.artifactSha256
+          )
           const canExportDirectly =
-            job.state === 'succeeded' && !!job.asset && !job.asset.simulated && !isDamaged && !!onExport
+            job.state === 'succeeded' && !!job.asset && !job.asset.simulated && !isDamaged && !isQuarantined && !!onExport
           const canOpenPrimary =
-            !busy &&
+            !isBusyItem &&
             job.state !== 'running' &&
             !isDamaged &&
             (!!job.asset || !!job.request.sourceId || !!originalPrompt || !!composedPrompt)
+          const canRename = !!onRename && job.state !== 'running'
+          const canQuarantine = !!onQuarantine && job.state !== 'running' && !isQuarantined
+          const canRestore = !!onRestoreQuarantine && isQuarantined
+          const canDelete = !!onDelete && job.state !== 'running' && !isQuarantined && !hasChildren
 
           return (
-            <div className={`library-job ${isDamaged ? 'damaged' : ''}`} key={job.id}>
-              <div>
+            <div className={`library-job ${isDamaged || isQuarantined ? 'damaged' : ''}`} key={job.id}>
+              {thumbData && (
+                <div className="library-job-thumb">
+                  <img src={thumbData.dataUrl} alt={`Thumbnail for ${displayLabel}`} />
+                  {thumbStale && (
+                    <span className="library-thumb-stale" title="Mesh hash changed since this thumbnail was captured">
+                      Stale
+                    </span>
+                  )}
+                </div>
+              )}
+              <div className="library-job-body">
                 <div className="library-job-title-row">
-                  <strong>{job.request.imageName}</strong>
+                  <strong>{displayLabel}</strong>
+                  {isRenamed && <span className="library-original-name">({job.request.imageName})</span>}
                   <span className="library-version-pill">
                     <GitBranch size={10} />
                     {hasParent
@@ -218,7 +358,12 @@ export default function Library({
                         ? `v1 · Base (${lineage!.childJobs.length} refined)`
                         : 'v1 · Base'}
                   </span>
-                  {jobIntegrity && jobIntegrity.overallStatus === 'ok' && (
+                  {isQuarantined && (
+                    <span className="install-pill warning">
+                      <ShieldAlert size={10} /> Quarantined
+                    </span>
+                  )}
+                  {jobIntegrity && jobIntegrity.overallStatus === 'ok' && !isQuarantined && (
                     <span className="install-pill ready">
                       <CheckCircle2 size={10} /> Verified
                     </span>
@@ -233,6 +378,9 @@ export default function Library({
                       <ShieldAlert size={10} /> Damaged / missing mesh
                     </span>
                   )}
+                  {!thumbData && job.thumbnail && thumbStale && (
+                    <span className="install-pill warning">Stale thumbnail</span>
+                  )}
                 </div>
 
                 <span>
@@ -243,6 +391,103 @@ export default function Library({
                     : ''}{' '}
                   · {new Date(job.createdAt).toLocaleString()}
                 </span>
+
+                {isQuarantined && job.quarantine && (
+                  <p className="library-quarantine-note">
+                    Quarantined ({new Date(job.quarantine.quarantinedAt).toLocaleDateString()}):{' '}
+                    {job.quarantine.reason} — files remain preserved on disk.
+                  </p>
+                )}
+
+                {renamingId === job.id && (
+                  <form
+                    className="library-inline-form"
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      void submitRename(job)
+                    }}
+                  >
+                    <input
+                      type="text"
+                      value={renameDraft}
+                      maxLength={120}
+                      disabled={isBusyItem}
+                      aria-label={`New name for ${displayLabel}`}
+                      placeholder={job.request.imageName}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                    />
+                    <button type="submit" className="secondary-button library-mini-btn" disabled={isBusyItem}>
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={isBusyItem}
+                      onClick={() => setRenamingId(null)}
+                    >
+                      <X size={12} /> Cancel
+                    </button>
+                  </form>
+                )}
+
+                {quarantiningId === job.id && (
+                  <form
+                    className="library-inline-form"
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      void submitQuarantine(job)
+                    }}
+                  >
+                    <input
+                      type="text"
+                      value={quarantineReason}
+                      maxLength={320}
+                      disabled={isBusyItem}
+                      aria-label={`Quarantine reason for ${displayLabel}`}
+                      placeholder="Reason for quarantine"
+                      onChange={(e) => setQuarantineReason(e.target.value)}
+                    />
+                    <button
+                      type="submit"
+                      className="secondary-button library-mini-btn"
+                      disabled={isBusyItem || !quarantineReason.trim()}
+                    >
+                      Quarantine
+                    </button>
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={isBusyItem}
+                      onClick={() => setQuarantiningId(null)}
+                    >
+                      Cancel
+                    </button>
+                  </form>
+                )}
+
+                {confirmDeleteId === job.id && (
+                  <div className="library-inline-form" role="alert">
+                    <span className="library-delete-warning">
+                      Delete <strong>{displayLabel}</strong> from disk?
+                    </span>
+                    <button
+                      type="button"
+                      className="secondary-button library-mini-btn library-danger-btn"
+                      disabled={isBusyItem}
+                      onClick={() => void submitDelete(job)}
+                    >
+                      Confirm delete
+                    </button>
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={isBusyItem}
+                      onClick={() => setConfirmDeleteId(null)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
 
                 {(job.request.sourceId || job.request.maskSha256 || hasParent || hasChildren) && (
                   <div className="library-lineage-meta">
@@ -256,7 +501,7 @@ export default function Library({
                       <button
                         type="button"
                         className="library-inline-link"
-                        disabled={busy}
+                        disabled={isBusyItem}
                         onClick={() => onOpen(lineage.parentJob!)}
                       >
                         Open parent v{Math.max(1, versionNumber - 1)}
@@ -298,25 +543,100 @@ export default function Library({
               </div>
 
               <div className="library-job-actions">
-                {canExportDirectly && (
+                <div className="library-job-primary-actions">
+                  {canExportDirectly && (
+                    <button
+                      type="button"
+                      className="secondary-button library-export-btn"
+                      disabled={isBusyItem}
+                      onClick={() => onExport(job)}
+                      aria-label={`Export ${displayLabel}`}
+                    >
+                      <Download size={12} /> Export
+                    </button>
+                  )}
                   <button
-                    type="button"
-                    className="secondary-button library-export-btn"
-                    disabled={busy}
-                    onClick={() => onExport(job)}
-                    aria-label={`Export ${job.request.imageName}`}
+                    className="text-button"
+                    disabled={!canOpenPrimary}
+                    onClick={() => onOpen(job)}
+                    aria-label={`${job.state === 'succeeded' ? 'Open' : 'Retry source'} ${displayLabel}`}
                   >
-                    <Download size={12} /> Export
+                    {job.state === 'succeeded' ? 'Open' : 'Retry source'} <ArrowRight size={12} />
                   </button>
+                </div>
+                {(canRename || canQuarantine || canRestore || onDelete) && (
+                  <div className="library-job-manage-actions">
+                    {canRename && (
+                      <button
+                        type="button"
+                        className="icon-button"
+                        disabled={isBusyItem}
+                        title="Rename asset"
+                        aria-label={`Rename ${displayLabel}`}
+                        onClick={() => {
+                          setQuarantiningId(null)
+                          setConfirmDeleteId(null)
+                          setRenameDraft(job.displayName?.trim() || job.request.imageName)
+                          setRenamingId(renamingId === job.id ? null : job.id)
+                        }}
+                      >
+                        <Pencil size={12} />
+                      </button>
+                    )}
+                    {canQuarantine && (
+                      <button
+                        type="button"
+                        className="icon-button"
+                        disabled={isBusyItem}
+                        title="Quarantine damaged record (keeps files on disk)"
+                        aria-label={`Quarantine ${displayLabel}`}
+                        onClick={() => {
+                          setRenamingId(null)
+                          setConfirmDeleteId(null)
+                          setQuarantineReason(
+                            isDamaged ? 'Damaged or missing mesh detected by integrity check' : 'Flagged for manual review',
+                          )
+                          setQuarantiningId(quarantiningId === job.id ? null : job.id)
+                        }}
+                      >
+                        <ShieldAlert size={12} />
+                      </button>
+                    )}
+                    {canRestore && (
+                      <button
+                        type="button"
+                        className="text-button"
+                        disabled={isBusyItem}
+                        aria-label={`Restore ${displayLabel} from quarantine`}
+                        onClick={() => void submitRestore(job)}
+                      >
+                        Restore
+                      </button>
+                    )}
+                    {onDelete && (
+                      <button
+                        type="button"
+                        className="icon-button"
+                        disabled={isBusyItem || !canDelete}
+                        title={
+                          isQuarantined
+                            ? 'Restore quarantined record before deleting'
+                            : hasChildren
+                              ? 'Delete child refinements first to preserve lineage'
+                              : 'Delete record'
+                        }
+                        aria-label={`Delete ${displayLabel}`}
+                        onClick={() => {
+                          setRenamingId(null)
+                          setQuarantiningId(null)
+                          setConfirmDeleteId(confirmDeleteId === job.id ? null : job.id)
+                        }}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    )}
+                  </div>
                 )}
-                <button
-                  className="text-button"
-                  disabled={!canOpenPrimary}
-                  onClick={() => onOpen(job)}
-                  aria-label={`${job.state === 'succeeded' ? 'Open' : 'Retry source'} ${job.request.imageName}`}
-                >
-                  {job.state === 'succeeded' ? 'Open' : 'Retry source'} <ArrowRight size={12} />
-                </button>
               </div>
             </div>
           )
@@ -413,6 +733,7 @@ export default function Library({
                   : integrity.degradedCount > 0
                     ? `${integrity.verifiedOkCount} verified · ${integrity.degradedCount} with missing source/mask/cache (meshes intact)`
                     : `All ${integrity.verifiedOkCount} saved assets and ${integrity.sources.filter((s) => s.status === 'ok').length} sources verified (SHA-256)`}
+                {integrity.quarantinedCount ? ` · ${integrity.quarantinedCount} quarantined` : ''}
               </strong>
               {integrity.warnings.length > 0 && (
                 <ul>

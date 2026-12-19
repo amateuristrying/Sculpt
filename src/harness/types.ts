@@ -688,6 +688,8 @@ export interface GenerationJob {
   updatedAt: string
   error?: string | null
   asset?: GeneratedAsset | null
+  artifactSha256?: string | null
+  artifactByteLength?: number | null
   displayName?: string | null
   thumbnail?: ThumbnailRecord | null
   quarantine?: QuarantineRecord | null
