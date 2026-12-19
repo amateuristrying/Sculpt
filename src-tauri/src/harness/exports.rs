@@ -2854,4 +2854,89 @@ mod tests {
         let (_, tmf_has_colors) = validate_3mf_bytes(&tmf_c).unwrap();
         assert!(tmf_has_colors);
     }
+
+    #[test]
+    #[ignore = "writes PLY/3MF fixtures to SCULPT_EXPORT_FIXTURE_DIR for external Blender validation"]
+    fn dump_ply_and_3mf_fixtures_for_blender() {
+        let dir =
+            std::env::var("SCULPT_EXPORT_FIXTURE_DIR").expect("set SCULPT_EXPORT_FIXTURE_DIR");
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let colored_glb = fixture(|scene| {
+            scene["materials"] = serde_json::json!([{
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [0.8, 0.2, 0.1, 1.0]
+                }
+            }]);
+            scene["meshes"][0]["primitives"][0]["material"] = serde_json::json!(0);
+        });
+        let ply = binary_ply(&colored_glb, Some(50.0), false).unwrap();
+        validate_binary_ply(&ply).unwrap();
+        std::fs::write(dir.join("colored.ply"), &ply).unwrap();
+
+        let tmf = build_3mf_bytes(
+            &colored_glb,
+            &StlExportOptions {
+                height: 50.0,
+                unit: StlScaleUnit::Mm,
+                up_axis: StlUpAxisMode::YUpToZUp,
+                source_coordinate_system: Some("glTF Y-up".into()),
+            },
+        )
+        .unwrap();
+        validate_3mf_bytes(&tmf).unwrap();
+        std::fs::write(dir.join("colored.3mf"), &tmf).unwrap();
+
+        let plain_glb = test_color_textured_glb();
+        let ply_plain = binary_ply(&plain_glb, Some(80.0), false).unwrap();
+        validate_binary_ply(&ply_plain).unwrap();
+        std::fs::write(dir.join("textured_source.ply"), &ply_plain).unwrap();
+
+        let tmf_plain = build_3mf_bytes(
+            &plain_glb,
+            &StlExportOptions {
+                height: 80.0,
+                unit: StlScaleUnit::Mm,
+                up_axis: StlUpAxisMode::YUpToZUp,
+                source_coordinate_system: Some("glTF Y-up".into()),
+            },
+        )
+        .unwrap();
+        validate_3mf_bytes(&tmf_plain).unwrap();
+        std::fs::write(dir.join("textured_source.3mf"), &tmf_plain).unwrap();
+
+        // Also validate a Relief mode GLB exported to 3MF (closed flat-back plaque).
+        let heights: Vec<f32> = (0..16 * 16)
+            .map(|i| ((i % 16) as f32 / 15.0) * 0.5 + ((i / 16) as f32 / 15.0) * 0.5)
+            .collect();
+        let built = super::super::relief::build_relief_glb_from_heightfield(
+            &heights,
+            16,
+            16,
+            &super::super::relief::ReliefOptions {
+                shape: super::super::relief::ReliefShape::Rectangular,
+                depth_mode: super::super::relief::ReliefDepthMode::Luminance,
+                model_id: None,
+                resolution: 16,
+                target_width_mm: 60.0,
+                base_thickness_mm: 2.0,
+                relief_depth_mm: 4.0,
+            },
+        )
+        .unwrap();
+        let relief_3mf = build_3mf_bytes(
+            &built.glb_bytes,
+            &StlExportOptions {
+                height: 6.0,
+                unit: StlScaleUnit::Mm,
+                up_axis: StlUpAxisMode::YUpToZUp,
+                source_coordinate_system: Some("glTF Y-up".into()),
+            },
+        )
+        .unwrap();
+        validate_3mf_bytes(&relief_3mf).unwrap();
+        std::fs::write(dir.join("relief.3mf"), &relief_3mf).unwrap();
+        std::fs::write(dir.join("relief.glb"), &built.glb_bytes).unwrap();
+    }
 }

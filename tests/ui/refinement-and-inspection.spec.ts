@@ -134,7 +134,7 @@ test.describe('Mesh refinement, textures, and health inspection', () => {
     await page.getByLabel('Smoothing iterations').fill('4')
     await page.getByLabel('Remove tiny fragments').check()
     await page.getByLabel('Target faces').selectOption('5000')
-    await page.locator('.refine-transform-details summary').click()
+    await page.locator('.refine-transform-details summary', { hasText: 'Scale, orientation & normals' }).click()
     await page.getByLabel(/Scale multiplier/).fill('2')
     await page.getByLabel('Up-axis orientation').selectOption('y_to_z')
     await page.getByLabel('Rotate Y (°)').fill('90')

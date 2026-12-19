@@ -1232,7 +1232,7 @@ describe('versioned library lineage, integrity, and backup bridge', () => {
     const { getLibraryInfo, verifyLibraryIntegrity, openLibraryFolder, backupLibrary } = await import('../harness')
 
     const browserInfo = await getLibraryInfo()
-    expect(browserInfo.schemaVersion).toBe(3)
+    expect(browserInfo.schemaVersion).toBe(4)
     await expect(verifyLibraryIntegrity()).rejects.toThrow(/desktop/)
     await expect(openLibraryFolder()).rejects.toThrow(/desktop/)
     await expect(backupLibrary()).rejects.toThrow(/desktop/)

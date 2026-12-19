@@ -443,6 +443,57 @@ export async function nativeBridge(page: Page, installed: boolean) {
           if (!saved.jobs.some((job: any) => job.id === args.assetId)) throw new Error('Asset unavailable')
           return host.__sculptTest.cancelExport ? null : '/test/export.stl'
         }
+        case 'save_generated_ply': {
+          if (!saved.jobs.some((job: any) => job.id === args.assetId)) throw new Error('Asset unavailable')
+          return host.__sculptTest.cancelExport ? null : '/test/export.ply'
+        }
+        case 'save_generated_3mf': {
+          if (!saved.jobs.some((job: any) => job.id === args.assetId)) throw new Error('Asset unavailable')
+          return host.__sculptTest.cancelExport ? null : '/test/export.3mf'
+        }
+        case 'rename_library_job': {
+          const job = saved.jobs.find((j: any) => j.id === args.jobId)
+          if (!job) throw new Error('Unknown generation job')
+          job.displayName = args.displayName || null
+          return job
+        }
+        case 'quarantine_library_job': {
+          const job = saved.jobs.find((j: any) => j.id === args.jobId)
+          if (!job) throw new Error('Unknown generation job')
+          job.quarantine = { reason: args.reason, quarantinedAt: new Date().toISOString(), previousState: job.state }
+          return job
+        }
+        case 'restore_quarantined_job': {
+          const job = saved.jobs.find((j: any) => j.id === args.jobId)
+          if (!job) throw new Error('Unknown generation job')
+          job.quarantine = null
+          return job
+        }
+        case 'delete_library_job': {
+          const idx = saved.jobs.findIndex((j: any) => j.id === args.jobId)
+          if (idx === -1) throw new Error('Unknown generation job')
+          if (saved.jobs[idx].quarantine) throw new Error('Quarantined records are protected from deletion.')
+          saved.jobs.splice(idx, 1)
+          return null
+        }
+        case 'read_job_thumbnail':
+        case 'save_job_thumbnail':
+          return null
+        case 'read_asset_review':
+          return {
+            schemaVersion: 1,
+            assetId: args.assetId,
+            meshSha256: 'a'.repeat(64),
+            recordedMeshSha256: null,
+            overallStatus: 'pending',
+            staleReason: null,
+            checklist: [
+              { id: 'silhouette', label: 'Primary silhouette matches the source image', required: true, status: 'pending', notes: '' },
+            ],
+            captures: [],
+            approval: null,
+            updatedAt: new Date().toISOString(),
+          }
         case 'save_glb': host.__sculptTest.exported = args.bytes; return '/test/export.glb'
         case 'get_library_info': {
           const succeededCount = saved.jobs.filter((j: any) => j.state === 'succeeded').length
