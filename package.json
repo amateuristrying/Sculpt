@@ -24,6 +24,8 @@
     "desktop:verify:linux-x64": "node scripts/verify-linux-bundle.mjs --target x86_64-unknown-linux-gnu --expected-arch x64",
     "ci:hygiene": "node scripts/verify-ci-hygiene.mjs --check-repo",
     "sbom:generate": "node scripts/generate-sbom.mjs",
+    "artifacts:verify": "node scripts/verify-release-artifacts.mjs",
+    "evidence:verify": "node scripts/verify-target-evidence.mjs",
     "test": "vitest run",
     "test:ui": "playwright test",
     "backend:setup": "node scripts/run-python.mjs system backend/setup_runtime.py",

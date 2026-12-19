@@ -18,7 +18,7 @@ Sculpt separates **Desktop App Shell** validation from **Local AI Inference** va
 
 ## 2. Signing, Checksums & Supply-Chain Verification
 
-- **SHA-256 Checksums:** CI generates `SHA256SUMS.txt` for every candidate package alongside an offline CycloneDX 1.5 SBOM (`npm run sbom:generate`).
+- **SHA-256 Checksums:** CI generates `SHA256SUMS.txt` for every candidate package alongside an offline CycloneDX 1.5 SBOM (`npm run sbom:generate`), and verifies both via `npm run artifacts:verify` (`scripts/verify-release-artifacts.mjs`). Repeatable per-target evidence scripts are documented in [Target validation & artifact verification harness](target-validation-harness.md).
 - **Signing & Notarization:** macOS builds currently use ad-hoc signing (`-`); Developer ID signing and Apple notarization are manual release steps performed by the human maintainer on macOS before public distribution. Windows NSIS installers are per-user (`installMode: "currentUser"`) and unsigned unless signed manually by the release maintainer.
 - **No Automatic CI Publishing:** GitHub Actions (`.github/workflows/ci.yml`) runs with read-only `contents: read` permissions and `HF_HUB_OFFLINE=1` / `TRANSFORMERS_OFFLINE=1`, retaining candidate artifacts for 14 days for human review only.
 - **Licenses:** Sculpt application code is MIT-licensed ([`LICENSE`](../LICENSE)). Third-party model weights, Python/Rust/npm packages, and optional engine dependencies retain their upstream licenses; see [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) and [`docs/security-and-licensing.md`](security-and-licensing.md).
