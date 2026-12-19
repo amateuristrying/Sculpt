@@ -1,10 +1,12 @@
 # Export Formats, Material Truth, and Downstream Validation
 
-Sculpt exports verified local library assets into three v1 interchange formats directly from Rust (`src-tauri/src/harness/exports.rs`), without requiring an active AI inference runtime:
+Sculpt exports verified local library assets into five interchange formats directly from Rust (`src-tauri/src/harness/exports.rs`), without requiring an active AI inference runtime:
 
 1. **GLB (`*.glb`)** — Primary binary glTF 2.0 interchange format.
 2. **OBJ + MTL + Textures (`*.obj` + `*.mtl` + `*.png`)** — Wavefront mesh with material sidecars and extracted PNG maps.
 3. **STL (`*.stl`)** — Geometry-only binary STL for 3D printing and CAD workflows.
+4. **PLY (`*.ply`)** — Binary little-endian PLY 1.0 with optional linear-to-sRGB vertex colours.
+5. **3MF (`*.3mf`)** — OPC/ZIP 3D Manufacturing Format with `unit="millimeter"`, Z-up bed placement, and optional sRGB `<m:colorgroup>` vertex colours.
 
 ---
 
@@ -52,9 +54,18 @@ See [Native STL export](stl-export.md) for binary STL format invariants:
 
 ---
 
-## 4. Downstream Application Validation
+## 4. Binary PLY and 3MF
+
+- **PLY (`binary_ply` / `save_generated_ply`):** Exports binary little-endian PLY 1.0 with optional `red`/`green`/`blue` uchar vertex colours converted from linear `COLOR_0` / `baseColorFactor` to sRGB. Supports `Auto`, `Convert Y-up → Z-up`, and `Keep Z-up` axis handling. Textured-only GLBs without vertex colours export geometry only (UV-mapped PNG textures are not embedded in PLY).
+- **3MF (`build_3mf_bytes` / `save_generated_3mf`):** Exports a standards-compliant OPC/ZIP archive (`[Content_Types].xml`, `_rels/.rels`, `3D/3dmodel.model`) using `unit="millimeter"`, Z-up orientation, bed placement at `Z = 0`, and optional `<m:colorgroup>` sRGB colours (`#RRGGBBFF`). Supports `mm`, `cm`, and `in` input height units (converted to mm) and `Auto` / `Y-up → Z-up` / `Keep Z-up` axis modes. Reuses Sculpt's zero-dependency ZIP writer (`diagnostics::build_zip_bytes`).
+- **Relief GLB/3MF note:** Relief mode generates closed, flat-back `glTF Y-up` meshes (millimetre-scale coordinates) suitable for GLB preview, STL, and 3MF export. Use `Auto` or `Y-up → Z-up` when exporting a relief GLB to STL/3MF so the flat back rests on `Z = 0`, and set object height to total plaque thickness (`base + relief`, e.g., `6 mm` for a `2 mm` base + `4 mm` relief).
+
+---
+
+## 5. Downstream Application Validation
 
 | Tool | Version / Host | Verified Formats & Checks | Status |
 |---|---|---|---|
-| **Blender** | **5.2.0 LTS** (Windows 11 ARM64) | Headless `bpy.ops.import_scene.gltf` (`color_only.glb`, `full_pbr.glb`), `bpy.ops.wm.obj_import` (`Sculpt — Color Study.obj` with spaces/em-dash + `.mtl` + `.png`, `full_pbr.obj` + `.mtl` + 4 split PBR PNGs resolving to Principled BSDF `Base Color`, `Roughness`, `Metallic`, and `Normal Map`), and `bpy.ops.wm.stl_import` (`Y-up → Z-up` 100 mm & `Keep Z-up` 12 cm → 120 mm, `Z = 0` base, 0 materials) | **Passed** |
-| **External 3D-print slicer CLI** (PrusaSlicer / OrcaSlicer / Cura) | Not installed on Windows ARM64 dev host | Direct slicer CLI import/slice validation | **Pending** (verify STL in your slicer before printing) |
+| **Blender** | **5.2.0 LTS** (Windows 11 ARM64) | Headless `bpy.ops.import_scene.gltf` (`color_only.glb`, `full_pbr.glb`, `relief.glb` 512 verts / 1020 polys, 60×60×6 mm, `Z = 0`), `bpy.ops.wm.obj_import` (`Sculpt — Color Study.obj` with spaces/em-dash + `.mtl` + `.png`, `full_pbr.obj` + `.mtl` + 4 split PBR PNGs resolving to Principled BSDF `Base Color`, `Roughness`, `Metallic`, and `Normal Map`), `bpy.ops.wm.stl_import` (`Y-up → Z-up` 100 mm & `Keep Z-up` 12 cm → 120 mm, `Z = 0` base, 0 materials), and `bpy.ops.wm.ply_import` (`colored.ply` 50×50 mm `z_min=0.0` with `Col` `FLOAT_COLOR` `(0.799, 0.202, 0.1, 1.0)` matching linear `[0.8, 0.2, 0.1]`; `textured_source.ply` 40×80 mm `z_min=0.0`) | **Passed** |
+| **3MF OPC/ZIP structural validator** | Python `zipfile` + `xml.etree.ElementTree` (Windows 11 ARM64) | Verified `colored.3mf`, `textured_source.3mf`, and `relief.3mf` ZIP integrity (`testzip() is None`), required OPC parts (`[Content_Types].xml`, `_rels/.rels`, `3D/3dmodel.model`), `unit="millimeter"`, valid triangle indices, Z-up bed bounds, and `#E77C59FF` sRGB `<m:colorgroup>`. Note: Blender 5.2.0 LTS does not ship a built-in 3MF importer (`bpy.ops.wm.threemf_import` unavailable). | **Passed (structural); Blender 3MF add-on N/A** |
+| **External 3D-print slicer CLI** (PrusaSlicer / OrcaSlicer / Cura) | Not installed on Windows ARM64 dev host | Direct slicer CLI import/slice validation for STL and 3MF | **Pending** (verify STL/3MF in your slicer before printing) |

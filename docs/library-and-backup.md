@@ -20,9 +20,10 @@ You can also view the exact resolved path, copy it, or open the folder directly 
 
 ```text
 library/
-├── library.json                  # Versioned library index (current schema v3)
+├── library.json                  # Versioned library index (current schema v4)
 ├── library.v1.bak.json           # Automatic pre-migration snapshot (when upgraded from v1)
 ├── library.v2.bak.json           # Automatic pre-migration snapshot (when upgraded from v2)
+├── library.v3.bak.json           # Automatic pre-migration snapshot (when upgraded from v3)
 ├── .library.lock                 # Process lock file (do not copy into backups)
 ├── sources/
 │   └── <source-uuid>.<ext>       # Exact original PNG/JPG/WEBP bytes (SHA-256 verified)
@@ -36,10 +37,13 @@ library/
         ├── mesh.glb              # Validated glTF 2.0 binary asset
         ├── manifest.json         # Engine-independent AssetManifest (schema v1)
         ├── metrics.json          # Recorded device, timing, and mesh-health metrics
+        ├── thumbnail.png         # Optional mesh-SHA-256-bound PNG thumbnail
+        ├── review.json           # Optional hash-bound visual-review checklist & approvals
+        ├── review-captures/      # Optional fixed-camera PNG captures bound to mesh SHA-256
         └── scene-cache.npz       # Optional TripoSR cached scene for re-extraction
 ```
 
-Inference runtimes and downloaded model weights live separately in the `runtime/` directory (`.sculpt-runtime/` in dev builds or `SCULPT_RUNTIME_DIR`). Uninstalling, repairing, or clearing the download cache of an AI engine **never** deletes your library, and saved assets remain reopenable and exportable to **GLB**, **OBJ + MTL + textures**, and **STL** without any AI runtime installed.
+Inference runtimes and downloaded model weights live separately in the `runtime/` directory (`.sculpt-runtime/` in dev builds or `SCULPT_RUNTIME_DIR`). Uninstalling, repairing, or clearing the download cache of an AI engine **never** deletes your library, and saved assets remain reopenable and exportable to **GLB**, **OBJ + MTL + textures**, **PLY**, **3MF**, and **STL** without any AI runtime installed.
 
 ---
 
@@ -50,16 +54,22 @@ Inference runtimes and downloaded model weights live separately in the `runtime/
 - **In-app navigation:**
   - In **Local library**, versions show lineage badges (`v1 · Base`, `v2 · Refined from v1`), source/mask fingerprints, **Open parent**, and **View lineage** filtering.
   - In **ASSET DETAILS**, any open asset belonging to a multi-version lineage chain displays direct **Open parent** / **Open child** buttons.
-  - Completed desktop assets can also be exported directly from **Local library** (**Export** → **GLB / OBJ / STL**) without replacing your active viewport scene.
+  - Completed desktop assets can also be exported directly from **Local library** (**Export** → **GLB / OBJ / STL / PLY / 3MF**) without replacing your active viewport scene.
+  - **Rename, thumbnails, quarantine & delete (schema v4):**
+    - Records support editable `displayName` values without renaming or breaking source files on disk.
+    - Saved PNG thumbnails (`thumbnail.png`) record `meshSha256`; if the mesh hash no longer matches, the library displays a **Stale** badge rather than silently showing outdated artwork.
+    - Damaged or suspicious records can be **quarantined** with a reason and restored later. Quarantining never deletes files from disk and blocks accidental deletion until restored.
+    - **Delete** requires explicit inline confirmation and blocks removal of running jobs, quarantined records, and parent versions that still have child refinements.
 
 ---
 
 ## 3. Schema versioning and upgrades
 
-`library.json` uses explicit schema versioning (currently **v3**):
+`library.json` uses explicit schema versioning (currently **v4**):
 
-- **v1 → v3:** Removes obsolete legacy entitlement/trial fields while preserving all sources, masks, generated meshes, and parent/child refinement chains.
-- **v2 → v3:** Upgrades the snapshot version and backfills missing `jobs/<id>/manifest.json` files for completed legacy assets whose `mesh.glb` passes verification, preserving full lineage and prompt/parameter history.
+- **v1 → v4:** Removes obsolete legacy entitlement/trial fields while preserving all sources, masks, generated meshes, and parent/child refinement chains.
+- **v2 → v4:** Upgrades the snapshot version and backfills missing `jobs/<id>/manifest.json` files for completed legacy assets whose `mesh.glb` passes verification, preserving full lineage and prompt/parameter history.
+- **v3 → v4:** Adds optional `displayName`, mesh-SHA-256-bound `thumbnail`, and non-destructive `quarantine` fields with zero loss of existing records.
 - **Pre-migration backups:** Before writing an upgraded `library.json`, Sculpt atomically writes `library.v<old>.bak.json` alongside `library.json` if one does not already exist.
 - **Fail-closed safety:** Damaged JSON or unknown future library versions fail closed without resetting or truncating `library.json`.
 

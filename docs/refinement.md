@@ -13,6 +13,12 @@ own manifest and lineage in your local library.
   - **Face reduction / decimation** (`256–250,000` target faces) via quadric error metric (QEM) edge collapse with fold-over, UV-seam, and manifold link-condition guards; works in both vertex-color and baked-texture modes.
   - **Scale, orientation & up-axis correction:** uniform scale multiplier (`0.01×–100×`), `Z-up ↔ glTF Y-up` conversion, Euler X/Y/Z rotation, and optional centering on `Y=0`.
   - **Normals & degenerate face cleanup:** removes zero-area / collapsed triangles, unifies winding across 2-face manifold edges, flips closed shells with negative signed volume outward, and recomputes area-weighted unit vertex normals.
+  - **Print-preparation toolbelt (previewable to child version):**
+    - **Fill boundary holes** (closes small manifold boundary loops up to 128 vertices; skips oversized/complex loops and reports filled/skipped counts).
+    - **Flat base cut** (flattens the bottom fraction `0.01–0.40` onto a level plane for bed contact).
+    - **Voxel remesh** (`16–64` grid resolution; builds a closed watertight occupancy shell with explicit UV/detail-loss warnings).
+    - **Wall thickness at print size** (Möller–Trumbore ray-cast report at the selected print height in mm; stays explicitly **Unknown** on open or oversized meshes).
+- **Local bas-relief & lithophane mode:** generates closed, flat-back GLB relief plaques (`rectangular`, `circular`, `oval`, `lithophane`) directly from a saved source image using offline luminance heightfields by default. Neural depth mode enforces an Apache-2.0 allowlist permitting only `depth-anything/Depth-Anything-V2-Small-hf` (unbundled; Base/Large CC-BY-NC checkpoints are refused).
 - **TripoSR cached-scene extraction (when `scene-cache.npz` is present):**
   - **Extraction resolution** (`96`–`256`), **surface density** (`10`–`40`), and **1K/2K color baking** reuse the saved `~2 MB` float32 neural scene archive without rerunning image inference.
   - Texture baking projects color from the saved scene onto UVs and does not repair open boundaries, holes, or non-manifold edges.
