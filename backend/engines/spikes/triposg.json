@@ -1,0 +1,108 @@
+{
+  "schemaVersion": 1,
+  "id": "triposg",
+  "name": "TripoSG (Spike)",
+  "description": "1.5B rectified-flow DiT + SDF VAE shape-only image-to-3D reconstruction candidate targeting 8-12 GB consumer NVIDIA CUDA GPUs (Experimental spike — not promoted into the default catalogue until physical CUDA benchmark passes).",
+  "publisher": "VAST AI Research",
+  "upstreamUrl": "https://github.com/VAST-AI-Research/TripoSG",
+  "licenseIdentifier": "MIT",
+  "engineRevision": null,
+  "runtimeSpecPath": "backend/triposg-runtime-spec.json",
+  "adapter": null,
+  "implemented": false,
+  "spikeOnly": true,
+  "nativeHardwareRequired": true,
+  "supportedInputs": [
+    "single_image"
+  ],
+  "promptCapabilities": {
+    "workflows": [
+      "image_only"
+    ],
+    "supportsPromptConditioning": false,
+    "supportsTextOnly": false,
+    "supportsMultiStage": false,
+    "textToImageTo3dExperimental": false,
+    "localTemplatesSupported": false
+  },
+  "materialCapabilities": {
+    "channels": [
+      "vertex_color"
+    ],
+    "claimsPbr": false
+  },
+  "resourceThresholds": {
+    "ramMinGb": 16.0,
+    "ramRecommendedGb": 32.0,
+    "vramMinGb": 8.0,
+    "vramRecommendedGb": 12.0,
+    "workingRamGb": 10.0,
+    "minimumAvailableRamGb": 8.0,
+    "diskDownloadBytes": 7950000000,
+    "installedFootprintBytes": 14000000000
+  },
+  "modelDownload": {
+    "optIn": true,
+    "upstreamHost": "huggingface.co",
+    "upstreamRepository": "VAST-AI/TripoSG",
+    "modelRevision": null,
+    "weightDownloadBytes": 7950000000,
+    "weightLicenseIdentifier": "MIT",
+    "licenseNotes": "TripoSG code and weights are MIT-licensed; DINOv2 and diffusers-derived components are Apache-2.0. Upstream quick-start pulls briaai/RMBG-1.4 (non-commercial, BRIA commercial agreement required) — Sculpt's worker hard-refuses RMBG-1.4 and requires Sculpt pre-masked RGBA inputs. Exact commit/weight SHA-256 pins must be locked during the physical CUDA spike before catalogue promotion.",
+    "artifacts": []
+  },
+  "capabilities": {
+    "progressReporting": true,
+    "cancellation": true,
+    "refinement": false,
+    "supportedOutputFormats": [
+      "glb",
+      "obj",
+      "stl"
+    ]
+  },
+  "targets": [
+    {
+      "platform": "windows",
+      "architecture": "x86_64",
+      "computeBackend": "CUDA",
+      "device": "cuda",
+      "minimumRamGb": 16.0,
+      "recommendedRamGb": 32.0,
+      "minimumVramGb": 8.0,
+      "requiresAppleSilicon": false,
+      "validated": false,
+      "validationStatus": "experimental"
+    },
+    {
+      "platform": "linux",
+      "architecture": "x86_64",
+      "computeBackend": "CUDA",
+      "device": "cuda",
+      "minimumRamGb": 16.0,
+      "recommendedRamGb": 32.0,
+      "minimumVramGb": 8.0,
+      "requiresAppleSilicon": false,
+      "validated": false,
+      "validationStatus": "experimental"
+    },
+    {
+      "platform": "any",
+      "architecture": "any",
+      "computeBackend": "CPU",
+      "device": "cpu",
+      "minimumRamGb": null,
+      "requiresAppleSilicon": false,
+      "validated": false,
+      "validationStatus": "unsupported"
+    }
+  ],
+  "knownLimits": [
+    "Experimental spike descriptor only; not listed in the default desktop catalogue until physical 8-12 GB CUDA benchmark passes the frozen v1.3.0 protocol.",
+    "Shape-only output (no native texture/PBR stage documented). Labelled untextured/shape-only unless paired with Sculpt's texture bake; claimsPbr is strictly false.",
+    "Hard-bypasses briaai/RMBG-1.4 (non-commercial) by requiring pre-masked RGBA PNGs supplied by Sculpt.",
+    "Exact upstream git commit and safetensors SHA-256 hashes must be pinned during the Linux/Windows CUDA spike prior to opt-in installation.",
+    "MPS and CPU support are unproven and therefore unsupported/unclaimed."
+  ],
+  "notes": "Tier-1 consumer-CUDA (8-12 GB VRAM) spike candidate filling the geometry-quality gap between TripoSR and 24 GB TRELLIS.2."
+}

@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "engine": "TripoSG",
+  "engineId": "triposg",
+  "status": "experimental_spike",
+  "sourceRepository": "VAST-AI-Research/TripoSG",
+  "sourceUrl": "https://github.com/VAST-AI-Research/TripoSG",
+  "sourceLicense": "MIT",
+  "modelRepository": "VAST-AI/TripoSG",
+  "modelLicense": "MIT",
+  "perEngineVenv": "engines/triposg/venv",
+  "targetPlatform": "cuda-8gb-plus",
+  "minimumVramGb": 8.0,
+  "recommendedVramGb": 12.0,
+  "minimumRamGb": 16.0,
+  "forbiddenAuxiliaryModels": [
+    "briaai/RMBG-1.4",
+    "briaai/RMBG-2.0"
+  ],
+  "auxiliaryPolicy": {
+    "rmbgBypassRequired": true,
+    "reason": "briaai/RMBG-1.4 carries a non-commercial source-available licence requiring a separate BRIA commercial agreement. Sculpt supplies its own pre-masked RGBA image instead.",
+    "dinov2License": "Apache-2.0",
+    "diffusersDerivedLicense": "Apache-2.0"
+  },
+  "requiredOperators": [
+    "torch",
+    "diffusers",
+    "transformers",
+    "trimesh",
+    "triposg"
+  ],
+  "qualities": [
+    {
+      "id": "draft",
+      "numInferenceSteps": 25,
+      "targetFaces": 50000,
+      "estimatedVramGb": 8.0,
+      "estimatedMemoryGb": 8.0
+    },
+    {
+      "id": "balanced",
+      "numInferenceSteps": 50,
+      "targetFaces": 120000,
+      "estimatedVramGb": 10.0,
+      "estimatedMemoryGb": 10.0
+    },
+    {
+      "id": "high",
+      "numInferenceSteps": 50,
+      "targetFaces": 250000,
+      "estimatedVramGb": 12.0,
+      "estimatedMemoryGb": 12.0
+    }
+  ]
+}

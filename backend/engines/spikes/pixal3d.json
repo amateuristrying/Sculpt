@@ -1,0 +1,105 @@
+{
+  "schemaVersion": 1,
+  "id": "pixal3d",
+  "name": "Pixal3D (Gated Spike)",
+  "description": "Pixel-aligned single-image 3D reconstruction built on the TRELLIS.2 O-Voxel backbone (--low_vram 1024 ~10-12 GB VRAM claimed, standard ~18 GB). Held/blocked pending auxiliary-licence audit resolution and pinned single-image subset hashes.",
+  "publisher": "TencentARC / Tsinghua",
+  "upstreamUrl": "https://github.com/TencentARC/Pixal3D",
+  "licenseIdentifier": "MIT",
+  "engineRevision": null,
+  "runtimeSpecPath": null,
+  "adapter": null,
+  "implemented": false,
+  "spikeOnly": true,
+  "adoptionBlocked": true,
+  "nativeHardwareRequired": true,
+  "supportedInputs": [
+    "single_image"
+  ],
+  "promptCapabilities": {
+    "workflows": [
+      "image_only"
+    ],
+    "supportsPromptConditioning": false,
+    "supportsTextOnly": false,
+    "supportsMultiStage": false,
+    "textToImageTo3dExperimental": false,
+    "localTemplatesSupported": false
+  },
+  "materialCapabilities": {
+    "channels": [
+      "diffuse_color",
+      "roughness",
+      "metallic"
+    ],
+    "claimsPbr": false
+  },
+  "resourceThresholds": {
+    "ramMinGb": 32.0,
+    "ramRecommendedGb": 64.0,
+    "vramMinGb": 12.0,
+    "vramRecommendedGb": 24.0,
+    "workingRamGb": 16.0,
+    "minimumAvailableRamGb": 12.0,
+    "diskDownloadBytes": null,
+    "installedFootprintBytes": null
+  },
+  "modelDownload": {
+    "optIn": true,
+    "upstreamHost": "huggingface.co",
+    "upstreamRepository": "TencentARC/Pixal3D",
+    "modelRevision": null,
+    "weightDownloadBytes": null,
+    "weightLicenseIdentifier": "MIT (aux audit unresolved)",
+    "licenseNotes": "BLOCKED ON AUX AUDIT: Repo LICENSE/card declare MIT, but inference.py loads camenduru/dinov3-vitl16-pretrain-lvd1689m (Meta DINOv3 License omitted from NOTICE), Ruicheng/moge-2-vitl (unknown terms), unspecified rembg weights, and nvdiffrast (non-commercial NVIDIA Source Code License) via the TRELLIS.2 environment. Total HF repo is ~46 GB (single+multi-view); whole-repo mirroring is forbidden.",
+    "subsetPolicy": {
+      "singleImageOnly": true,
+      "refuseWholeRepoMirror": true,
+      "fullRepoApproxBytes": 46000000000,
+      "maxSubsetBytes": 20000000000,
+      "requiredPinsStatus": "pending_audit_clearance"
+    },
+    "artifacts": []
+  },
+  "capabilities": {
+    "progressReporting": true,
+    "cancellation": true,
+    "refinement": false,
+    "supportedOutputFormats": [
+      "glb",
+      "obj",
+      "stl"
+    ]
+  },
+  "targets": [
+    {
+      "platform": "linux",
+      "architecture": "x86_64",
+      "computeBackend": "CUDA",
+      "device": "cuda",
+      "minimumRamGb": 32.0,
+      "recommendedRamGb": 64.0,
+      "minimumVramGb": 12.0,
+      "requiresAppleSilicon": false,
+      "validated": false,
+      "validationStatus": "experimental"
+    },
+    {
+      "platform": "any",
+      "architecture": "any",
+      "computeBackend": "CPU",
+      "device": "cpu",
+      "minimumRamGb": null,
+      "requiresAppleSilicon": false,
+      "validated": false,
+      "validationStatus": "unsupported"
+    }
+  ],
+  "knownLimits": [
+    "Adoption blocked until per-component aux-licence audit clears DINOv3 mirror, MoGe-2, rembg bypass, nvdiffrast NC, and pinned utils3d/natten digests.",
+    "Never mirror the full 46 GB HF repository; enumerate and SHA-256 pin single-image artifacts only.",
+    "Uses TRELLIS.2 o-voxel GLB postprocess (diffuse + metallicRoughness; normal map presence unverified) — claimsPbr stays false.",
+    "Peak CPU RAM in --low_vram 1024 mode is unmeasured on physical 16-24 GB CUDA hardware."
+  ],
+  "notes": "Gated spike only. Do not expose in the default catalogue until aux-licence audit passes and physical CUDA evidence meets the frozen v1.3.0 protocol."
+}
