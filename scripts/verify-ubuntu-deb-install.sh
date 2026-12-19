@@ -97,8 +97,10 @@ stop_app() {
 }
 trap 'stop_app; rm -rf "$SMOKE_TMP"; cleanup' EXIT
 export XDG_DATA_HOME="$SMOKE_TMP/xdg-data"
+export XDG_RUNTIME_DIR="$SMOKE_TMP/runtime"
 export SCULPT_LOG_DIR="$SMOKE_TMP/logs"
-mkdir -p "$XDG_DATA_HOME/com.sculpt.desktop/library" "$SCULPT_LOG_DIR"
+mkdir -p "$XDG_DATA_HOME/com.sculpt.desktop/library" "$XDG_RUNTIME_DIR" "$SCULPT_LOG_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
 printf '{"version":2,"sources":[],"jobs":[]}\n' > "$XDG_DATA_HOME/com.sculpt.desktop/library/library.json"
 
 LAUNCH_CMD=(/usr/bin/sculpt)
@@ -111,22 +113,34 @@ if [[ -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ]]; then
   fi
 fi
 
-# In headless CI/VM Xvfb environments, disable WebKitGTK DMABUF if no GPU render node exists,
-# and launch in a dedicated session so teardown terminates both xvfb-run and child processes.
+if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]] && command -v dbus-run-session >/dev/null 2>&1; then
+  LAUNCH_CMD=(dbus-run-session -- "${LAUNCH_CMD[@]}")
+fi
+
+# In headless CI/VM Xvfb environments, force software rendering and isolate X11/D-Bus/a11y
+# so GTK/WebKitGTK does not stall on missing GPU render nodes or user session buses.
+# Launch in a dedicated session so teardown terminates dbus-run-session, xvfb-run, and children.
 LAUNCH_ENV=(
+  "GDK_BACKEND=${GDK_BACKEND:-x11}"
+  "GTK_A11Y=${GTK_A11Y:-none}"
+  "LIBGL_ALWAYS_SOFTWARE=${LIBGL_ALWAYS_SOFTWARE:-1}"
+  "WEBKIT_DISABLE_COMPOSITING_MODE=${WEBKIT_DISABLE_COMPOSITING_MODE:-1}"
   "WEBKIT_DISABLE_DMABUF_RENDERER=${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
   "NO_AT_BRIDGE=1"
 )
+STDOUT_LOG="$SMOKE_TMP/stdout.log"
+STDERR_LOG="$SMOKE_TMP/stderr.log"
 if command -v setsid >/dev/null 2>&1; then
-  env "${LAUNCH_ENV[@]}" setsid "${LAUNCH_CMD[@]}" >/dev/null 2>"$SMOKE_TMP/stderr.log" &
+  env "${LAUNCH_ENV[@]}" setsid "${LAUNCH_CMD[@]}" >"$STDOUT_LOG" 2>"$STDERR_LOG" &
 else
-  env "${LAUNCH_ENV[@]}" "${LAUNCH_CMD[@]}" >/dev/null 2>"$SMOKE_TMP/stderr.log" &
+  env "${LAUNCH_ENV[@]}" "${LAUNCH_CMD[@]}" >"$STDOUT_LOG" 2>"$STDERR_LOG" &
 fi
 APP_PID=$!
 
 LOG_FILE="$SCULPT_LOG_DIR/sculpt.log"
 STARTED=0
-for _ in $(seq 1 80); do
+# Wait up to 45 s (past the default 25 s GDBus timeout) for WebKitGTK + HostLogger startup.
+for _ in $(seq 1 180); do
   if [[ -f "$LOG_FILE" ]] && grep -q "starting on linux" "$LOG_FILE"; then
     STARTED=1
     break
@@ -135,28 +149,44 @@ for _ in $(seq 1 80); do
     wait "$APP_PID" || LAUNCH_EXIT=$?
     APP_PID=""
     echo "Sculpt exited unexpectedly during launch smoke check (exit=${LAUNCH_EXIT:-0})" >&2
-    cat "$SMOKE_TMP/stderr.log" >&2 || true
+    if [[ -s "$STDOUT_LOG" ]]; then
+      echo "--- stdout.log ---" >&2
+      cat "$STDOUT_LOG" >&2 || true
+    fi
+    if [[ -s "$STDERR_LOG" ]]; then
+      echo "--- stderr.log ---" >&2
+      cat "$STDERR_LOG" >&2 || true
+    fi
     exit 1
   fi
   sleep 0.25
 done
 
-stop_app
-
 if [[ "$STARTED" != "1" ]]; then
   echo "Expected startup lifecycle entry in $LOG_FILE" >&2
+  echo "--- Live processes before teardown ---" >&2
+  ps -ef | grep -E 'sculpt|Xvfb|xvfb-run|dbus-run-session|WebKit' | grep -v grep >&2 || true
   if [[ -f "$LOG_FILE" ]]; then
+    echo "--- sculpt.log ---" >&2
     cat "$LOG_FILE" >&2 || true
   else
     echo "Log file was not created under $SCULPT_LOG_DIR" >&2
     ls -la "$SCULPT_LOG_DIR" >&2 || true
+    find "$XDG_DATA_HOME" -maxdepth 4 -ls >&2 || true
   fi
-  if [[ -s "$SMOKE_TMP/stderr.log" ]]; then
+  if [[ -s "$STDOUT_LOG" ]]; then
+    echo "--- stdout.log ---" >&2
+    cat "$STDOUT_LOG" >&2 || true
+  fi
+  if [[ -s "$STDERR_LOG" ]]; then
     echo "--- stderr.log ---" >&2
-    cat "$SMOKE_TMP/stderr.log" >&2 || true
+    cat "$STDERR_LOG" >&2 || true
   fi
+  stop_app
   exit 1
 fi
+
+stop_app
 
 sudo apt-get remove -y sculpt
 if [[ -e /usr/bin/sculpt ]]; then
