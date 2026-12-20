@@ -1,16 +1,19 @@
 pub mod asset_manifest;
 pub mod assets;
+pub mod brush;
 pub mod cache;
 pub mod catalog;
 pub mod diagnostics;
 pub mod engines;
 pub mod exports;
+pub mod fit_report;
 pub mod hardware;
 pub mod library;
 pub mod logging;
 pub mod masks;
 pub mod mesh_health;
 pub mod models;
+pub mod operations;
 pub mod paths;
 pub mod process;
 pub mod protocol;
@@ -20,6 +23,7 @@ pub mod review;
 pub mod runtime;
 pub mod setup;
 pub mod trellis_cpp;
+pub mod turnaround;
 
 use runtime::{GeneratedAsset, GenerationRequest, InferenceRuntime, JobContext, MockRuntime};
 use std::{
@@ -35,6 +39,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 /// download/load/fallback policies belong here, never inside the React workspace.
 pub struct SculptInferenceHarness {
     jobs: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    brush_sessions: Arc<Mutex<HashMap<String, brush::BrushSession>>>,
     library: Arc<Mutex<Result<library::Library, String>>>,
     library_root: Option<std::path::PathBuf>,
 }
@@ -44,6 +49,7 @@ impl SculptInferenceHarness {
         let library_root = root.as_ref().ok().cloned();
         Self {
             jobs: Arc::new(Mutex::new(HashMap::new())),
+            brush_sessions: Arc::new(Mutex::new(HashMap::new())),
             library: Arc::new(Mutex::new(root.and_then(library::Library::open))),
             library_root,
         }
@@ -317,6 +323,489 @@ pub async fn generate_relief_preview(
             "depthMode": built.depth_mode,
             "note": built.note,
         }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn list_operations() -> Result<operations::OperationsCatalogueDocument, String> {
+    Ok(operations::catalogue_document())
+}
+
+#[tauri::command]
+pub async fn check_operation_capability(
+    operation_id: String,
+    context: operations::OperationExecutionContext,
+) -> Result<operations::OperationPreflightResult, String> {
+    Ok(operations::validate_operation_before_launch(
+        &operation_id,
+        &context,
+    ))
+}
+
+#[tauri::command]
+pub async fn read_per_view_fit_report(
+    harness: State<'_, SculptInferenceHarness>,
+    asset_id: String,
+) -> Result<Option<fit_report::PerViewFitReport>, String> {
+    harness
+        .library_work(move |library| {
+            let job = library.job(&asset_id).ok_or("Unknown asset")?;
+            let mesh_sha = job
+                .artifact_sha256
+                .clone()
+                .ok_or("This asset does not have a mesh hash for fit reporting")?;
+            let job_dir = library.job_directory(&asset_id)?;
+            fit_report::load_fit_report(&job_dir, &mesh_sha)
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn compute_per_view_fit_report(
+    harness: State<'_, SculptInferenceHarness>,
+    asset_id: String,
+    render_size: Option<u32>,
+    holdout_view: Option<fit_report::FitViewName>,
+) -> Result<fit_report::PerViewFitReport, String> {
+    let aid = asset_id.clone();
+    let (glb_bytes, job_dir, source_bytes, source_sha, mask_bytes, mask_sha) = harness
+        .library_work(move |library| {
+            let job = library.job(&aid).ok_or("Unknown asset")?;
+            let path = library.asset_path(&aid)?;
+            let glb_bytes = assets::read_valid_glb(&path)?;
+            let job_dir = library.job_directory(&aid)?;
+            let (source_bytes, source_sha) = if let Some(ref sid) = job.request.source_id {
+                match library.read_source(sid) {
+                    Ok((src, bytes)) => (Some(bytes), src.sha256),
+                    Err(_) => (None, String::new()),
+                }
+            } else {
+                (None, String::new())
+            };
+            let (mask_bytes, mask_sha) = if let (Some(ref sid), Some(ref mhash)) =
+                (&job.request.source_id, &job.request.mask_sha256)
+            {
+                match masks::mask_path(library, sid, mhash)
+                    .and_then(|p| std::fs::read(p).map_err(|e| e.to_string()))
+                {
+                    Ok(bytes) => (Some(bytes), Some(mhash.clone())),
+                    Err(_) => (None, Some(mhash.clone())),
+                }
+            } else {
+                (None, None)
+            };
+            Ok((
+                glb_bytes,
+                job_dir,
+                source_bytes,
+                source_sha,
+                mask_bytes,
+                mask_sha,
+            ))
+        })
+        .await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut ref_mask: Option<Vec<bool>> = None;
+        let mut ref_w = 0u32;
+        let mut ref_h = 0u32;
+        if let Some(bytes) = mask_bytes.as_deref() {
+            if let Ok(img) = image::load_from_memory(bytes) {
+                let rgba = img.to_rgba8();
+                ref_w = rgba.width();
+                ref_h = rgba.height();
+                ref_mask = Some(rgba.pixels().map(|p| p[3] > 24 || p[0] > 127).collect());
+            }
+        }
+        let img_sha = if !source_sha.is_empty() {
+            source_sha
+        } else if let Some(ref bytes) = source_bytes {
+            fit_report::sha256_hex(bytes)
+        } else {
+            fit_report::sha256_hex(&glb_bytes)
+        };
+        let holdout = holdout_view.unwrap_or(fit_report::FitViewName::Right);
+        let views = vec![
+            fit_report::RegisteredViewInput {
+                view: fit_report::FitViewName::Front,
+                is_holdout: holdout == fit_report::FitViewName::Front,
+                image_sha256: img_sha.clone(),
+                mask_sha256: mask_sha.clone(),
+                reference_mask: ref_mask,
+                reference_width: ref_w,
+                reference_height: ref_h,
+                reference_normals: None,
+                reference_roughness: None,
+            },
+            fit_report::RegisteredViewInput {
+                view: fit_report::FitViewName::Right,
+                is_holdout: holdout == fit_report::FitViewName::Right,
+                image_sha256: img_sha.clone(),
+                mask_sha256: None,
+                reference_mask: None,
+                reference_width: 0,
+                reference_height: 0,
+                reference_normals: None,
+                reference_roughness: None,
+            },
+            fit_report::RegisteredViewInput {
+                view: fit_report::FitViewName::Back,
+                is_holdout: holdout == fit_report::FitViewName::Back,
+                image_sha256: img_sha.clone(),
+                mask_sha256: None,
+                reference_mask: None,
+                reference_width: 0,
+                reference_height: 0,
+                reference_normals: None,
+                reference_roughness: None,
+            },
+            fit_report::RegisteredViewInput {
+                view: fit_report::FitViewName::Left,
+                is_holdout: holdout == fit_report::FitViewName::Left,
+                image_sha256: img_sha,
+                mask_sha256: None,
+                reference_mask: None,
+                reference_width: 0,
+                reference_height: 0,
+                reference_normals: None,
+                reference_roughness: None,
+            },
+        ];
+        let report = fit_report::compute_per_view_fit_report(
+            &asset_id,
+            &glb_bytes,
+            &views,
+            render_size.unwrap_or(fit_report::DEFAULT_RENDER_SIZE),
+        )?;
+        fit_report::save_fit_report(&job_dir, &report)?;
+        Ok(report)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnaroundFitCommandResponse {
+    pub fit: turnaround::TurnaroundFitResult,
+    pub child_asset: Option<GeneratedAsset>,
+}
+
+#[tauri::command]
+pub async fn fit_asset_to_turnaround_sheet(
+    harness: State<'_, SculptInferenceHarness>,
+    parent_asset_id: String,
+    sheet_source_id: String,
+    expected_views: usize,
+    user_labels: Option<Vec<fit_report::FitViewName>>,
+    holdout_index: Option<usize>,
+    job_id: String,
+) -> Result<TurnaroundFitCommandResponse, String> {
+    if !uuid::Uuid::parse_str(&job_id).is_ok_and(|id| id.to_string() == job_id) {
+        return Err("Invalid job identifier".into());
+    }
+    let pid = parent_asset_id.clone();
+    let sid = sheet_source_id.clone();
+    let (parent_glb, parent_job, sheet_bytes) = harness
+        .library_work(move |library| {
+            let path = library.asset_path(&pid)?;
+            let parent_glb = assets::read_valid_glb(&path)?;
+            let parent_job = library.job(&pid).ok_or("Unknown parent asset")?;
+            let (_, sheet_bytes) = library.read_source(&sid)?;
+            Ok((parent_glb, parent_job, sheet_bytes))
+        })
+        .await?;
+    let preflight = operations::validate_operation_before_launch(
+        "refine.turnaround_fit",
+        &operations::OperationExecutionContext {
+            surface: Some(operations::OperationSurface::Ui),
+            has_source_image: true,
+            has_saved_asset: true,
+            has_mesh_bytes: true,
+            mesh_sha256: parent_job.artifact_sha256.clone(),
+            expected_mesh_sha256: parent_job.artifact_sha256.clone(),
+            ..Default::default()
+        },
+    );
+    if !preflight.allowed {
+        return Err(preflight
+            .reason
+            .unwrap_or_else(|| "Operation rejected".into()));
+    }
+    let fit = tauri::async_runtime::spawn_blocking(move || {
+        turnaround::fit_glb_to_turnaround_sheet(
+            &parent_glb,
+            &sheet_bytes,
+            expected_views,
+            user_labels.as_deref(),
+            holdout_index,
+            64,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let Some(fitted_bytes) = fit.fitted_glb_bytes.clone() else {
+        return Ok(TurnaroundFitCommandResponse {
+            fit,
+            child_asset: None,
+        });
+    };
+    let mut request = parent_job.request.clone();
+    request.parent_asset_id = Some(parent_asset_id.clone());
+    request.refinement = Some(runtime::RefinementSettings::default());
+    let fit_meta = serde_json::to_value(&fit).unwrap_or_default();
+    let health = mesh_health::inspect_glb_mesh_health(&fitted_bytes)?;
+    let child_asset = harness
+        .library_work(move |library| {
+            let output_dir = library.job_directory(&job_id)?;
+            std::fs::create_dir_all(&output_dir).map_err(|e| e.to_string())?;
+            library::write_atomic_private(
+                &output_dir,
+                &output_dir.join("mesh.glb"),
+                ".mesh",
+                &fitted_bytes,
+            )?;
+            library.begin_job(&job_id, request)?;
+            let metrics = serde_json::json!({
+                "engine": parent_job.request.engine_id,
+                "device": "cpu",
+                "operation": "turnaround_fit",
+                "sheetSourceId": sheet_source_id,
+                "turnaroundFit": fit_meta,
+                "faces": health.face_count,
+                "vertices": health.vertex_count,
+                "bounds": health.bounds,
+                "coordinateSystem": health.coordinate_system,
+                "meshHealth": health,
+                "fileBytes": fitted_bytes.len(),
+            });
+            let generated = GeneratedAsset {
+                id: job_id.clone(),
+                seed: 0,
+                generated_at: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis()
+                    .to_string(),
+                simulated: false,
+                metrics: Some(metrics),
+                manifest: None,
+            };
+            let committed = library.finish_job(&job_id, Ok(generated.clone()), false)?;
+            Ok(committed.asset.unwrap_or(generated))
+        })
+        .await?;
+    Ok(TurnaroundFitCommandResponse {
+        fit,
+        child_asset: Some(child_asset),
+    })
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrushDraftUpdateResponse {
+    pub metadata: brush::BrushDraftMetadata,
+    pub summary: Option<brush::BrushStrokeSummary>,
+    pub draft_glb_base64: String,
+}
+
+#[tauri::command]
+pub async fn brush_preflight(
+    harness: State<'_, SculptInferenceHarness>,
+    asset_id: String,
+    limits: Option<brush::BrushPreflightLimits>,
+) -> Result<brush::BrushPreflightReport, String> {
+    let bytes = harness
+        .library_work(move |library| {
+            let path = library.asset_path(&asset_id)?;
+            assets::read_valid_glb(&path)
+        })
+        .await?;
+    let eff_limits = limits.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        brush::preflight_glb_for_brush(&bytes, &eff_limits)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn apply_brush_draft_stroke(
+    harness: State<'_, SculptInferenceHarness>,
+    asset_id: String,
+    stroke: brush::BrushStroke,
+    limits: Option<brush::BrushPreflightLimits>,
+) -> Result<BrushDraftUpdateResponse, String> {
+    use base64::Engine;
+    let aid = asset_id.clone();
+    let (parent_glb, job_dir) = harness
+        .library_work(move |library| {
+            let path = library.asset_path(&aid)?;
+            let glb = assets::read_valid_glb(&path)?;
+            let dir = library.job_directory(&aid)?;
+            Ok((glb, dir))
+        })
+        .await?;
+    let sessions = harness.brush_sessions.clone();
+    let eff_limits = limits.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut map = sessions
+            .lock()
+            .map_err(|_| "Brush session state unavailable")?;
+        if !map.contains_key(&asset_id) {
+            let session = brush::BrushSession::from_glb(asset_id.clone(), &parent_glb, eff_limits)?;
+            map.insert(asset_id.clone(), session);
+        }
+        let session = map.get_mut(&asset_id).unwrap();
+        let summary = session.apply_stroke(&stroke)?;
+        let metadata = session.save_draft(&job_dir)?;
+        let bytes = session.export_glb_bytes()?;
+        Ok(BrushDraftUpdateResponse {
+            metadata,
+            summary: Some(summary),
+            draft_glb_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn undo_brush_draft(
+    harness: State<'_, SculptInferenceHarness>,
+    asset_id: String,
+) -> Result<Option<BrushDraftUpdateResponse>, String> {
+    use base64::Engine;
+    let aid = asset_id.clone();
+    let job_dir = harness
+        .library_work(move |library| library.job_directory(&aid))
+        .await?;
+    let sessions = harness.brush_sessions.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut map = sessions
+            .lock()
+            .map_err(|_| "Brush session state unavailable")?;
+        let Some(session) = map.get_mut(&asset_id) else {
+            return Ok(None);
+        };
+        if !session.undo()? {
+            return Ok(None);
+        }
+        let metadata = session.save_draft(&job_dir)?;
+        let bytes = session.export_glb_bytes()?;
+        Ok(Some(BrushDraftUpdateResponse {
+            metadata,
+            summary: None,
+            draft_glb_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn commit_brush_draft(
+    harness: State<'_, SculptInferenceHarness>,
+    parent_asset_id: String,
+    job_id: String,
+) -> Result<GeneratedAsset, String> {
+    if !uuid::Uuid::parse_str(&job_id).is_ok_and(|id| id.to_string() == job_id) {
+        return Err("Invalid job identifier".into());
+    }
+    let sessions = harness.brush_sessions.clone();
+    let (draft_glb, meta) = tauri::async_runtime::spawn_blocking(move || {
+        let map = sessions
+            .lock()
+            .map_err(|_| "Brush session state unavailable")?;
+        let session = map
+            .get(&parent_asset_id)
+            .ok_or("No active brush draft exists for this asset.")?;
+        let bytes = session.export_glb_bytes()?;
+        let meta = brush::BrushDraftMetadata {
+            parent_asset_id: session.parent_asset_id.clone(),
+            parent_mesh_sha256: session.parent_mesh_sha256.clone(),
+            current_mesh_sha256: session.current_mesh_sha256.clone(),
+            version: session.version,
+            undo_entries: session.undo_len(),
+            undo_bytes_used: session.undo_bytes_used(),
+            undo_byte_budget: session.limits.undo_byte_budget,
+            strokes_applied: session.strokes_applied,
+            saved_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+                .to_string(),
+        };
+        Ok::<_, String>((bytes, meta))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let health = mesh_health::inspect_glb_mesh_health(&draft_glb)?;
+    let parent_id = meta.parent_asset_id.clone();
+    let child = harness
+        .library_work(move |library| {
+            let parent_job = library.job(&parent_id).ok_or("Unknown parent asset")?;
+            let mut request = parent_job.request.clone();
+            request.parent_asset_id = Some(parent_id.clone());
+            request.refinement = Some(runtime::RefinementSettings::default());
+            let output_dir = library.job_directory(&job_id)?;
+            std::fs::create_dir_all(&output_dir).map_err(|e| e.to_string())?;
+            library::write_atomic_private(
+                &output_dir,
+                &output_dir.join("mesh.glb"),
+                ".mesh",
+                &draft_glb,
+            )?;
+            library.begin_job(&job_id, request)?;
+            let metrics = serde_json::json!({
+                "engine": parent_job.request.engine_id,
+                "device": "cpu",
+                "operation": "brush_stroke",
+                "brushDraft": meta,
+                "faces": health.face_count,
+                "vertices": health.vertex_count,
+                "bounds": health.bounds,
+                "coordinateSystem": health.coordinate_system,
+                "meshHealth": health,
+                "fileBytes": draft_glb.len(),
+            });
+            let generated = GeneratedAsset {
+                id: job_id.clone(),
+                seed: 0,
+                generated_at: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis()
+                    .to_string(),
+                simulated: false,
+                metrics: Some(metrics),
+                manifest: None,
+            };
+            let committed = library.finish_job(&job_id, Ok(generated.clone()), false)?;
+            Ok(committed.asset.unwrap_or(generated))
+        })
+        .await?;
+    Ok(child)
+}
+
+#[tauri::command]
+pub async fn discard_brush_draft(
+    harness: State<'_, SculptInferenceHarness>,
+    asset_id: String,
+) -> Result<(), String> {
+    let aid = asset_id.clone();
+    let job_dir = harness
+        .library_work(move |library| library.job_directory(&aid))
+        .await?;
+    let sessions = harness.brush_sessions.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Ok(mut map) = sessions.lock() {
+            map.remove(&asset_id);
+        }
+        let _ = std::fs::remove_file(job_dir.join("brush-draft.glb"));
+        let _ = std::fs::remove_file(job_dir.join("brush-draft.json"));
+        Ok(())
     })
     .await
     .map_err(|e| e.to_string())?

@@ -1324,7 +1324,7 @@ fn ancestor_chain(snapshot: &Snapshot, request: &GenerationRequest) -> Vec<Strin
     ancestors
 }
 
-pub(super) fn write_atomic_private(
+pub fn write_atomic_private(
     dir: &Path,
     destination: &Path,
     prefix: &str,

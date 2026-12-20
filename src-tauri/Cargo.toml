@@ -6,10 +6,19 @@ authors = ["Sculpt"]
 edition = "2021"
 license = "MIT"
 rust-version = "1.88"
+default-run = "sculpt"
 
 [lib]
 name = "sculpt_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "sculpt"
+path = "src/main.rs"
+
+[[bin]]
+name = "sculpt-cli"
+path = "src/bin/sculpt-cli.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

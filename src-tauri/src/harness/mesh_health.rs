@@ -149,25 +149,25 @@ pub struct RefinedGlbResult {
 }
 
 #[derive(Clone, Debug)]
-struct Corner {
-    pos: [f64; 3],
-    normal: Option<[f64; 3]>,
-    uv: Option<[f32; 2]>,
-    color: Option<[f32; 4]>,
+pub(super) struct Corner {
+    pub(super) pos: [f64; 3],
+    pub(super) normal: Option<[f64; 3]>,
+    pub(super) uv: Option<[f32; 2]>,
+    pub(super) color: Option<[f32; 4]>,
 }
 
 #[derive(Clone, Debug)]
-struct ExtractedPrimitive {
-    corners: Vec<Corner>,
-    tris: Vec<[usize; 3]>,
-    material_index: Option<usize>,
-    has_normals: bool,
+pub(super) struct ExtractedPrimitive {
+    pub(super) corners: Vec<Corner>,
+    pub(super) tris: Vec<[usize; 3]>,
+    pub(super) material_index: Option<usize>,
+    pub(super) has_normals: bool,
 }
 
-struct ParsedGlbScene {
-    gltf: Value,
-    binary: Vec<u8>,
-    primitives: Vec<ExtractedPrimitive>,
+pub(super) struct ParsedGlbScene {
+    pub(super) gltf: Value,
+    pub(super) binary: Vec<u8>,
+    pub(super) primitives: Vec<ExtractedPrimitive>,
 }
 
 fn vec_sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -346,7 +346,7 @@ fn read_color_accessor(
     Ok(out)
 }
 
-fn parse_glb_scene(glb: &[u8]) -> Result<ParsedGlbScene, String> {
+pub(super) fn parse_glb_scene(glb: &[u8]) -> Result<ParsedGlbScene, String> {
     assets::validate_glb(glb)?;
     let json_length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
     let gltf: Value =
@@ -1936,7 +1936,7 @@ fn bounding_diag(corners: &[Corner]) -> f64 {
     vec_len(vec_sub(max, min)).max(1e-6)
 }
 
-fn encode_refined_glb(
+pub(super) fn encode_refined_glb(
     source_gltf: &Value,
     source_binary: &[u8],
     primitives: &[ExtractedPrimitive],

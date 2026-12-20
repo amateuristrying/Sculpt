@@ -1,4 +1,4 @@
-mod harness;
+pub mod harness;
 
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
@@ -110,6 +110,16 @@ pub fn run() {
             harness::save_asset_review,
             harness::save_review_capture,
             harness::generate_relief_preview,
+            harness::list_operations,
+            harness::check_operation_capability,
+            harness::read_per_view_fit_report,
+            harness::compute_per_view_fit_report,
+            harness::fit_asset_to_turnaround_sheet,
+            harness::brush_preflight,
+            harness::apply_brush_draft_stroke,
+            harness::undo_brush_draft,
+            harness::commit_brush_draft,
+            harness::discard_brush_draft,
             harness::get_library_info,
             harness::verify_library_integrity,
             harness::open_library_folder,
