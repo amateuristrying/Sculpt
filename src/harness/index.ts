@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import triposrDescriptor from '../../backend/engines/triposr.json'
 import trellis2Descriptor from '../../backend/engines/trellis2.json'
 import trellisCppDescriptor from '../../backend/engines/trellis-cpp.json'
-import type { AssetManifest, DiagnosticBundleFile, DiagnosticBundleOptions, DiagnosticBundlePreview, DiagnosticExportResult, ExportAssetInspection, LibraryBackupResult, LibraryInfo, LibraryIntegrityReport, MaskPreview, MaskVersion, MeshHealthReport, ObjExportOptions, ObjExportResult, RefinementPreview, RefinementSettings, StlExportOptions, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, GenerationTask, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus, ModelInstallStatus, PromptCapabilities } from './types'
+import type { BrushDraftUpdateResponse, BrushPreflightLimits, BrushPreflightReport, BrushStroke, FitViewName, PerViewFitReport, TurnaroundFitCommandResponse, AssetManifest, DiagnosticBundleFile, DiagnosticBundleOptions, DiagnosticBundlePreview, DiagnosticExportResult, ExportAssetInspection, LibraryBackupResult, LibraryInfo, LibraryIntegrityReport, MaskPreview, MaskVersion, MeshHealthReport, ObjExportOptions, ObjExportResult, RefinementPreview, RefinementSettings, StlExportOptions, GenerationJob, StoredSource, BackendStatus, SetupProgress, SourceAsset, EngineProfile, GeneratedAsset, GenerationProgress, GenerationRequest, GenerationTask, HardwareProfile, SculptHarness, InputModality, MaterialChannel, OutputFormat, ComputeDevice, TargetValidationStatus, ModelInstallStatus, PromptCapabilities } from './types'
 import { APP_VERSION } from './version'
 
 export { APP_VERSION }
@@ -810,6 +810,95 @@ export async function exportDiagnosticBundle(partial?: Partial<DiagnosticBundleO
   const opts: DiagnosticBundleOptions = { ...DEFAULT_DIAGNOSTIC_OPTIONS, ...partial, customRedactions: partial?.customRedactions ?? [] }
   if (!isTauri()) throw new Error('Saving a diagnostic archive requires the Sculpt desktop app')
   return invoke<DiagnosticExportResult | null>('export_diagnostic_bundle', { options: opts })
+}
+
+export async function listOperations(): Promise<import('./operations').OperationsCatalogueDocument> {
+  if (!isTauri()) throw new Error('Listing compiled operations requires the Sculpt desktop app')
+  return invoke<import('./operations').OperationsCatalogueDocument>('list_operations')
+}
+
+export async function checkOperationCapability(
+  operationId: string,
+  context: import('./operations').OperationExecutionContext,
+): Promise<import('./operations').OperationPreflightResult> {
+  if (!isTauri()) throw new Error('Checking operation capabilities requires the Sculpt desktop app')
+  return invoke<import('./operations').OperationPreflightResult>('check_operation_capability', {
+    operationId,
+    context,
+  })
+}
+
+export async function readPerViewFitReport(assetId: string): Promise<PerViewFitReport | null> {
+  if (!isTauri()) return null
+  return invoke<PerViewFitReport | null>('read_per_view_fit_report', { assetId })
+}
+
+export async function computePerViewFitReport(
+  assetId: string,
+  options?: { renderSize?: number; holdoutView?: FitViewName },
+): Promise<PerViewFitReport> {
+  if (!isTauri()) throw new Error('Per-view fit reporting requires the Sculpt desktop app')
+  return invoke<PerViewFitReport>('compute_per_view_fit_report', {
+    assetId,
+    renderSize: options?.renderSize ?? null,
+    holdoutView: options?.holdoutView ?? null,
+  })
+}
+
+export async function fitAssetToTurnaroundSheet(
+  parentAssetId: string,
+  sheetSourceId: string,
+  expectedViews: 3 | 4,
+  options?: { userLabels?: FitViewName[]; holdoutIndex?: number },
+): Promise<TurnaroundFitCommandResponse> {
+  if (!isTauri()) throw new Error('Turnaround sheet fitting requires the Sculpt desktop app')
+  return invoke<TurnaroundFitCommandResponse>('fit_asset_to_turnaround_sheet', {
+    parentAssetId,
+    sheetSourceId,
+    expectedViews,
+    userLabels: options?.userLabels ?? null,
+    holdoutIndex: options?.holdoutIndex ?? null,
+    jobId: crypto.randomUUID(),
+  })
+}
+
+export async function brushPreflight(
+  assetId: string,
+  limits?: BrushPreflightLimits,
+): Promise<BrushPreflightReport> {
+  if (!isTauri()) throw new Error('Brush preflight requires the Sculpt desktop app')
+  return invoke<BrushPreflightReport>('brush_preflight', { assetId, limits: limits ?? null })
+}
+
+export async function applyBrushDraftStroke(
+  assetId: string,
+  stroke: BrushStroke,
+  limits?: BrushPreflightLimits,
+): Promise<BrushDraftUpdateResponse> {
+  if (!isTauri()) throw new Error('Brush correction requires the Sculpt desktop app')
+  return invoke<BrushDraftUpdateResponse>('apply_brush_draft_stroke', {
+    assetId,
+    stroke,
+    limits: limits ?? null,
+  })
+}
+
+export async function undoBrushDraft(assetId: string): Promise<BrushDraftUpdateResponse | null> {
+  if (!isTauri()) return null
+  return invoke<BrushDraftUpdateResponse | null>('undo_brush_draft', { assetId })
+}
+
+export async function commitBrushDraft(parentAssetId: string): Promise<GeneratedAsset> {
+  if (!isTauri()) throw new Error('Committing brush drafts requires the Sculpt desktop app')
+  return invoke<GeneratedAsset>('commit_brush_draft', {
+    parentAssetId,
+    jobId: crypto.randomUUID(),
+  })
+}
+
+export async function discardBrushDraft(assetId: string): Promise<void> {
+  if (!isTauri()) return
+  await invoke<void>('discard_brush_draft', { assetId })
 }
 
 export const sculptHarness: SculptHarness = { prepareMask, saveMask, readMask, listMasks, detectHardware, getEngines, backendStatus, installRuntime, repairRuntime, uninstallRuntime, modelStatus, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, readAssetManifest, getLibraryInfo, verifyLibraryIntegrity, openLibraryFolder, backupLibrary, previewDiagnosticBundle, exportDiagnosticBundle, inspectMeshHealth, inspectExportAsset, previewRefinement, readSource, listGenerationJobs, generate, refine, saveGeneratedGlb, saveGeneratedObj, saveGeneratedStl, saveGlb }

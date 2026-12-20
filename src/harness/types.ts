@@ -971,6 +971,156 @@ export interface DiagnosticExportResult {
   sha256: string
 }
 
+export type FitViewName = 'front' | 'back' | 'left' | 'right' | 'top'
+
+export type FitMetricStatus = 'measured' | 'unknown' | 'stale'
+
+export type FitReportOverallStatus = 'measured' | 'partial_unknown' | 'unknown' | 'stale'
+
+export interface ScalarMetric {
+  status: FitMetricStatus
+  value?: number | null
+  unit: string
+  note: string
+}
+
+export interface PerViewFitMetrics {
+  view: FitViewName
+  isHoldout: boolean
+  usedForFitting: boolean
+  imageSha256: string
+  maskSha256?: string | null
+  meshSha256: string
+  renderSize: number
+  foregroundPixels: number
+  silhouetteIou: ScalarMetric
+  outlineDistancePx: ScalarMetric
+  normalAngleDeg: ScalarMetric
+  roughnessDelta: ScalarMetric
+  stale: boolean
+}
+
+export interface PerViewFitReport {
+  schemaVersion: number
+  assetId: string
+  meshSha256: string
+  recordedMeshSha256: string
+  overallStatus: FitReportOverallStatus
+  holdoutViews: FitViewName[]
+  fittedViews: FitViewName[]
+  stale: boolean
+  staleReason?: string | null
+  views: PerViewFitMetrics[]
+  generatedAt: string
+  attribution: string
+}
+
+export type SheetFitStatus = 'fitted' | 'refused' | 'unknown'
+
+export interface TurnaroundPanel {
+  index: number
+  label: FitViewName
+  isHoldout: boolean
+  x: number
+  y: number
+  width: number
+  height: number
+  foregroundPixels: number
+  panelSha256: string
+  maskSha256: string
+}
+
+export interface SheetSplitSummary {
+  sheetSha256: string
+  width: number
+  height: number
+  detectionMethod: string
+  panels: TurnaroundPanel[]
+  warning?: string | null
+}
+
+export interface TurnaroundFitViewScore {
+  view: FitViewName
+  isHoldout: boolean
+  beforeIou?: number | null
+  afterIou?: number | null
+}
+
+export interface TurnaroundFitResult {
+  status: SheetFitStatus
+  reason: string
+  sheet: SheetSplitSummary
+  scaleApplied: [number, number, number]
+  beforeMeanFitIou?: number | null
+  afterMeanFitIou?: number | null
+  viewScores: TurnaroundFitViewScore[]
+  preservedTexturesAndColors: boolean
+  externalLlmInvoked: boolean
+}
+
+export interface TurnaroundFitCommandResponse {
+  fit: TurnaroundFitResult
+  childAsset?: GeneratedAsset | null
+}
+
+export type BrushMode = 'smooth' | 'move' | 'inflate'
+
+export interface BrushPreflightLimits {
+  maxFaces: number
+  maxEstimatedBytes: number
+  maxStrokeSteps: number
+  maxTimeMs: number
+  undoByteBudget: number
+}
+
+export interface BrushPreflightReport {
+  allowed: boolean
+  faceCount: number
+  vertexCount: number
+  estimatedMemoryBytes: number
+  limits: BrushPreflightLimits
+  reason?: string | null
+}
+
+export interface BrushStroke {
+  mode: BrushMode
+  center: [number, number, number]
+  radius: number
+  strength: number
+  moveDelta?: [number, number, number]
+  expectedMeshSha256: string
+  expectedVersion: number
+}
+
+export interface BrushDraftMetadata {
+  parentAssetId: string
+  parentMeshSha256: string
+  currentMeshSha256: string
+  version: number
+  undoEntries: number
+  undoBytesUsed: number
+  undoByteBudget: number
+  strokesApplied: number
+  savedAt: string
+}
+
+export interface BrushStrokeSummary {
+  version: number
+  affectedVertices: number
+  meshSha256: string
+  undoEntries: number
+  undoBytesUsed: number
+  undoByteBudget: number
+  evictedUndoEntries: number
+  elapsedMs: number
+}
+
+export interface BrushDraftUpdateResponse {
+  metadata: BrushDraftMetadata
+  summary?: BrushStrokeSummary | null
+  draftGlbBase64: string
+}
+
 export interface SculptHarness {
   prepareMask(sourceId: string, background: 'auto' | 'keep', onProgress: (value: GenerationProgress) => void, signal?: AbortSignal): Promise<MaskPreview>
   saveMask(sourceId: string, dataUrl: string, options?: { parentSha256?: string | null; background?: 'auto' | 'keep' }): Promise<MaskPreview>

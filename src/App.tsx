@@ -9,13 +9,16 @@ import MeshHealthPanel from './components/MeshHealthPanel';
 import RefinePanel from './components/RefinePanel';
 import ReliefPanel from './components/ReliefPanel';
 import ReviewGatePanel from './components/ReviewGatePanel';
+import FitReportPanel from './components/FitReportPanel';
+import TurnaroundFitPanel from './components/TurnaroundFitPanel';
+import BrushPanel from './components/BrushPanel';
 import ExportPanel, { type ExportRequestPayload } from './components/ExportPanel';
 import MaskEditor from './components/MaskEditor';
 import PromptAssistant from './components/PromptAssistant';
 import SourceGuidancePanel from './components/SourceGuidance';
 import { DiagnosticsModal } from './components/DiagnosticsModal';
 import Viewport, { type AssetMetadata, type ReviewViewPreset, type ViewportApi, type ViewportMode } from './components/Viewport';
-import { APP_VERSION, readMask, listMasks, backendStatus, installRuntime, repairRuntime, uninstallRuntime, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, getLibraryInfo, verifyLibraryIntegrity, openLibraryFolder, backupLibrary, renameLibraryJob, deleteLibraryJob, quarantineLibraryJob, restoreQuarantinedJob, saveJobThumbnail, readAssetReview, saveAssetReview, saveReviewCapture, generateReliefPreview, inspectMeshHealth, inspectExportAsset, previewRefinement, readSource, listGenerationJobs, detectHardware, generate, refine, getEngines, saveGlb, saveGeneratedGlb, saveGeneratedObj, saveGeneratedStl, saveGeneratedPly, saveGenerated3mf } from './harness';
+import { APP_VERSION, readMask, listMasks, backendStatus, installRuntime, repairRuntime, uninstallRuntime, installEngineModels, repairEngineModels, removeEngineModels, clearDownloadCache, importSource, readGeneratedAsset, getLibraryInfo, verifyLibraryIntegrity, openLibraryFolder, backupLibrary, renameLibraryJob, deleteLibraryJob, quarantineLibraryJob, restoreQuarantinedJob, saveJobThumbnail, readAssetReview, saveAssetReview, saveReviewCapture, generateReliefPreview, readPerViewFitReport, computePerViewFitReport, fitAssetToTurnaroundSheet, brushPreflight, applyBrushDraftStroke, undoBrushDraft, commitBrushDraft, discardBrushDraft, inspectMeshHealth, inspectExportAsset, previewRefinement, readSource, listGenerationJobs, detectHardware, generate, refine, getEngines, saveGlb, saveGeneratedGlb, saveGeneratedObj, saveGeneratedStl, saveGeneratedPly, saveGenerated3mf } from './harness';
 import { parseGeneratedGlb, type ImportedAsset } from './geometry/importedAsset';
 import { decodeBase64Glb, inspectImportedAssetHealth } from './geometry/meshHealth';
 import { canResumeWorkspace, readPreferredEngine, rememberEngine } from './harness/startup';
@@ -23,7 +26,7 @@ import { engineStatusBadges, formatBytesGb, formatInputModes, formatMaterialSumm
 import { buildLibraryLineage, getLineageFamily } from './harness/libraryLineage';
 import { assessBrowserSource } from './harness/sourceGuidance';
 import { composeLocalPrompt, EMPTY_PROMPT_TEMPLATE, formatPromptTemplateSummary, formatWorkflowLabel, hasTemplateSelections, normalizePromptTemplate } from './harness/promptTemplates';
-import type { AssetVisualReview, ExportAssetInspection, LibraryBackupResult, LibraryInfo, LibraryIntegrityReport, MaskPreview, MaskVersion, MeshHealthReport, RefinementPreview, RefinementSettings, ReliefOptions, ReviewItemStatus, GenerationJob, GenerationTask, PromptTemplateSelection, PromptWorkflowMode, SetupProgress, BackendStatus, EngineProfile, GeneratedAsset, GenerationProgress, HardwareProfile, SourceGuidance } from './harness/types';
+import type { BrushDraftMetadata, BrushMode, BrushPreflightReport, FitViewName, PerViewFitReport, TurnaroundFitResult, AssetVisualReview, ExportAssetInspection, LibraryBackupResult, LibraryInfo, LibraryIntegrityReport, MaskPreview, MaskVersion, MeshHealthReport, RefinementPreview, RefinementSettings, ReliefOptions, ReviewItemStatus, GenerationJob, GenerationTask, PromptTemplateSelection, PromptWorkflowMode, SetupProgress, BackendStatus, EngineProfile, GeneratedAsset, GenerationProgress, HardwareProfile, SourceGuidance } from './harness/types';
 
 function dataUrlToBytes(dataUrl: string): number[] {
   const comma = dataUrl.indexOf(',');
@@ -83,6 +86,16 @@ export default function App() {
   const [reliefBusy, setReliefBusy] = useState(false);
   const [reliefNote, setReliefNote] = useState<string | null>(null);
   const [reliefGlbBytes, setReliefGlbBytes] = useState<ArrayBuffer | null>(null);
+  const [fitReport, setFitReport] = useState<PerViewFitReport | null>(null);
+  const [fitBusy, setFitBusy] = useState(false);
+  const [fitError, setFitError] = useState<string | null>(null);
+  const [turnaroundResult, setTurnaroundResult] = useState<TurnaroundFitResult | null>(null);
+  const [turnaroundBusy, setTurnaroundBusy] = useState(false);
+  const [turnaroundError, setTurnaroundError] = useState<string | null>(null);
+  const [brushPreflightState, setBrushPreflightState] = useState<BrushPreflightReport | null>(null);
+  const [brushDraft, setBrushDraft] = useState<BrushDraftMetadata | null>(null);
+  const [brushBusy, setBrushBusy] = useState(false);
+  const [brushError, setBrushError] = useState<string | null>(null);
   const pendingThumbnailRef = useRef<{ assetId: string; meshSha256: string } | null>(null);
   const [installProgress, setInstallProgress] = useState<SetupProgress | null>(null);
   const [installing, setInstalling] = useState(false);
@@ -392,6 +405,144 @@ export default function App() {
     setReliefGlbBytes(null);
     if (!refinementPreview) setPreviewImportedAsset(null);
   }, [refinementPreview]);
+
+  useEffect(() => {
+    setFitReport(null);
+    setFitError(null);
+    setTurnaroundResult(null);
+    setTurnaroundError(null);
+    setBrushPreflightState(null);
+    setBrushDraft(null);
+    setBrushError(null);
+    if (!asset || asset.simulated || hardware?.detectionSource !== 'native') return;
+    let cancelled = false;
+    readPerViewFitReport(asset.id).then((loaded) => {
+      if (!cancelled) setFitReport(loaded);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [asset?.id, asset?.simulated, hardware?.detectionSource]);
+
+  const handleComputeFitReport = useCallback(async (holdoutView: FitViewName) => {
+    if (!asset || asset.simulated || fitBusy) return;
+    setFitBusy(true);
+    setFitError(null);
+    try {
+      const result = await computePerViewFitReport(asset.id, { holdoutView });
+      setFitReport(result);
+    } catch (error) {
+      setFitError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setFitBusy(false);
+    }
+  }, [asset, fitBusy]);
+
+  const handleTurnaroundFit = useCallback(async (expectedViews: 3 | 4, holdoutIndex: number) => {
+    if (!asset || asset.simulated || !source?.sourceId || turnaroundBusy) return;
+    setTurnaroundBusy(true);
+    setTurnaroundError(null);
+    try {
+      const res = await fitAssetToTurnaroundSheet(asset.id, source.sourceId, expectedViews, { holdoutIndex });
+      setTurnaroundResult(res.fit);
+      if (res.childAsset) {
+        notify('Turnaround fit saved as a new child asset. Parent asset preserved.');
+        void refreshLibrary(true);
+      }
+    } catch (error) {
+      setTurnaroundError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setTurnaroundBusy(false);
+    }
+  }, [asset, source?.sourceId, turnaroundBusy, notify]);
+
+  const handleBrushPreflight = useCallback(async () => {
+    if (!asset || asset.simulated || brushBusy) return;
+    setBrushBusy(true);
+    setBrushError(null);
+    try {
+      const pf = await brushPreflight(asset.id);
+      setBrushPreflightState(pf);
+    } catch (error) {
+      setBrushError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBrushBusy(false);
+    }
+  }, [asset, brushBusy]);
+
+  const handleApplyBrushStroke = useCallback(async (mode: BrushMode, radius: number, strength: number) => {
+    if (!asset || asset.simulated || brushBusy) return;
+    setBrushBusy(true);
+    setBrushError(null);
+    try {
+      const expectedSha = brushDraft?.currentMeshSha256 ?? jobs.find(j => j.id === asset.id)?.artifactSha256 ?? '';
+      const expectedVersion = brushDraft?.version ?? 0;
+      const res = await applyBrushDraftStroke(asset.id, {
+        mode,
+        center: [0, 0.25, 0],
+        radius,
+        strength,
+        moveDelta: mode === 'move' ? [0, 0.08, 0] : [0, 0, 0],
+        expectedMeshSha256: expectedSha,
+        expectedVersion,
+      });
+      setBrushDraft(res.metadata);
+      const parsed = await parseGeneratedGlb(decodeBase64Glb(res.draftGlbBase64));
+      setPreviewImportedAsset(parsed);
+    } catch (error) {
+      setBrushError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBrushBusy(false);
+    }
+  }, [asset, brushBusy, brushDraft, jobs]);
+
+  const handleUndoBrush = useCallback(async () => {
+    if (!asset || asset.simulated || brushBusy) return;
+    setBrushBusy(true);
+    setBrushError(null);
+    try {
+      const res = await undoBrushDraft(asset.id);
+      if (res) {
+        setBrushDraft(res.metadata);
+        const parsed = await parseGeneratedGlb(decodeBase64Glb(res.draftGlbBase64));
+        setPreviewImportedAsset(parsed);
+      }
+    } catch (error) {
+      setBrushError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBrushBusy(false);
+    }
+  }, [asset, brushBusy]);
+
+  const handleCommitBrush = useCallback(async () => {
+    if (!asset || asset.simulated || brushBusy) return;
+    setBrushBusy(true);
+    setBrushError(null);
+    try {
+      await commitBrushDraft(asset.id);
+      setBrushDraft(null);
+      setPreviewImportedAsset(null);
+      notify('Brush draft committed as a new child asset. Parent bytes unchanged.');
+      void refreshLibrary(true);
+    } catch (error) {
+      setBrushError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBrushBusy(false);
+    }
+  }, [asset, brushBusy, notify]);
+
+  const handleDiscardBrush = useCallback(async () => {
+    if (!asset || asset.simulated || brushBusy) return;
+    setBrushBusy(true);
+    setBrushError(null);
+    try {
+      await discardBrushDraft(asset.id);
+      setBrushDraft(null);
+      setPreviewImportedAsset(null);
+    } catch (error) {
+      setBrushError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBrushBusy(false);
+    }
+  }, [asset, brushBusy]);
 
   const loadHardware = useCallback(async (requestedTask: GenerationTask = taskRef.current) => {
     setSetupError(null);
@@ -820,7 +971,9 @@ export default function App() {
             <div className="stack-list"><StackRow number="01" icon={FileImage} label="Image" subtitle={source ? 'Source ready' : 'Waiting for source'} status={source ? 'complete' : 'idle'} /><StackRow number="02" icon={Box} label="Geometry" subtitle={generating ? 'Generating…' : asset ? 'Geometry generated' : 'Ready to generate'} status={generating ? 'running' : asset ? 'complete' : 'idle'} active /><StackRow number="03" icon={Sparkles} label="Mesh refinement" subtitle={asset?.metrics?.operation === 'refine' ? 'Refined version saved' : 'Resolution, density & cleanup'} status={asset?.metrics?.operation === 'refine' ? 'complete' : 'idle'} /><StackRow number="07" icon={CircleDot} label="Material" subtitle={importedAsset ? importedAsset.metadata.textureResolution : `${COLORS.find((color) => color.value === materialColor)?.name || 'Custom'} · preview`} status="preview" /><div className="stack-final"><Box size={15} /><span>Final asset</span><span className="tiny-pill">{asset ? asset.simulated ? 'DEMO READY' : 'ASSET READY' : 'PREVIEW'}</span></div></div><div className="stack-disclosure"><Info size={12} /><p>Refine rebuilds saved geometry and can bake embedded color textures locally. Retopology remains planned.</p></div>
             <RefinePanel asset={asset} health={meshHealth} preview={refinementPreview} previewBusy={previewBusy} busy={generating || installing || sourceLoading} onPreview={settings => void previewMeshRefinement(settings)} onClearPreview={clearRefinementPreview} onApply={settings => void applyRefinement(settings)} />
             <ReliefPanel hasSource={!!source?.sourceId && hardware?.detectionSource === 'native'} busy={reliefBusy} note={reliefNote} hasPreview={!!reliefGlbBytes} onGenerateRelief={options => void handleGenerateRelief(options)} onClearPreview={handleClearReliefPreview} />
-          </> : <><div className="stack-intro"><h3>Look a little closer.</h3><p>The structure behind the surface.</p></div><div className="property-section inspector-section"><div className="section-label">DISPLAY</div><label className="field-label" htmlFor="visualization">Visualization</label><select id="visualization" value={mode} onChange={(event) => setMode(event.target.value as ViewportMode)}>{MODE_OPTIONS.map((option) => <option value={option.id} key={option.id}>{option.label} View</option>)}</select><div className="toggle-row"><span>Perspective grid</span><Toggle label="Perspective grid" enabled={grid || mode === 'technical'} disabled={mode === 'technical'} onToggle={() => setGrid(!grid)} /></div><div className="toggle-row"><span>Turntable rotation</span><Toggle label="Turntable rotation" enabled={autoRotate} onToggle={() => setAutoRotate(!autoRotate)} /></div><button className="secondary-button" onClick={() => setResetKey((key) => key + 1)}><RotateCcw size={13} /> Reset camera <kbd>F</kbd></button></div><MeshHealthPanel health={refinementPreview?.after ?? meshHealth} isPreview={!!refinementPreview} loading={meshHealthLoading} /><ReviewGatePanel review={review} busy={reviewBusy} error={reviewError} canCapture={viewportReady && !!asset && !asset.simulated} onCaptureView={preset => void handleCaptureReviewView(preset)} onUpdateStatus={(itemId, status) => void handleUpdateReviewStatus(itemId, status)} onApprove={() => void handleApproveReview()} /></>}
+            <TurnaroundFitPanel canRun={!!asset && !asset.simulated && !!source?.sourceId && hardware?.detectionSource === 'native'} busy={turnaroundBusy} result={turnaroundResult} error={turnaroundError} onFit={(views, holdoutIdx) => void handleTurnaroundFit(views, holdoutIdx)} />
+            <BrushPanel canRun={!!asset && !asset.simulated && hardware?.detectionSource === 'native'} busy={brushBusy} preflight={brushPreflightState} draft={brushDraft} error={brushError} onPreflight={() => void handleBrushPreflight()} onApplyStroke={(bMode, radius, strength) => void handleApplyBrushStroke(bMode, radius, strength)} onUndo={() => void handleUndoBrush()} onCommit={() => void handleCommitBrush()} onDiscard={() => void handleDiscardBrush()} />
+          </> : <><div className="stack-intro"><h3>Look a little closer.</h3><p>The structure behind the surface.</p></div><div className="property-section inspector-section"><div className="section-label">DISPLAY</div><label className="field-label" htmlFor="visualization">Visualization</label><select id="visualization" value={mode} onChange={(event) => setMode(event.target.value as ViewportMode)}>{MODE_OPTIONS.map((option) => <option value={option.id} key={option.id}>{option.label} View</option>)}</select><div className="toggle-row"><span>Perspective grid</span><Toggle label="Perspective grid" enabled={grid || mode === 'technical'} disabled={mode === 'technical'} onToggle={() => setGrid(!grid)} /></div><div className="toggle-row"><span>Turntable rotation</span><Toggle label="Turntable rotation" enabled={autoRotate} onToggle={() => setAutoRotate(!autoRotate)} /></div><button className="secondary-button" onClick={() => setResetKey((key) => key + 1)}><RotateCcw size={13} /> Reset camera <kbd>F</kbd></button></div><MeshHealthPanel health={refinementPreview?.after ?? meshHealth} isPreview={!!refinementPreview} loading={meshHealthLoading} /><ReviewGatePanel review={review} busy={reviewBusy} error={reviewError} canCapture={viewportReady && !!asset && !asset.simulated} onCaptureView={preset => void handleCaptureReviewView(preset)} onUpdateStatus={(itemId, status) => void handleUpdateReviewStatus(itemId, status)} onApprove={() => void handleApproveReview()} /><FitReportPanel report={fitReport} busy={fitBusy} error={fitError} canRun={!!asset && !asset.simulated && hardware?.detectionSource === 'native'} onCompute={holdoutView => void handleComputeFitReport(holdoutView)} /></>}
           <div className="property-section material-section"><div className="section-label">MATERIAL PREVIEW <CircleDot size={12} /></div><div className="swatch-row">{COLORS.map((color) => <button disabled={!!importedAsset} key={color.value} aria-label={color.name} title={color.name} aria-pressed={materialColor === color.value} className={`material-swatch ${materialColor === color.value ? 'selected' : ''}`} style={{ '--swatch': color.value } as React.CSSProperties} onClick={() => setMaterialColor(color.value)}>{materialColor === color.value && <Check size={12} />}</button>)}<span>{importedAsset ? 'Source colors' : COLORS.find((color) => color.value === materialColor)?.name}</span></div><div className="light-label"><span><Sun size={13} /> Studio lighting</span><span>{Math.round(lightIntensity * 100)}%</span></div><input aria-label="Studio lighting" className="light-slider" type="range" min="0.3" max="2" step="0.05" value={lightIntensity} onChange={(event) => setLightIntensity(Number(event.target.value))} /></div>
           <div className="property-section asset-metadata"><div className="section-label">ASSET DETAILS <span className="tiny-pill">{asset ? asset.simulated ? 'DEMO' : 'RECONSTRUCTED' : 'SAMPLE'}</span></div><dl><div><dt>Faces</dt><dd>{metadata?.faces.toLocaleString() || '—'}</dd></div><div><dt>Vertices</dt><dd>{metadata?.vertices.toLocaleString() || '—'}</dd></div><div><dt>Materials</dt><dd>{metadata?.materials || '—'}</dd></div>{metadata?.materialLabel && <div><dt>Material status</dt><dd>{metadata.materialLabel}</dd></div>}<div><dt>Texture resolution</dt><dd>{metadata?.textureResolution || 'None'}</dd></div><div><dt>Format</dt><dd>{metadata?.format || 'GLB'}</dd></div>{asset?.metrics && <><div><dt>Compute</dt><dd>{asset.metrics.device === 'mps' ? 'Metal GPU' : asset.metrics.device === 'cuda' ? 'CUDA GPU' : asset.metrics.device}</dd></div><div><dt>Generation</dt><dd>{Math.round(asset.metrics.totalSeconds)} s</dd></div>{(meshHealth || asset.metrics.meshQuality) && <><div><dt>Closed surface</dt><dd>{(() => { const wt = (refinementPreview?.after ?? meshHealth)?.watertight ?? asset.metrics.meshQuality?.watertight; return wt === true ? 'Yes' : wt === false ? 'Open edges' : 'Unknown'; })()}</dd></div><div><dt>Mesh parts</dt><dd>{(refinementPreview?.after ?? meshHealth)?.connectedComponents ?? asset.metrics.meshQuality?.components ?? 'Unknown'}</dd></div><div><dt>Normals</dt><dd>{(refinementPreview?.after ?? meshHealth)?.normals.status ?? 'Unknown'}</dd></div></>}<div><dt>Health report</dt><dd><button type="button" className="text-button" onClick={() => setPanelTab('inspector')}>Inspect mesh health</button></dd></div></>}{(() => { const si = asset?.manifest?.sourceInputs; if (!si || (!si.originalPrompt && !si.composedPrompt && !hasTemplateSelections(si.promptTemplate))) return null; const tpl = formatPromptTemplateSummary(si.promptTemplate); return <> {si.workflow && si.workflow !== 'image_only' && <div><dt>Workflow</dt><dd>{formatWorkflowLabel(si.workflow)}</dd></div>}{si.originalPrompt && <div className="asset-prompt-row"><dt>Original prompt</dt><dd>{si.originalPrompt}</dd></div>}{si.composedPrompt && si.composedPrompt !== si.originalPrompt && <div className="asset-prompt-row"><dt>Composed prompt</dt><dd>{si.composedPrompt}</dd></div>}{tpl.length > 0 && <div className="asset-prompt-row"><dt>Templates</dt><dd>{tpl.join(' · ')}</dd></div>}</>; })()}{(() => { if (!asset) return null; const family = getLineageFamily(jobs, asset.id); if (family.length <= 1) return null; const map = buildLibraryLineage(jobs); const currentNode = map.get(asset.id); return <div className="asset-lineage-row"><dt>Version lineage</dt><dd><div className="asset-lineage-controls"><span>v{currentNode?.versionNumber ?? 1} of {family.length}</span><div className="asset-lineage-buttons">{currentNode?.parentJob && <button type="button" className="text-button" onClick={() => void openJob(currentNode.parentJob!)}>Open parent v{Math.max(1, (currentNode.versionNumber ?? 1) - 1)}</button>}{currentNode?.childJobs.slice(0, 2).map((child) => <button key={child.id} type="button" className="text-button" onClick={() => void openJob(child)}>Open child v{map.get(child.id)?.versionNumber ?? 2}</button>)}</div></div></dd></div>; })()}</dl></div></div>
         </aside>
