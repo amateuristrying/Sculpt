@@ -1,0 +1,815 @@
+{
+  "catalogueId": "sculpt-operations-v1",
+  "schemaVersion": 1,
+  "allowsRemoteDescriptors": false,
+  "operations": [
+    {
+      "id": "generate.asset",
+      "version": 1,
+      "label": "Generate 3D asset",
+      "category": "generate",
+      "description": "Run a pinned local inference engine to reconstruct a 3D mesh from a prepared image.",
+      "surfaces": [
+        "ui",
+        "host",
+        "cli",
+        "worker"
+      ],
+      "parameters": [
+        {
+          "name": "engineId",
+          "paramType": "string",
+          "required": true,
+          "description": "Compiled catalogue engine identifier."
+        },
+        {
+          "name": "sourceId",
+          "paramType": "string",
+          "required": true,
+          "description": "Registered local source image UUID."
+        },
+        {
+          "name": "geometry",
+          "paramType": "enum",
+          "required": false,
+          "description": "Geometry extraction profile.",
+          "allowedValues": [
+            "draft",
+            "balanced",
+            "high"
+          ]
+        },
+        {
+          "name": "background",
+          "paramType": "enum",
+          "required": false,
+          "description": "Foreground masking mode.",
+          "allowedValues": [
+            "auto",
+            "keep"
+          ]
+        }
+      ],
+      "capabilities": {
+        "requiresSourceImage": true,
+        "requiresSavedAsset": false,
+        "requiresMeshBytes": false,
+        "requiresMeshHashBinding": false,
+        "requiresRuntime": true,
+        "requiresSingleJobSlot": true,
+        "createsChildAsset": true,
+        "preservesParent": true,
+        "supportedEngines": [
+          "triposr",
+          "trellis-2",
+          "trellis-cpp"
+        ],
+        "localOnly": true,
+        "allowsRemoteDescriptor": false
+      },
+      "audit": {
+        "auditEvent": "op.generate.asset",
+        "recordsManifestProvenance": true,
+        "recordsInputHashes": true,
+        "recordsOutputHash": true,
+        "cloudCapable": false
+      }
+    },
+    {
+      "id": "inspect.mesh_health",
+      "version": 1,
+      "label": "Inspect mesh health",
+      "category": "inspect",
+      "description": "Compute topology, winding, bounds, degenerate-face, and watertight diagnostics without modifying geometry.",
+      "surfaces": [
+        "ui",
+        "host",
+        "cli"
+      ],
+      "parameters": [
+        {
+          "name": "assetId",
+          "paramType": "string",
+          "required": true,
+          "description": "Saved local library asset UUID."
+        }
+      ],
+      "capabilities": {
+        "requiresSourceImage": false,
+        "requiresSavedAsset": true,
+        "requiresMeshBytes": true,
+        "requiresMeshHashBinding": false,
+        "requiresRuntime": false,
+        "requiresSingleJobSlot": false,
+        "createsChildAsset": false,
+        "preservesParent": true,
+        "maxFaceCount": 500000,
+        "localOnly": true,
+        "allowsRemoteDescriptor": false
+      },
+      "audit": {
+        "auditEvent": "op.inspect.mesh_health",
+        "recordsManifestProvenance": false,
+        "recordsInputHashes": true,
+        "recordsOutputHash": false,
+        "cloudCapable": false
+      }
+    },
+    {
+      "id": "inspect.export_material",
+      "version": 1,
+      "label": "Inspect material channels",
+      "category": "inspect",
+      "description": "Verify GLB material/texture slots and report honest PBR vs colour/vertex-colour status.",
+      "surfaces": [
+        "ui",
+        "host",
+        "cli"
+      ],
+      "parameters": [
+        {
+          "name": "assetId",
+          "paramType": "string",
+          "required": true,
+          "description": "Saved local library asset UUID."
+        }
+      ],
+      "capabilities": {
+        "requiresSourceImage": false,
+        "requiresSavedAsset": true,
+        "requiresMeshBytes": true,
+        "requiresMeshHashBinding": false,
+        "requiresRuntime": false,
+        "requiresSingleJobSlot": false,
+        "createsChildAsset": false,
+        "preservesParent": true,
+        "localOnly": true,
+        "allowsRemoteDescriptor": false
+      },
+      "audit": {
+        "auditEvent": "op.inspect.export_material",
+        "recordsManifestProvenance": false,
+        "recordsInputHashes": true,
+        "recordsOutputHash": false,
+        "cloudCapable": false
+      }
+    },
+    {
+      "id": "inspect.per_view_fit",
+      "version": 1,
+      "label": "Measure per-view fit report",
+      "category": "inspect",
+      "description": "Render fixed orthographic silhouettes per registered view and report IoU, outline distance, normal angle, and holdout metrics bound to exact hashes.",
+      "surfaces": [
+        "ui",
+        "host",
+        "cli",
+        "worker"
+      ],
+      "parameters": [
+        {
+          "name": "assetId",
+          "paramType": "string",
+          "required": true,
+          "description": "Saved local library asset UUID."
+        },
+        {
+          "name": "renderSize",
+          "paramType": "integer",
+          "required": false,
+          "description": "Square orthographic render resolution.",
+          "min": 32.0,
+          "max": 512.0
+        }
+      ],
+      "capabilities": {
+        "requiresSourceImage": false,
+        "requiresSavedAsset": true,
+        "requiresMeshBytes": true,
+        "requiresMeshHashBinding": true,
+        "requiresRuntime": false,
+        "requiresSingleJobSlot": false,
+        "createsChildAsset": false,
+        "preservesParent": true,
+        "maxFaceCount": 500000,
+        "localOnly": true,
+        "allowsRemoteDescriptor": false
+      },
+      "audit": {
+        "auditEvent": "op.inspect.per_view_fit",
+        "recordsManifestProvenance": true,
+        "recordsInputHashes": true,
+        "recordsOutputHash": true,
+        "cloudCapable": false
+      }
+    },
+    {
+      "id": "refine.geometry",
+      "version": 1,
+      "label": "Refine geometry",
+      "category": "refine",
+      "description": "Apply non-destructive smoothing, cleanup, hole fill, flat base, voxel shell, decimation, or orientation fixes into a child asset.",
+      "surfaces": [
+        "ui",
+        "host",
+        "cli",
+        "worker"
+      ],
+      "parameters": [
+        {
+          "name": "parentAssetId",
+          "paramType": "string",
+          "required": true,
+          "description": "Parent asset UUID preserved unchanged."
+        },
+        {
+          "name": "settings",
+          "paramType": "object",
+          "required": true,
+          "description": "Validated refinement settings."
+        }
+      ],
+      "capabilities": {
+        "requiresSourceImage": false,
+        "requiresSavedAsset": true,
+        "requiresMeshBytes": true,
+        "requiresMeshHashBinding": false,
+        "requiresRuntime": false,
+        "requiresSingleJobSlot": true,
+        "createsChildAsset": true,
+        "preservesParent": true,
+        "maxFaceCount": 500000,
+        "localOnly": true,
+        "allowsRemoteDescriptor": false
+      },
+      "audit": {
+        "auditEvent": "op.refine.geometry",
+        "recordsManifestProvenance": true,
+        "recordsInputHashes": true,
+        "recordsOutputHash": true,
+        "cloudCapable": false
+      }
+    },
+    {
+      "id": "refine.relief_preview",
+      "version": 1,
+      "label": "Generate relief preview",
+      "category": "refine",
+      "description": "Build a closed flat-back bas-relief or lithophane GLB from a local source image.",
+      "surfaces": [
+        "ui",
+        "host",
+        "worker"
+      ],
+      "parameters": [
+        {
+          "name": "sourceId",
+          "paramType": "string",
+          "required": true,
+          "description": "Local source image UUID."
+        },
+        {
+          "name": "shape",
+          "paramType": "enum",
+          "required": false,
+          "description": "Relief plaque profile.",
+          "allowedValues": [
+            "rectangular",
+            "circular",
+            "oval",
+            "lithophane"
+          ]
+        },
+        {
+          "name": "resolution",
+          "paramType": "integer",
+          "required": false,
+          "description": "Heightfield sampling resolution.",
+          "min": 16.0,
+          "max": 256.0
+        }
+      ],
+      "capabilities": {
+        "requiresSourceImage": true,
+        "requiresSavedAsset": false,
+        "requiresMeshBytes": false,
+        "requiresMeshHashBinding": false,
+        "requiresRuntime": false,
+        "requiresSingleJobSlot": false,
+        "createsChildAsset": false,
+        "preservesParent": true,
+        "localOnly": true,
+        "allowsRemoteDescriptor": false
+      },
+      "audit": {
+        "auditEvent": "op.refine.relief_preview",
+        "recordsManifestProvenance": false,
+        "recordsInputHashes": true,
+        "recordsOutputHash": false,
+        "cloudCapable": false
+      }
+    },
+    {
+      "id": "refine.turnaround_fit",
+      "version": 1,
+      "label": "Fit asset to turnaround sheet",
+      "category": "refine",
+      "description": "Split a local 3/4-view turnaround sheet, measure per-view silhouettes, and fit axis scale ratios into a new child asset.",
+      "surfaces": [
+        "ui",
+        "host",
+        "cli"
+      ],
+      "parameters": [
+        {
+          "name": "parentAssetId",
+          "paramType": "string",
+          "required": true,
+          "description": "Parent asset UUID preserved unchanged."
+        },
+        {
+          "name": "sheetSourceId",
+          "paramType": "string",
+          "required": true,
+          "description": "Local turnaround sheet image source UUID."
+        },
+        {
+          "name": "viewCount",
+          "paramType": "integer",
+          "required": false,
+          "description": "Expected number of panels (3 or 4).",
+          "min": 3.0,
+          "max": 4.0
+        }
+      ],
+      "capabilities": {
+        "requiresSourceImage": true,
+        "requiresSavedAsset": true,
+        "requiresMeshBytes": true,
+        "requiresMeshHashBinding": true,
+        "requiresRuntime": false,
+        "requiresSingleJobSlot": true,
+        "createsChildAsset": true,
+        "preservesParent": true,
+        "maxFaceCount": 250000,
+        "localOnly": true,
+        "allowsRemoteDescriptor": false
+      },
+      "audit": {
+        "auditEvent": "op.refine.turnaround_fit",
+        "recordsManifestProvenance": true,
+        "recordsInputHashes": true,
+        "recordsOutputHash": true,
+        "cloudCapable": false
+      }
+    },
+    {
+      "id": "refine.brush_stroke",
+      "version": 1,
+      "label": "Apply brush correction stroke",
+      "category": "brush",
+      "description": "Apply bounded smooth, move, or inflate brush strokes on a copied mesh with SHA-bound stale-stroke rejection and preflight caps.",
+      "surfaces": [
+        "ui",
+        "host"
+      ],
+      "parameters": [
+        {
+          "name": "parentAssetId",
+          "paramType": "string",
+          "required": true,
+          "description": "Parent asset UUID preserved unchanged."
+        },
+        {
+          "name": "brushMode",
+          "paramType": "enum",
+          "required": true,
+          "description": "Brush deformation mode.",
+          "allowedValues": [
+            "smooth",
+            "move",
+            "inflate"
+          ]
+        },
+        {
+          "name": "radius",
+          "paramType": "number",
+          "required": true,
+          "description": "Normalized world-space brush radius.",
+          "min": 0.005,
+          "max": 2.0
+        },
+        {
+          "name": "strength",
+          "paramType": "number",
+          "required": true,
+          "description": "Brush displacement strength.",
+          "min": 0.01,
+          "max": 1.0
+        }
+      ],
+      "capabilities": {
+        "requiresSourceImage": false,
+        "requiresSavedAsset": true,
+        "requiresMeshBytes": true,
+        "requiresMeshHashBinding": true,
+        "requiresRuntime": false,
+        "requiresSingleJobSlot": false,
+        "createsChildAsset": true,
+        "preservesParent": true,
+        "maxFaceCount": 200000,
+        "localOnly": true,
+        "allowsRemoteDescriptor": false
+      },
+      "audit": {
+        "auditEvent": "op.refine.brush_stroke",
+        "recordsManifestProvenance": true,
+        "recordsInputHashes": true,
+        "recordsOutputHash": true,
+        "cloudCapable": false
+      }
+    },
+    {
+      "id": "export.glb",
+      "version": 1,
+      "label": "Export GLB",
+      "category": "export",
+      "description": "Export a validated binary glTF 2.0 asset with embedded materials and textures.",
+      "surfaces": [
+        "ui",
+        "host",
+        "cli"
+      ],
+      "parameters": [
+        {
+          "name": "assetId",
+          "paramType": "string",
+          "required": true,
+          "description": "Saved local library asset UUID."
+        }
+      ],
+      "capabilities": {
+        "requiresSourceImage": false,
+        "requiresSavedAsset": true,
+        "requiresMeshBytes": true,
+        "requiresMeshHashBinding": false,
+        "requiresRuntime": false,
+        "requiresSingleJobSlot": false,
+        "createsChildAsset": false,
+        "preservesParent": true,
+        "localOnly": true,
+        "allowsRemoteDescriptor": false
+      },
+      "audit": {
+        "auditEvent": "op.export.glb",
+        "recordsManifestProvenance": false,
+        "recordsInputHashes": true,
+        "recordsOutputHash": true,
+        "cloudCapable": false
+      }
+    },
+    {
+      "id": "export.obj",
+      "version": 1,
+      "label": "Export OBJ + MTL + textures",
+      "category": "export",
+      "description": "Export Wavefront OBJ with sanitized relative MTL and texture sidecars.",
+      "surfaces": [
+        "ui",
+        "host",
+        "cli"
+      ],
+      "parameters": [
+        {
+          "name": "assetId",
+          "paramType": "string",
+          "required": true,
+          "description": "Saved local library asset UUID."
+        },
+        {
+          "name": "upAxis",
+          "paramType": "enum",
+          "required": false,
+          "description": "Output up-axis convention.",
+          "allowedValues": [
+            "auto",
+            "y_up",
+            "z_up"
+          ]
+        }
+      ],
+      "capabilities": {
+        "requiresSourceImage": false,
+        "requiresSavedAsset": true,
+        "requiresMeshBytes": true,
+        "requiresMeshHashBinding": false,
+        "requiresRuntime": false,
+        "requiresSingleJobSlot": false,
+        "createsChildAsset": false,
+        "preservesParent": true,
+        "localOnly": true,
+        "allowsRemoteDescriptor": false
+      },
+      "audit": {
+        "auditEvent": "op.export.obj",
+        "recordsManifestProvenance": false,
+        "recordsInputHashes": true,
+        "recordsOutputHash": true,
+        "cloudCapable": false
+      }
+    },
+    {
+      "id": "export.stl",
+      "version": 1,
+      "label": "Export STL",
+      "category": "export",
+      "description": "Export geometry-only binary STL with explicit physical units and up-axis conversion.",
+      "surfaces": [
+        "ui",
+        "host",
+        "cli"
+      ],
+      "parameters": [
+        {
+          "name": "assetId",
+          "paramType": "string",
+          "required": true,
+          "description": "Saved local library asset UUID."
+        },
+        {
+          "name": "height",
+          "paramType": "number",
+          "required": true,
+          "description": "Target height in the chosen unit.",
+          "min": 1.0,
+          "max": 2000.0
+        },
+        {
+          "name": "unit",
+          "paramType": "enum",
+          "required": false,
+          "description": "Input physical unit.",
+          "allowedValues": [
+            "mm",
+            "cm",
+            "in"
+          ]
+        },
+        {
+          "name": "upAxis",
+          "paramType": "enum",
+          "required": false,
+          "description": "Output up-axis mode.",
+          "allowedValues": [
+            "auto",
+            "y_up_to_z_up",
+            "keep_z_up"
+          ]
+        }
+      ],
+      "capabilities": {
+        "requiresSourceImage": false,
+        "requiresSavedAsset": true,
+        "requiresMeshBytes": true,
+        "requiresMeshHashBinding": false,
+        "requiresRuntime": false,
+        "requiresSingleJobSlot": false,
+        "createsChildAsset": false,
+        "preservesParent": true,
+        "localOnly": true,
+        "allowsRemoteDescriptor": false
+      },
+      "audit": {
+        "auditEvent": "op.export.stl",
+        "recordsManifestProvenance": false,
+        "recordsInputHashes": true,
+        "recordsOutputHash": true,
+        "cloudCapable": false
+      }
+    },
+    {
+      "id": "export.ply",
+      "version": 1,
+      "label": "Export PLY",
+      "category": "export",
+      "description": "Export binary little-endian PLY 1.0 with optional linear-to-sRGB vertex colours.",
+      "surfaces": [
+        "ui",
+        "host",
+        "cli"
+      ],
+      "parameters": [
+        {
+          "name": "assetId",
+          "paramType": "string",
+          "required": true,
+          "description": "Saved local library asset UUID."
+        },
+        {
+          "name": "heightMm",
+          "paramType": "number",
+          "required": false,
+          "description": "Optional target height in mm.",
+          "min": 1.0,
+          "max": 2000.0
+        },
+        {
+          "name": "upAxis",
+          "paramType": "enum",
+          "required": false,
+          "description": "Output up-axis mode.",
+          "allowedValues": [
+            "auto",
+            "y_up_to_z_up",
+            "keep_z_up"
+          ]
+        }
+      ],
+      "capabilities": {
+        "requiresSourceImage": false,
+        "requiresSavedAsset": true,
+        "requiresMeshBytes": true,
+        "requiresMeshHashBinding": false,
+        "requiresRuntime": false,
+        "requiresSingleJobSlot": false,
+        "createsChildAsset": false,
+        "preservesParent": true,
+        "localOnly": true,
+        "allowsRemoteDescriptor": false
+      },
+      "audit": {
+        "auditEvent": "op.export.ply",
+        "recordsManifestProvenance": false,
+        "recordsInputHashes": true,
+        "recordsOutputHash": true,
+        "cloudCapable": false
+      }
+    },
+    {
+      "id": "export.3mf",
+      "version": 1,
+      "label": "Export 3MF",
+      "category": "export",
+      "description": "Export OPC/ZIP 3MF in millimeters with optional sRGB vertex colour group.",
+      "surfaces": [
+        "ui",
+        "host",
+        "cli"
+      ],
+      "parameters": [
+        {
+          "name": "assetId",
+          "paramType": "string",
+          "required": true,
+          "description": "Saved local library asset UUID."
+        },
+        {
+          "name": "height",
+          "paramType": "number",
+          "required": true,
+          "description": "Target height in the chosen unit.",
+          "min": 1.0,
+          "max": 2000.0
+        },
+        {
+          "name": "unit",
+          "paramType": "enum",
+          "required": false,
+          "description": "Input physical unit.",
+          "allowedValues": [
+            "mm",
+            "cm",
+            "in"
+          ]
+        },
+        {
+          "name": "upAxis",
+          "paramType": "enum",
+          "required": false,
+          "description": "Output up-axis mode.",
+          "allowedValues": [
+            "auto",
+            "y_up_to_z_up",
+            "keep_z_up"
+          ]
+        }
+      ],
+      "capabilities": {
+        "requiresSourceImage": false,
+        "requiresSavedAsset": true,
+        "requiresMeshBytes": true,
+        "requiresMeshHashBinding": false,
+        "requiresRuntime": false,
+        "requiresSingleJobSlot": false,
+        "createsChildAsset": false,
+        "preservesParent": true,
+        "localOnly": true,
+        "allowsRemoteDescriptor": false
+      },
+      "audit": {
+        "auditEvent": "op.export.3mf",
+        "recordsManifestProvenance": false,
+        "recordsInputHashes": true,
+        "recordsOutputHash": true,
+        "cloudCapable": false
+      }
+    },
+    {
+      "id": "review.capture",
+      "version": 1,
+      "label": "Capture visual review view",
+      "category": "review",
+      "description": "Store a fixed-camera PNG capture bound to the exact asset mesh SHA-256.",
+      "surfaces": [
+        "ui",
+        "host"
+      ],
+      "parameters": [
+        {
+          "name": "assetId",
+          "paramType": "string",
+          "required": true,
+          "description": "Saved local library asset UUID."
+        },
+        {
+          "name": "viewName",
+          "paramType": "enum",
+          "required": true,
+          "description": "Fixed camera preset name.",
+          "allowedValues": [
+            "iso",
+            "front",
+            "back",
+            "left",
+            "right",
+            "top",
+            "current"
+          ]
+        }
+      ],
+      "capabilities": {
+        "requiresSourceImage": false,
+        "requiresSavedAsset": true,
+        "requiresMeshBytes": true,
+        "requiresMeshHashBinding": true,
+        "requiresRuntime": false,
+        "requiresSingleJobSlot": false,
+        "createsChildAsset": false,
+        "preservesParent": true,
+        "localOnly": true,
+        "allowsRemoteDescriptor": false
+      },
+      "audit": {
+        "auditEvent": "op.review.capture",
+        "recordsManifestProvenance": false,
+        "recordsInputHashes": true,
+        "recordsOutputHash": true,
+        "cloudCapable": false
+      }
+    },
+    {
+      "id": "review.approve",
+      "version": 1,
+      "label": "Save visual review checklist",
+      "category": "review",
+      "description": "Persist visual review checklist and optional approval bound to the current mesh SHA-256.",
+      "surfaces": [
+        "ui",
+        "host"
+      ],
+      "parameters": [
+        {
+          "name": "assetId",
+          "paramType": "string",
+          "required": true,
+          "description": "Saved local library asset UUID."
+        },
+        {
+          "name": "requestApprove",
+          "paramType": "boolean",
+          "required": false,
+          "description": "Request approval when all required checks pass."
+        }
+      ],
+      "capabilities": {
+        "requiresSourceImage": false,
+        "requiresSavedAsset": true,
+        "requiresMeshBytes": true,
+        "requiresMeshHashBinding": true,
+        "requiresRuntime": false,
+        "requiresSingleJobSlot": false,
+        "createsChildAsset": false,
+        "preservesParent": true,
+        "localOnly": true,
+        "allowsRemoteDescriptor": false
+      },
+      "audit": {
+        "auditEvent": "op.review.approve",
+        "recordsManifestProvenance": false,
+        "recordsInputHashes": true,
+        "recordsOutputHash": false,
+        "cloudCapable": false
+      }
+    }
+  ]
+}
