@@ -5,8 +5,8 @@
 //! exit codes. CLI-contract pattern informed by Modelado (Apache-2.0) with all
 //! `cloud`, upload, and telemetry subcommands strictly excluded and refused.
 use sculpt_lib::harness::{
-    assets, catalog, engines, exports, fit_report, hardware, library, mesh_health, operations,
-    paths, runtime, turnaround,
+    assets, catalog, engines, export_profiles, exports, fit_report, hardware, library, mesh_health,
+    operations, paths, runtime, turnaround,
 };
 use serde_json::{json, Value};
 use std::{
@@ -155,6 +155,16 @@ fn cmd_ops() -> ExitCode {
         "ok": true,
         "command": "ops",
         "catalogue": doc,
+    }));
+    ExitCode::from(EXIT_OK)
+}
+
+fn cmd_profiles() -> ExitCode {
+    emit_json(&json!({
+        "ok": true,
+        "command": "profiles",
+        "profiles": export_profiles::list_export_profiles(),
+        "quadRetopologySupported": false,
     }));
     ExitCode::from(EXIT_OK)
 }
@@ -474,10 +484,24 @@ fn cmd_export(flags: &HashMap<String, String>) -> ExitCode {
             EXIT_USAGE_OR_REFUSED,
         );
     };
-    let (label, bytes) = match load_target_glb(flags) {
+    let (label, raw_bytes) = match load_target_glb(flags) {
         Ok(pair) => pair,
         Err((code, msg)) => return emit_error(&code, msg, EXIT_USAGE_OR_REFUSED),
     };
+    let (bytes, profile_meta) = if let Some(profile_id) = flags.get("profile") {
+        match export_profiles::apply_export_profile(&raw_bytes, profile_id) {
+            Ok(res) => {
+                let meta = serde_json::to_value(&res).ok();
+                (res.glb_bytes, meta)
+            }
+            Err(e) => return emit_error("INVALID_PROFILE", e, EXIT_USAGE_OR_REFUSED),
+        }
+    } else {
+        (raw_bytes, None)
+    };
+    if let Some(ref meta) = profile_meta {
+        eprintln!("{}", serde_json::to_string(meta).unwrap_or_default());
+    }
     let out_path = PathBuf::from(out_str);
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -684,6 +708,7 @@ fn main() -> ExitCode {
         "health" => cmd_health(&flags),
         "models" => cmd_models(&flags),
         "ops" => cmd_ops(),
+        "profiles" => cmd_profiles(),
         "generate" => cmd_generate(&flags),
         "inspect" => cmd_inspect(&flags),
         "export" => cmd_export(&flags),
