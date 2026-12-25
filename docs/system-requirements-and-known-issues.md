@@ -1,6 +1,6 @@
 # System Requirements, Release Candidate Matrix & Known Issues
 
-This document records the release-candidate readiness freeze for Sculpt (`1.2.0`), covering target requirements, minimal package formats, verification status, signing/notarization state, known issues, rollback guidance, and support channels.
+This document records the release-candidate readiness freeze for Sculpt (`1.5.0`), covering target requirements, minimal package formats, verification status, signing/notarization state, known issues, rollback guidance, and support channels.
 
 ## 1. Platform & Package Support Matrix
 
@@ -44,4 +44,4 @@ Sculpt separates **Desktop App Shell** validation from **Local AI Inference** va
 ## 5. Support & Diagnostic Bundles
 
 - **Channel:** [GitHub Issues](https://github.com/amateuristrying/Sculpt/issues/new)
-- **Privacy-safe diagnostics:** Use **Diagnostics & support** inside Sculpt to preview, customize redactions, and export a local `.zip` containing environment, hardware, engine catalogue, aggregate library counts, and sanitized logs (excluding images, masks, prompts, 3D geometry, and secrets by default). Nothing is ever uploaded automatically. See [Diagnostics & Support](diagnostics-and-support.md) and [Release notes (`1.2.0`)](release-notes.md).
+- **Privacy-safe diagnostics:** Use **Diagnostics & support** inside Sculpt to preview, customize redactions, and export a local `.zip` containing environment, hardware, engine catalogue, aggregate library counts, and sanitized logs (excluding images, masks, prompts, 3D geometry, and secrets by default). Nothing is ever uploaded automatically. See [Diagnostics & Support](diagnostics-and-support.md) and [Release notes (`1.5.0`)](release-notes.md).

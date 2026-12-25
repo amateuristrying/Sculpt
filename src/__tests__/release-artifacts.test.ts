@@ -33,7 +33,7 @@ describe('Release artifact, checksum, SBOM, and signing verification', () => {
       '--sbom',
       'dist/sculpt-sbom.cdx.json',
       '--expected-version',
-      '1.2.0',
+      '1.5.0',
       '--strict-checksums',
       '--windows-file',
       'dist/release/Sculpt.exe',
@@ -45,7 +45,7 @@ describe('Release artifact, checksum, SBOM, and signing verification', () => {
     expect(parsed.dir).toBe('dist/release')
     expect(parsed.checksums).toBe('dist/release/SHA256SUMS.txt')
     expect(parsed.sbom).toBe('dist/sculpt-sbom.cdx.json')
-    expect(parsed.expectedVersion).toBe('1.2.0')
+    expect(parsed.expectedVersion).toBe('1.5.0')
     expect(parsed.strictChecksums).toBe(true)
     expect(parsed.windowsFiles).toEqual(['dist/release/Sculpt.exe'])
     expect(parsed.requireWindowsSigned).toBe(true)
@@ -56,8 +56,8 @@ describe('Release artifact, checksum, SBOM, and signing verification', () => {
 
   it('parses SHA256SUMS manifests and rejects traversal, duplicates, and malformed lines', () => {
     const digest = 'a'.repeat(64)
-    expect(parseChecksumsManifest(`# header\n${digest}  ./Sculpt_1.2.0_windows-x64-setup.exe\n`)).toEqual([
-      { sha256: digest, fileName: 'Sculpt_1.2.0_windows-x64-setup.exe' },
+    expect(parseChecksumsManifest(`# header\n${digest}  ./Sculpt_1.5.0_windows-x64-setup.exe\n`)).toEqual([
+      { sha256: digest, fileName: 'Sculpt_1.5.0_windows-x64-setup.exe' },
     ])
     expect(isSafeRelativeEntryName('Sculpt.exe')).toBe(true)
     expect(isSafeRelativeEntryName('../escape.exe')).toBe(false)
@@ -73,10 +73,10 @@ describe('Release artifact, checksum, SBOM, and signing verification', () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'sculpt-artifact-sums-'))
     try {
       const payload = Buffer.from('candidate installer payload')
-      const filePath = join(tempDir, 'Sculpt_1.2.0_x64-setup.exe')
+      const filePath = join(tempDir, 'Sculpt_1.5.0_x64-setup.exe')
       const manifestPath = join(tempDir, 'SHA256SUMS.txt')
       writeFileSync(filePath, payload)
-      writeFileSync(manifestPath, `${sha256(payload)}  Sculpt_1.2.0_x64-setup.exe\n`)
+      writeFileSync(manifestPath, `${sha256(payload)}  Sculpt_1.5.0_x64-setup.exe\n`)
 
       const pass = verifyChecksumsDirectory(tempDir, manifestPath, { strict: true })
       expect(pass.status).toBe('pass')
