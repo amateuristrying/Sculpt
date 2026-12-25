@@ -318,13 +318,31 @@ jobs:
           cat "${RUNNER_TEMP}/release-artifact-summary.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Prepare release notes
         env:
+          RELEASE_TAG: ${{ steps.release-tag.outputs.tag }}
+          REPO: ${{ github.repository }}
           WINDOWS_X64_RESULT: ${{ needs.windows-x64.result }}
           WINDOWS_ARM64_RESULT: ${{ needs.windows-arm64.result }}
           UBUNTU_X64_RESULT: ${{ needs.ubuntu-x64.result }}
           MACOS_ARM64_RESULT: ${{ needs.macos-arm64.result }}
           SBOM_RESULT: ${{ needs.sbom.result }}
         run: |
-          cp docs/release-notes.md release-body.md
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const repo = process.env.REPO;
+            const tag = process.env.RELEASE_TAG;
+            let text = fs.readFileSync("docs/release-notes.md", "utf8");
+            // Ensure any relative markdown link inside docs/release-notes.md resolves
+            // cleanly on the GitHub Releases page instead of 404ing under /releases/tag/.
+            text = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (full, label, target) => {
+              const trimmed = target.trim();
+              if (/^(https?:|mailto:|#)/i.test(trimmed)) return full;
+              const [rel, hash] = trimmed.split("#");
+              const repoPath = path.posix.normalize(path.posix.join("docs", rel));
+              return `[${label}](https://github.com/${repo}/blob/${tag}/${repoPath}${hash ? "#" + hash : ""})`;
+            });
+            fs.writeFileSync("release-body.md", text);
+          '
           {
             echo ""
             echo "---"

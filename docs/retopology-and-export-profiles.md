@@ -21,6 +21,6 @@ Every profile explicitly discloses that QEM decimation reduces triangle counts o
 | --- | --- | --- |
 | Pure-Rust QEM triangle-budget profiles | **Adopt (shipped)** | Zero new crates, deterministic, keeps parent bytes unchanged, honest `isRetopologized: false` / `isGameReady: false` labels. |
 | Permissive quad-retopology libraries (e.g., Instant Meshes / libigl) | **Defer** | No audited pure-Rust crate integration; UV seam preservation and timing on dense Sculpt outputs remain unmeasured. |
-| Decoupled optional Blender pass (Quadriflow / Voxel remesh) | **Defer** | Blender `5.2` is present locally at `C:\Program Files\Blender Foundation\Blender 5.2\blender.exe` (not on `PATH`), but external executable coupling, UV rebake fidelity, and cross-platform packaging burden are unproven. |
+| Decoupled optional Blender pass (Quadriflow / Voxel remesh) | **Defer** | Blender `5.2` is installed locally at the default Windows path (not on `PATH`), but external executable coupling, UV rebake fidelity, and cross-platform packaging burden are unproven. |
 | **USDZ** export | **Evaluate before FBX** | Preferred next interchange candidate for Apple/AR viewers if user demand arises; requires a native writer or audited converter (none bundled today). |
 | **FBX** export | **Defer / reject proprietary SDK** | Proprietary SDK licensing and binary-format complexity outweigh value while GLB, OBJ+MTL, and future USDZ cover interchange cleanly. |
