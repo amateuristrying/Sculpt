@@ -95,7 +95,33 @@ stop_app() {
     APP_PID=""
   fi
 }
-trap 'stop_app; rm -rf "$SMOKE_TMP"; cleanup' EXIT
+cleanup_smoke_tmp() {
+  if [[ -z "${SMOKE_TMP:-}" ]]; then
+    return 0
+  fi
+  local doc_mount="${XDG_RUNTIME_DIR:-$SMOKE_TMP/runtime}/doc"
+  if [[ -d "$doc_mount" ]]; then
+    # GTK/WebKitGTK may D-Bus-activate xdg-document-portal, leaving a FUSE mount at
+    # $XDG_RUNTIME_DIR/doc that makes `rm -rf` fail with "Is a directory".
+    fusermount3 -u "$doc_mount" >/dev/null 2>&1 \
+      || fusermount -u "$doc_mount" >/dev/null 2>&1 \
+      || fusermount3 -uz "$doc_mount" >/dev/null 2>&1 \
+      || fusermount -uz "$doc_mount" >/dev/null 2>&1 \
+      || umount -l "$doc_mount" >/dev/null 2>&1 \
+      || true
+  fi
+  if ! rm -rf "$SMOKE_TMP" 2>/dev/null; then
+    sleep 0.2
+    if [[ -d "$doc_mount" ]]; then
+      fusermount3 -uz "$doc_mount" >/dev/null 2>&1 \
+        || fusermount -uz "$doc_mount" >/dev/null 2>&1 \
+        || umount -l "$doc_mount" >/dev/null 2>&1 \
+        || true
+    fi
+    rm -rf "$SMOKE_TMP" || echo "Warning: could not fully remove temporary directory $SMOKE_TMP" >&2
+  fi
+}
+trap 'stop_app; cleanup_smoke_tmp; cleanup' EXIT
 export XDG_DATA_HOME="$SMOKE_TMP/xdg-data"
 export XDG_RUNTIME_DIR="$SMOKE_TMP/runtime"
 export SCULPT_LOG_DIR="$SMOKE_TMP/logs"
